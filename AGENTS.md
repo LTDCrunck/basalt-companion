@@ -5,13 +5,34 @@ Tray companion + live dashboard for this machine's local model server (`<machine
 (basalt or a Strata handoff), offers model + KV-cache switching from the tray menu,
 checks GitHub/Hugging Face for engine and model-pack updates, and orchestrates the
 **handoff** between backends — because only one model server fits this RAM/VRAM at a
-time. Zero dependencies: PowerShell 7 + WinForms, single 1647-line script.
+time. Zero dependencies: PowerShell 7 + WinForms; a small entry script plus
+dot-sourced modules under `modules\` (see Layout).
 
 ## Layout
 
 ```
-basalt-companion.ps1   everything: tray icon, dashboard (charts+timeline), menus,
-                       poll loop, update checker, handoff trigger (1647 lines)
+basalt-companion.ps1   entry point ONLY (121 lines): -ShowDashboard param, -STA
+                       self-relaunch, $PSScriptRoot-based path vars, WinForms/W32
+                       Add-Type, single-instance mutex (stays here: `exit` inside a
+                       dot-sourced file does not stop the caller), dot-source order,
+                       run section. Module map comment at the top.
+modules\               dot-sourced into the entry script's scope, so the $script:
+                       state and functions stay shared exactly as in the old
+                       monolith. Load order matters - a few modules run top-level
+                       statements at load time:
+  logging.ps1          CLog/Log-Throttled + startup log line (13)
+  state.ps1            palette, state.json load/save, all $script: runtime vars (92)
+  process-tree.ps1     serve-tree/launcher process discovery + stop/start (60)
+  status.ps1           /v1/status polling, health, RAM/VRAM sampling, run-log +
+                       engine.log tailing, Add-Sample (229)
+  updates.ps1          GitHub engine + Hugging Face pack update checks (50)
+  dashboard.ps1        dashboard window, charts, timeline, visibility watchdog (284)
+  models.ps1           model-selector tables + Basalt/Strata selection logic (233)
+  kv.ps1               KV presets, config writers, fine-tune window (245)
+  handoff-ui.ps1       handoff result tail, Start-Handoff, base-config lookup (45)
+  tray.ps1             tray icon, toast, context menu; runs Rebuild-Menu at load,
+                       so it must follow models/kv/updates/handoff-ui (211)
+  timers.ps1           poll/draw/update/first-check timers, started at load (134)
 handoff.ps1            hidden runner: drain -> stop backend -> wait RAM/VRAM/port
                        -> start other backend -> verify -> result JSON (356 lines)
 test-handoff.ps1       live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
