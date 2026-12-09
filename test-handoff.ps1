@@ -1,0 +1,57 @@
+# test-handoff.ps1 - live two-way handoff test (ToStrata -> verify aliases -> ToBasalt -> verify)
+# Run in background; prints a summary at the end. Does not touch the companion process.
+$ErrorActionPreference = 'Continue'
+$Ho   = 'C:\Basalt\companion\handoff.ps1'
+$Res  = 'C:\Basalt\companion\handoff-result.json'
+$Log  = 'C:\Basalt\companion\handoff.log'
+$Pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
+
+function Show-Result([string]$tag) {
+    if (Test-Path $Res) {
+        $r = Get-Content $Res -Raw | ConvertFrom-Json
+        "[$tag] result: ok=$($r.ok) mode=$($r.mode) rolledBack=$($r.rolledBack) :: $($r.message)"
+        return $r
+    }
+    "[$tag] NO RESULT FILE"; return $null
+}
+function Test-ChatCompletion([string]$model) {
+    try {
+        $body = @{ model = $model; messages = @(@{ role = 'user'; content = 'Say ok.' }); max_tokens = 8; temperature = 0 } | ConvertTo-Json -Depth 5
+        $resp = Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 120
+        $txt = $resp.choices[0].message.content
+        "[$model] chat completion OK: '$($txt.Trim())'"
+        return $true
+    } catch { "[$model] chat completion FAILED: $($_.Exception.Message)"; return $false }
+}
+
+"=== PHASE 1: ToStrata ==="
+& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToStrata
+$r1 = Show-Result 'ToStrata'
+if (-not $r1 -or -not $r1.ok) {
+    "=== PHASE 1 FAILED - not continuing ==="
+    Get-Content $Log -Tail 12
+    exit 0
+}
+Start-Sleep -Seconds 5
+"=== strata-side checks ==="
+try { $h = Invoke-RestMethod 'http://127.0.0.1:8081/health' -TimeoutSec 5; "health: loaded=$($h.loaded) model=$($h.model) service=$($h.service)" } catch { "health query failed: $($_.Exception.Message)" }
+try { $m = Invoke-RestMethod 'http://127.0.0.1:8081/v1/models' -TimeoutSec 5; "models listed: $(($m.data | ForEach-Object { $_.id }) -join ', ')" } catch { "models query failed: $($_.Exception.Message)" }
+Test-ChatCompletion 'Qwen4-35B-A3B' | Out-Null   # the pinned id this chat uses
+Test-ChatCompletion 'Qwen3.8-Flash-Next UD-IQ3_XXS' | Out-Null
+$v = & nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits; "vram during strata: $v MiB"
+
+"=== PHASE 2: ToBasalt ==="
+& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToBasalt
+$r2 = Show-Result 'ToBasalt'
+if (-not $r2 -or -not $r2.ok) {
+    "=== PHASE 2 FAILED ==="
+    Get-Content $Log -Tail 12
+    exit 0
+}
+Start-Sleep -Seconds 5
+"=== basalt-side checks ==="
+try { $s = Invoke-RestMethod 'http://127.0.0.1:8081/v1/status' -TimeoutSec 5; "status: service=$($s.service) model=$($s.model) loaded=$($s.loaded)" } catch { "status query failed: $($_.Exception.Message)" }
+Test-ChatCompletion 'Qwen4-35B-A3B' | Out-Null
+"=== handoff.log tail ==="
+Get-Content $Log -Tail 16
+"=== TEST COMPLETE ==="

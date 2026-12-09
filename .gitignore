@@ -1,0 +1,7 @@
+# runtime artifacts — never commit state, logs or tokens
+*.log
+state.json
+handoff-result.json
+fn-local-sha.txt
+__pycache__/
+*.tmp

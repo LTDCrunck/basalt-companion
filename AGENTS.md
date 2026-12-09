@@ -1,0 +1,134 @@
+# AGENTS.md — basalt companion
+
+Tray companion + live dashboard for this machine's local model server (`<machine>`,
+64 GB RAM / RTX 5070 Ti). It watches whichever backend currently owns **port 8081**
+(basalt or a Strata handoff), offers model + KV-cache switching from the tray menu,
+checks GitHub/Hugging Face for engine and model-pack updates, and orchestrates the
+**handoff** between backends — because only one model server fits this RAM/VRAM at a
+time. Zero dependencies: PowerShell 7 + WinForms, single 1647-line script.
+
+## Layout
+
+```
+basalt-companion.ps1   everything: tray icon, dashboard (charts+timeline), menus,
+                       poll loop, update checker, handoff trigger (1647 lines)
+handoff.ps1            hidden runner: drain -> stop backend -> wait RAM/VRAM/port
+                       -> start other backend -> verify -> result JSON (356 lines)
+test-handoff.ps1       live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
+                       never touches the companion process
+start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File
+state.json             committed state: mode, modeSince, engine installed/latest/notified,
+                       pack SHAs (local/published/notified), strataProfile,
+                       basaltAliasHolder, lastActiveModel
+companion.log          companion's own log (append-only)
+handoff.log            handoff runner progress log
+handoff-result.json    handoff outcome — the truth (see pitfalls)
+fn-local-sha.txt       seed SHA for the Qwen3.8-FN pack (update-check baseline)
+```
+
+Runtime artifacts of the thing it manages live elsewhere: `C:\Basalt\basalt_config.json`
+(model list), `C:\Basalt\run-basalt.ps1` (crash-guarded launcher, waits for >=35 GiB
+free RAM), `C:\Basalt\logs\` (run-log + engine.log), `%LOCALAPPDATA%\Strata\launch\`
+(Strata handoff configs + engine logs).
+
+## Run
+
+- Start: `pwsh -NoProfile -ExecutionPolicy Bypass -STA -File C:\Basalt\companion\basalt-companion.ps1`
+  (or `start-hidden.vbs`). Without `-STA` the script relaunches itself correctly and exits.
+- `-ShowDashboard` opens the dashboard at startup. Left-click tray = dashboard,
+  right-click = menu. Single-instance mutex; a second start is a no-op.
+- Tray icon colour: green healthy / yellow degraded / red down.
+- **Not** in the `HKCU\...\Run` autostart set (as of 2026-12-09). `BasaltGateway`
+  (tailnet Caddy, sister repo `D:\_code\basalt-tailnet-gateway`) and
+  `dev.openchamber.desktop` are.
+
+## The port-8081 invariant
+
+`C:\Users\<user>\.config\opencode\opencode.jsonc` provider `basalt` points at
+`http://127.0.0.1:8081/v1` with the model ID pinned to `Qwen4-35B-A3B`
+(`$PinnedChatId` in the script). Clients must never notice a backend switch, so:
+
+- In basalt mode, basalt binds 8081 (`127.0.0.1` only; remote access goes through the
+  tailnet gateway, never this box directly).
+- In Strata handoff mode, **Strata takes port 8081** using the `<stem>-handoff` config
+  with `aliases` for the pinned model IDs (server.py feature #297), so
+  `Qwen4-35B-A3B` etc. keep resolving.
+- Never let both backends run at once; the handoff drains and waits for the port.
+
+## Handoff protocol
+
+`handoff.ps1 -Direction {ToStrata|ToBasalt|RestartStrata|SwitchProfile}` plus switches
+`-LeaveDown` (ToBasalt: stop Strata, don't start basalt back), `-GenerateOnly`
+(write the handoff config/profile, touch no servers), `-BaseConfig`
+(`%LOCALAPPDATA%\Strata\launch\<stem>.json`, default `iq3_s-256k`), `-FromProfile`.
+
+- Flow: drain -> stop current backend -> wait for RAM/VRAM/port free -> start the
+  other -> verify -> write `handoff-result.json`. **Exit code is always 0; the result
+  file carries the truth** (`ok`, `mode`, `message`, `rolledBack`, `direction`, `at`).
+- The companion polls for the result file (written even on failure), commits the new
+  mode into `state.json`, toasts, and after 45 min without a result declares the
+  runner stuck.
+- Timings: basalt load ~1-4 min; **Strata cold load ~15-20 min** (this pack recorded
+  `engine_ready_s=1008`; `strata runtime start --wait` ceiling is 1800 s).
+- Strata facts verified 2026-12-08 against control 0.1.75.2: saved profiles in
+  `%APPDATA%\Strata\profiles\<name>.json`; `strata profile create/use-config`;
+  `runtime stop` drains; `runtime verify` rechecks API + one-token generation.
+- Rollback exists (`rolledBack: true` = the machine runs the OLD profile; state then
+  still names it — don't overwrite `strataProfile` on rollback).
+
+## State & update checks
+
+- `state.json` is the committed source of truth; `Save-State` on every change.
+  Trust `/v1/status` + the config files over it after manual edits.
+- Update check every 6 h + 20 s after start: engine via GitHub releases
+  (`jesdga95/basalt`), packs via Hugging Face revisions
+  (`jesdga/Qwen4-35B-A3B-Basalt`, `jesdga/Qwen3.8-Flash-Next-Basalt`) compared to
+  local SHAs; `notified` flags prevent re-toasting the same version.
+- Models menu: selecting a pack **moves it to `models[0]` in `basalt_config.json`**
+  (the default preloads at next start) and prompts a restart to load it. Live
+  `basalt_config.json` entries (2026-12-09): `Qwen4-35B-A3B-NVFP4` (alias
+  `Qwen4-35B-A3B`), `Qwen4-35B-A3B-abliterated-NVFP4` (own conversation-cache-dir),
+  `Qwen3.8-FN-UD-IQ3_XXS` (no alias). All `max-context 1048576`, `kv int8`,
+  `max-running 2`. `Inkling 2 Mini` exists but is deliberately not exposed remotely
+  (tailnet-gateway ADR-6).
+
+## KV presets
+
+Per-token KV costs for the Qwen4 family (from `strata_control\qwen4_fit.py`, +1280 B
+sparse-attention indexer on top): fp16 20480, int8/fp8 10560, k8v4 8160, q4_0 5760.
+The KV window derives per-1k-token costs from these; `Set-StrataKv` / `Set-BasaltKv`
+patch the respective configs, then `Restart-BackendForKv` reloads (basalt ~1-4 min).
+
+## Pitfalls
+
+- **WinForms visibility hack is load-bearing.** `Form.Show()` can leave the window
+  without `WS_VISIBLE` in this environment; `W32Show` (`IsWindowVisible` /
+  `ShowWindow` / `SetWindowPos`) forces the desktop to actually show it. Do not
+  "simplify" `Fix-Visibility`.
+- **Handoff exit codes lie** (always 0). Read `handoff-result.json`, not `$LASTEXITCODE`.
+- **A launcher keeps the server alive.** `run-basalt.ps1` is crash-guarded: Stop
+  retries the kill up to 3 times within 150 s, then warns the user to close the
+  launcher terminal. Restart likewise starts a launcher itself if none appears in 150 s.
+- **Secrets stay out of here.** The tailnet gateway token lives at
+  `C:\Basalt\gateway\basalt-token.txt` (NTFS: user + SYSTEM) and belongs to the sister
+  repo `D:\_code\basalt-tailnet-gateway` — never copy it into this directory or git.
+- Hardcoded paths: `C:\Program Files\PowerShell\7\pwsh.exe`, `C:\Basalt`,
+  `%LOCALAPPDATA%\Strata`. This is a single-machine tool, not portable.
+- `companion.log` / `handoff.log` are append-only and small; don't add rotation yet.
+
+## Current status (2026-12-09)
+
+Engine 0.7.1 installed, **0.7.2 released the same morning** (notified, not applied).
+Mode `basalt` since 2026-12-08 22:20 (handoff ToBasalt, ok, no rollback). Both packs'
+local SHAs match published. Last active model: `Qwen4-35B-A3B-NVFP4` (the log shows
+rapid NVFP4 <-> abliterated default toggling around 11:19-11:24 on Dec 9).
+
+## Related
+
+- Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
+  IP only (`100.69.92.43:8443`), Bearer-token gated, proxies to loopback 8081.
+  Ops recipes in its `docs\runbook.md`; health gauntlet `scripts\verify.ps1`.
+- Strata (the other backend): `C:\Users\<user>\Strata` launcher (R/P/K flag menu) +
+  `%LOCALAPPDATA%\Strata\launch\*.json` run configs.
+- Client side: OpenCode/OpenChamber on `peer-01` reaches this box only through the
+  tailnet gateway; local OpenCode uses `opencode.jsonc` provider `basalt` (8081).
