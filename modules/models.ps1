@@ -20,6 +20,57 @@ $script:strataPretty = @{
 function Get-NormKey([string]$s) { return ($s -replace '[^A-Za-z0-9]', '').ToLower() }
 $script:idHints = @{ (Get-NormKey 'Qwen3.8-FN-UD-IQ3_XXS.basalt') = (Get-NormKey 'Qwen3.8-Flash-Next UD-IQ3_XXS') }
 
+# ---------- model-default switch: debounce + confirmation (task t_87056bc1, 2026-12-09) ----------
+# Two paths rewrite models[0]/aliases in basalt_config.json on a "switch": the Models menu
+# (Select-BasaltModel) and the poll tick's last-active tracking (Update-BasaltLastActive).
+# On 2026-12-09 11:19-11:24 five reorder rewrites landed in five minutes (an agent alternating
+# the two Qwen4 packs). Rule: ONE committed switch per $ModelSwitchCooldownSec on a shared
+# clock - a re-selection inside the window is ignored (throttled 'model-debounce' log line,
+# no toast: toasts log on every call and would re-create the spam). A switch that would
+# restart the server asks for confirmation FIRST, so cancelling leaves config + state
+# untouched. Every committed switch stamps the clock, whichever path made it. The Start /
+# Restart / Stop, handoff and KV paths deliberately have NO guard: they must reorder before
+# the server comes back up.
+$script:ModelSwitchCooldownSec = 60
+$script:lastModelSwitchAt = [datetime]::MinValue
+function Test-ModelSwitchCooldown([string]$what) {
+    if ($script:lastModelSwitchAt -eq [datetime]::MinValue) { return $false }
+    $elapsed = [int]((Get-Date) - $script:lastModelSwitchAt).TotalSeconds
+    if ($elapsed -lt $script:ModelSwitchCooldownSec) {
+        Log-Throttled 'model-debounce' "$what ignored - ${elapsed}s after the previous switch (cooldown $($script:ModelSwitchCooldownSec)s)"
+        return $true
+    }
+    return $false
+}
+function Mark-ModelSwitch { $script:lastModelSwitchAt = Get-Date }
+function Confirm-ModelSwitch([string]$text, [string]$caption) {
+    # Yes/No gate in front of every restart-triggering switch. Separate function so the
+    # test harness can stub it without WinForms dialogs.
+    $r = [System.Windows.Forms.MessageBox]::Show($text, $caption,
+        [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+    return ($r -eq [System.Windows.Forms.DialogResult]::Yes)
+}
+function Update-BasaltLastActive {
+    # Poll-tick hook (timers.ps1): a loaded Basalt model that is NOT the config's first entry
+    # was swapped in by a request - record it as last-active and move it to models[0] so the
+    # next start/restart preloads it (issue #5). Debounced on the shared clock: inside the
+    # cooldown NOTHING is written (state included, so the next tick re-fires once the window
+    # passes - the reorder is deferred, never lost).
+    if (-not ($script:status -and $script:status.loaded -and -not $script:status.loading -and [string]$script:status.model)) { return }
+    try {
+        $lm = @(Get-BasaltModels)
+        if ($lm.Count -eq 0) { return }
+        $le = $null
+        foreach ($m in $lm) { if (Test-BasaltEntryLoaded $m ([string]$script:status.model) $lm) { $le = $m; break } }
+        if (-not $le -or $le.file -eq [string]$lm[0].file -or [string]$script:state.lastActiveModel -eq $le.file) { return }
+        if (Test-ModelSwitchCooldown "last-active tracking for $($le.name)") { return }
+        $script:state.lastActiveModel = $le.file; Save-State
+        Set-BasaltDefaultOrder
+        Mark-ModelSwitch
+        CLog "last-active Basalt model -> $($le.file) (moved to models[0]; next start preloads it)"
+    } catch { CLog "last-active tracking: $($_.Exception.Message)" }
+}
+
 function Get-BasaltModels {
     try {
         $cfg = Get-Content "$BasaltDir\basalt_config.json" -Raw | ConvertFrom-Json
@@ -177,18 +228,32 @@ function Select-BasaltModel($m) {
         return
     }
     if (-not $m.exists) { Toast 'Basalt' "The pack file is not on disk yet ($($m.name))." 'Warning'; return }
+    # Debounce (task t_87056bc1): a re-selection inside the cooldown window of the previous
+    # committed switch is ignored - throttled 'model-debounce' log line only, no toast, no write.
+    if (Test-ModelSwitchCooldown "selection of $($m.name)") { return }
     if ([string]$script:state.basaltAliasHolder -eq $want) {
         # Still record the choice: it is the default the next start preloads (models[0]).
-        if ([string]$script:state.lastActiveModel -ne $m.file) { $script:state.lastActiveModel = $m.file; Save-State }
+        # Stamp the shared clock only when the choice actually changes the tracked default -
+        # a pure no-op click must not lock out a real switch for the rest of the window.
+        if ([string]$script:state.lastActiveModel -ne $m.file) { $script:state.lastActiveModel = $m.file; Save-State; Mark-ModelSwitch }
         Set-BasaltDefaultOrder
         Toast 'Basalt' "$($m.name) already answers as $PinnedChatId - kept as the default model." 'Info'
+        return
+    }
+    # Alias swap => the server must restart to load it: confirm FIRST (task t_87056bc1), so
+    # cancelling leaves basalt_config.json and state.json untouched.
+    $what = if ($want) { 'the abliterated pack' } else { 'the official pack' }
+    $pretty = if ($script:modelPretty.ContainsKey($m.name)) { $script:modelPretty[$m.name] } else { $m.name }
+    if (-not (Confirm-ModelSwitch "$pretty will become the default model ($PinnedChatId will answer as $what).`n`nBasalt must restart to load it - that takes ~1-4 min and the chat pauses meanwhile.`n`nRestart now?" 'Switch default model')) {
+        CLog "model switch to $pretty cancelled at the confirmation prompt - config untouched"
+        Toast 'Basalt' "Switch to $pretty cancelled - the config is untouched." 'Info'
         return
     }
     Set-BasaltQwen4Alias $want
     $script:state.basaltAliasHolder = $want
     $script:state.lastActiveModel = $m.file
     Save-State
-    $what = if ($want) { 'the abliterated pack' } else { 'the official pack' }
+    Mark-ModelSwitch
     Restart-BasaltForConfig "$PinnedChatId now answers as $what."
 }
 function Select-StrataModel($s) {

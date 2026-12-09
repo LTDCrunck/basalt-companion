@@ -13,24 +13,11 @@ $script:pollTimer.Add_Tick({
             if ($script:status.PSObject.Properties['service'] -and [string]$script:status.service -eq 'strata') { Set-Mode 'strata' '/v1/status service field' }
             else { Set-Mode 'basalt' '/v1/status service field' }
         }
-        # last-active tracking (issue #5, 2026-12-09): Basalt loads one model at a time, so a loaded
-        # model that is NOT the config's first entry was swapped in by a request - that is the newest
-        # activity. Record it and move it to models[0] so the next start/restart preloads it (the
-        # first entry is the preload target itself, not evidence of use).
-        if ($ok -and $script:mode -eq 'basalt' -and $script:status.loaded -and -not $script:status.loading -and [string]$script:status.model) {
-            try {
-                $lm = @(Get-BasaltModels)
-                if ($lm.Count -gt 0) {
-                    $le = $null
-                    foreach ($m in $lm) { if (Test-BasaltEntryLoaded $m ([string]$script:status.model) $lm) { $le = $m; break } }
-                    if ($le -and $le.file -ne [string]$lm[0].file -and [string]$script:state.lastActiveModel -ne $le.file) {
-                        $script:state.lastActiveModel = $le.file; Save-State
-                        Set-BasaltDefaultOrder
-                        CLog "last-active Basalt model -> $($le.file) (moved to models[0]; next start preloads it)"
-                    }
-                }
-            } catch { CLog "last-active tracking: $($_.Exception.Message)" }
-        }
+        # last-active tracking (issue #5, 2026-12-09) moved to Update-BasaltLastActive in
+        # models.ps1 (task t_87056bc1): debounced on the shared $ModelSwitchCooldownSec clock
+        # so a router-driven model swap cannot spam models[0] rewrites + log lines. The
+        # loaded/loading/model guards live inside the function.
+        if ($ok -and $script:mode -eq 'basalt') { Update-BasaltLastActive }
         Add-Sample
         Tail-Logs
         $script:health = Get-Health
