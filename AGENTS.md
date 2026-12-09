@@ -11,7 +11,7 @@ dot-sourced modules under `modules\` (see Layout).
 ## Layout
 
 ```
-basalt-companion.ps1   entry point ONLY (121 lines): -ShowDashboard param, -STA
+basalt-companion.ps1   entry point ONLY (123 lines): -ShowDashboard param, -STA
                        self-relaunch, $PSScriptRoot-based path vars, WinForms/W32
                        Add-Type, single-instance mutex (stays here: `exit` inside a
                        dot-sourced file does not stop the caller), dot-source order,
@@ -22,17 +22,20 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        statements at load time:
   logging.ps1          CLog/Log-Throttled + startup log line (13)
   state.ps1            palette, state.json load/save, all $script: runtime vars (92)
+  analytics.ps1        CSV sample persistence: daily analytics\ files, 14-day
+                       retention; hooks Add-Sample (56)
   process-tree.ps1     serve-tree/launcher process discovery + stop/start (60)
   status.ps1           /v1/status polling, health, RAM/VRAM sampling, run-log +
-                       engine.log tailing, Add-Sample (229)
+                       engine.log tailing, Add-Sample (234)
   updates.ps1          GitHub engine + Hugging Face pack update checks (50)
   dashboard.ps1        dashboard window, charts, timeline, visibility watchdog (284)
-  models.ps1           model-selector tables + Basalt/Strata selection logic (233)
+  models.ps1           model-selector tables + Basalt/Strata selection logic +
+                       60 s model-switch debounce ($ModelSwitchCooldownSec) (298)
   kv.ps1               KV presets, config writers, fine-tune window (245)
   handoff-ui.ps1       handoff result tail, Start-Handoff, base-config lookup (45)
   tray.ps1             tray icon, toast, context menu; runs Rebuild-Menu at load,
-                       so it must follow models/kv/updates/handoff-ui (211)
-  timers.ps1           poll/draw/update/first-check timers, started at load (134)
+                       so it must follow models/kv/updates/handoff-ui (220)
+  timers.ps1           poll/draw/update/first-check timers, started at load (121)
 handoff.ps1            hidden runner: drain -> stop backend -> wait RAM/VRAM/port
                        -> start other backend -> verify -> result JSON (356 lines)
 test-handoff.ps1       live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
@@ -59,9 +62,10 @@ free RAM), `C:\Basalt\logs\` (run-log + engine.log), `%LOCALAPPDATA%\Strata\laun
 - `-ShowDashboard` opens the dashboard at startup. Left-click tray = dashboard,
   right-click = menu. Single-instance mutex; a second start is a no-op.
 - Tray icon colour: green healthy / yellow degraded / red down.
-- **Not** in the `HKCU\...\Run` autostart set (as of 2026-12-09). `BasaltGateway`
-  (tailnet Caddy, sister repo `D:\_code\basalt-tailnet-gateway`) and
-  `dev.openchamber.desktop` are.
+- In the `HKCU\...\Run` autostart set (verified in the registry 2026-12-09):
+  `BasaltCompanion` = `wscript.exe "C:\Basalt\companion\start-hidden.vbs"`,
+  `BasaltGateway` (tailnet Caddy, sister repo `D:\_code\basalt-tailnet-gateway`)
+  and `dev.openchamber.desktop`.
 
 ## The port-8081 invariant
 
@@ -106,8 +110,14 @@ free RAM), `C:\Basalt\logs\` (run-log + engine.log), `%LOCALAPPDATA%\Strata\laun
   (`jesdga/Qwen4-35B-A3B-Basalt`, `jesdga/Qwen3.8-Flash-Next-Basalt`) compared to
   local SHAs; `notified` flags prevent re-toasting the same version.
 - Models menu: selecting a pack **moves it to `models[0]` in `basalt_config.json`**
-  (the default preloads at next start) and prompts a restart to load it. Live
-  `basalt_config.json` entries (2026-12-09): `Qwen4-35B-A3B-NVFP4` (alias
+  (the default preloads at next start) and asks for confirmation before the ~1-4 min
+  restart; cancelling leaves the config untouched. Switches are **debounced**: one
+  committed switch per `$ModelSwitchCooldownSec` (60 s, `modules\models.ps1`) on a
+  shared clock covering both the menu path and the poll-tick last-active tracking -
+  a re-selection inside the window is ignored with a throttled `model-debounce` log
+  line (no toast, no write; the poll-tick reorder is deferred, never lost). Start /
+  Restart / Stop, handoff and KV paths are deliberately unguarded.
+  Live `basalt_config.json` entries (2026-12-09): `Qwen4-35B-A3B-NVFP4` (alias
   `Qwen4-35B-A3B`), `Qwen4-35B-A3B-abliterated-NVFP4` (own conversation-cache-dir),
   `Qwen3.8-FN-UD-IQ3_XXS` (no alias). All `max-context 1048576`, `kv int8`,
   `max-running 2`. `Inkling 2 Mini` exists but is deliberately not exposed remotely
@@ -119,6 +129,18 @@ Per-token KV costs for the Qwen4 family (from `strata_control\qwen4_fit.py`, +12
 sparse-attention indexer on top): fp16 20480, int8/fp8 10560, k8v4 8160, q4_0 5760.
 The KV window derives per-1k-token costs from these; `Set-StrataKv` / `Set-BasaltKv`
 patch the respective configs, then `Restart-BackendForKv` reloads (basalt ~1-4 min).
+
+## Analytics persistence
+
+`modules\analytics.ps1` hooks the end of `Add-Sample` (status.ps1) and appends every
+sample to `analytics\basalt-samples-YYYYMMDD.csv` (gitignored; daily roll; newest
+**14** files kept — `$Script:AnalyticsKeepFiles`, older pruned at roll-over).
+Columns: `ts, mode, model, decode_tps, prefill_tps, acc_pct, hit_pct, ram_used_gib,
+ram_total_gib, vram_used_gib, vram_total_gib, gpu_pct, gap_today` (empty cell =
+unavailable; UTF-8, invariant number formatting, commas in text cells escaped to
+`;`). Charts keep reading the in-memory collections — persistence is purely
+additive and a failed write only degrades to a Log-Throttled line. Tray menu:
+"Open analytics folder".
 
 ## Pitfalls
 
@@ -139,10 +161,14 @@ patch the respective configs, then `Restart-BackendForKv` reloads (basalt ~1-4 m
 
 ## Current status (2026-12-09)
 
-Engine 0.7.1 installed, **0.7.2 released the same morning** (notified, not applied).
+Engine **0.7.2 installed and running** (applied 2026-12-09 ~13:00; pre-update files
+kept as `serve.bak-0.7.1` / `data.bak-0.7.1`; version zips stored in `C:\Basalt`).
 Mode `basalt` since 2026-12-08 22:20 (handoff ToBasalt, ok, no rollback). Both packs'
-local SHAs match published. Last active model: `Qwen4-35B-A3B-NVFP4` (the log shows
-rapid NVFP4 <-> abliterated default toggling around 11:19-11:24 on Dec 9).
+local SHAs match published. Last active model: `Qwen4-35B-A3B-NVFP4` — the rapid
+NVFP4 <-> abliterated toggling burst of 11:19-11:24 on Dec 9 is now prevented by
+the 60 s model-switch debounce. Companion runs from git and autostarts (Run key);
+the 2026-12-09 kanban chain landed as `063f994` + `d0c096d` (module split),
+`bc05851` (analytics CSVs) and `9c6f092` (model-switch debounce).
 
 ## Related
 
