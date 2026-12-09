@@ -147,6 +147,15 @@ function Rebuild-Menu {
     $miCfg.Add_Click({ Start-Process notepad.exe "$BasaltDir\basalt_config.json" })
     $script:cms.Items.Add($miCfg) | Out-Null
 
+    $miAn = New-Object System.Windows.Forms.ToolStripMenuItem('Open analytics folder')
+    $miAn.Add_Click({
+        try {
+            if (-not (Test-Path $AnalyticsDir)) { New-Item -ItemType Directory -Path $AnalyticsDir -Force | Out-Null }
+            Invoke-Item $AnalyticsDir
+        } catch { Toast 'Companion' "Could not open the analytics folder: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($miAn) | Out-Null
+
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
     $miExit = New-Object System.Windows.Forms.ToolStripMenuItem('Exit companion')
     $miExit.Add_Click({

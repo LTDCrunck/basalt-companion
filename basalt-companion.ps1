@@ -22,6 +22,7 @@
 #                               (the single-instance mutex sits between these two in the
 #                               entry script - `exit` in a dot-sourced file does not stop
 #                               the caller, so it must live here)
+#   modules\analytics.ps1       daily CSV persistence of every Add-Sample row (analytics\)
 #   modules\process-tree.ps1    serve-tree / launcher process discovery + stop/start
 #   modules\status.ps1          /v1/status polling, health, RAM/VRAM sampling,
 #                               run-log + engine.log tailing, Add-Sample
@@ -97,6 +98,7 @@ $script:mutex = New-Object System.Threading.Mutex($false, 'BasaltCompanionMutex'
 if (-not $script:mutex.WaitOne(0, $false)) { CLog "another instance is running - exiting"; exit 0 }
 
 . "$PSScriptRoot\modules\state.ps1"
+. "$PSScriptRoot\modules\analytics.ps1"
 . "$PSScriptRoot\modules\process-tree.ps1"
 . "$PSScriptRoot\modules\status.ps1"
 . "$PSScriptRoot\modules\updates.ps1"

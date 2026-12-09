@@ -188,6 +188,7 @@ function Tail-Logs {
 # ---------- sampling ----------
 function Add-Sample {
     $decode = $null; $prefill = $null; $acc = $null; $hit = $null; $ram = $null; $vram = $null; $gpu = $null
+    $ramTotal = $null; $vramTotal = $null
     if ($script:statusOk -and $script:status) {
         $s = $script:status
         $inFlight = 0
@@ -212,8 +213,8 @@ function Add-Sample {
         if ($null -eq $hit -and $script:mode -eq 'strata' -and $null -ne $script:expertHit) { $hit = $script:expertHit }
         # Strata's machine block can be null (no telemetry) - fill the gaps from the OS
         if ($s.machine) {
-            if ($s.machine.ram) { $ram = [double]$s.machine.ram.used_gib }
-            if ($s.machine.gpu) { $vram = [double]$s.machine.gpu.used_mib / 1024.0; $gpu = [double]$s.machine.gpu.util_pct }
+            if ($s.machine.ram) { $ram = [double]$s.machine.ram.used_gib; if ($s.machine.ram.PSObject.Properties['total_gib']) { $ramTotal = [double]$s.machine.ram.total_gib } }
+            if ($s.machine.gpu) { $vram = [double]$s.machine.gpu.used_mib / 1024.0; $gpu = [double]$s.machine.gpu.util_pct; if ($s.machine.gpu.PSObject.Properties['total_mib']) { $vramTotal = [double]$s.machine.gpu.total_mib / 1024.0 } }
         }
     }
     if ($null -eq $ram -or $null -eq $vram) {
@@ -222,8 +223,12 @@ function Add-Sample {
             if ($null -eq $ram)  { $ram  = $fb.ramUsed }
             if ($null -eq $vram) { $vram = $fb.vramGiB }
             if ($null -eq $gpu)  { $gpu  = $fb.gpuPct }
+            if ($null -eq $ramTotal)  { $ramTotal  = $fb.ramTotal }
+            if ($null -eq $vramTotal) { $vramTotal = $fb.vramTotalGiB }
         }
     }
-    $script:samples.Add([PSCustomObject]@{ ts = Get-Date; decode = $decode; prefill = $prefill; acc = $acc; hit = $hit; ram = $ram; vram = $vram; gpu = $gpu })
+    $sample = [PSCustomObject]@{ ts = Get-Date; decode = $decode; prefill = $prefill; acc = $acc; hit = $hit; ram = $ram; vram = $vram; gpu = $gpu; ramTotal = $ramTotal; vramTotal = $vramTotal }
+    $script:samples.Add($sample)
     while ($script:samples.Count -gt 400) { $script:samples.RemoveAt(0) }
+    Write-AnalyticsSample $sample
 }
