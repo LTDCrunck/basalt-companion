@@ -3,17 +3,25 @@
 # Dot-sourced by the entry script - never run standalone.
 # Strata's /v1/status can omit machine (no telemetry snapshot): sample RAM/VRAM from the OS.
 function Get-MemFallback {
+    # nvidia-smi spawn is expensive (~0.5-1 s); the 2 s fast-poll window would
+    # otherwise run it every tick. Serve the last sample while it is < 10 s old.
+    $now = Get-Date
+    if ($script:memCache -and $script:memCache.val -and (($now - $script:memCache.ts).TotalSeconds -lt 10)) {
+        return $script:memCache.val
+    }
     try {
         $os = Get-CimInstance Win32_OperatingSystem
         $row = (& nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1)
         $f = ($row -split ',')
-        return @{
+        $val = @{
             ramUsed      = [double]$os.TotalVisibleMemorySize / 1MB - [double]$os.FreePhysicalMemory / 1MB
             ramTotal     = [double]$os.TotalVisibleMemorySize / 1MB
             vramGiB      = [double]$f[0].Trim() / 1024.0
             vramTotalGiB = [double]$f[1].Trim() / 1024.0
             gpuPct       = [double]$f[2].Trim()
         }
+        $script:memCache = @{ ts = $now; val = $val }
+        return $val
     } catch { return $null }
 }
 function Get-MemTxt {
@@ -48,7 +56,8 @@ function Set-Mode([string]$m, [string]$why) {
 # ---------- status polling ----------
 function Test-Status {
     try {
-        $s = Invoke-RestMethod $StatusUrl -TimeoutSec 3
+        # 2 s (was 3): a hung server used to block the UI thread up to 3 s per tick
+        $s = Invoke-RestMethod $StatusUrl -TimeoutSec 2
         $script:status = $s; $script:statusOk = $true
         return $true
     } catch {
@@ -78,6 +87,7 @@ function Get-Health {
 }
 function Format-Ago($epochSec) {
     try {
+        if ($null -eq $epochSec) { return 'n/a' }   # missing field degrades this one label
         $t = [DateTimeOffset]::FromUnixTimeSeconds([double]$epochSec).LocalDateTime
         $d = (Get-Date) - $t
         if ($d.TotalSeconds -lt 90) { return "$([math]::Round($d.TotalSeconds))s ago" }

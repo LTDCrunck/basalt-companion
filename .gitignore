@@ -7,3 +7,6 @@ __pycache__/
 *.tmp
 # analytics persistence (daily sample CSVs, rolled + pruned by modules\analytics.ps1)
 analytics/
+# watchdog / state hardening runtime artifacts
+.exited
+state.json.bad-*

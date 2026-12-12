@@ -34,6 +34,8 @@
 #   modules\tray.ps1            tray icon, toast, context menu; runs Rebuild-Menu at
 #                               load time, so it must follow models/kv/updates/handoff-ui
 #   modules\timers.ps1          poll/draw/update/first-check timers (started at load)
+#   modules\watchdog.ps1        NOT dot-sourced - standalone restart watchdog, spawned
+#                               hidden below (and re-registered by register-watchdog.ps1)
 # The run section at the bottom then optionally shows the dashboard and enters the
 # WinForms message loop.
 param([switch]$ShowDashboard)
@@ -84,6 +86,11 @@ public class W32Show {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
 }
 '@
+# High-DPI: per-monitor V2 keeps every WinForms surface crisp on mixed-DPI setups.
+# Must run before the first window is created. If the mode is unavailable on this
+# build, fall back to system-aware; if even that fails, carry on with the default.
+try { [System.Windows.Forms.Application]::SetHighDpiMode([System.Windows.Forms.HighDpiMode]::PerMonitorV2) }
+catch { try { [System.Windows.Forms.Application]::SetHighDpiMode([System.Windows.Forms.HighDpiMode]::SystemAware) } catch {} }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
@@ -96,6 +103,10 @@ if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Ou
 # only ends that file, it does not stop the caller (verified 2026-12-09).
 $script:mutex = New-Object System.Threading.Mutex($false, 'BasaltCompanionMutex')
 if (-not $script:mutex.WaitOne(0, $false)) { CLog "another instance is running - exiting"; exit 0 }
+# A fresh start clears the deliberate-exit marker: a stale .exited would make the
+# watchdog leave a later crash "deliberately exited" forever (the marker is only
+# meaningful between a user exit and the next start).
+try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { Remove-Item $exitedMarker -Force; CLog '.exited marker cleared - fresh start' } } catch {}
 
 . "$PSScriptRoot\modules\state.ps1"
 . "$PSScriptRoot\modules\analytics.ps1"
@@ -109,6 +120,45 @@ if (-not $script:mutex.WaitOne(0, $false)) { CLog "another instance is running -
 . "$PSScriptRoot\modules\tray.ps1"
 . "$PSScriptRoot\modules\timers.ps1"
 
+# ---------- global exception safety-net ----------
+# Registered after the modules (CLog/Toast exist) and before Application.Run().
+# Both handlers only log + toast; neither rethrows (the ThreadException handler must
+# not rethrow or the message loop dies), and a broken toast can never crash a handler
+# (each half has its own try/catch).
+try {
+    [System.Windows.Forms.Application]::Add_ThreadException([System.Threading.ThreadExceptionEventHandler]{
+        param($sender, $e)
+        try { CLog "thread exception: $($e.Exception.Message) | stack: $($e.Exception.ScriptStackTrace)" } catch {}
+        try { if ($script:tray) { Toast 'Companion' "Unexpected error: $($e.Exception.Message)" 'Error' } } catch {}
+    })
+} catch { CLog "Add_ThreadException failed: $($_.Exception.Message)" }
+try {
+    [AppDomain]::CurrentDomain.add_UnhandledException([System.UnhandledExceptionEventHandler]{
+        param($sender, $e)
+        try {
+            $detail = $e.Exception.ToString()
+            try { if ($e.Exception.ObjectData) { $detail += " | objectdata: $(($e.Exception.ObjectData | Out-String).Trim())" } } catch {}
+            CLog "unhandled exception (terminating=$($e.IsTerminating)): $detail"
+        } catch {}
+        try { if ($script:tray) { Toast 'Companion' "Fatal error: $($e.Exception.Message)" 'Error' } } catch {}
+    })
+} catch { CLog "add_UnhandledException failed: $($_.Exception.Message)" }
+
+# ---------- watchdog self-spawn ----------
+# The primary resilience layer: a persistent hidden watchdog (modules\watchdog.ps1)
+# restarts the companion if it ever dies. 'BasaltWatchdogMutex' held => one is already
+# running. A spawn failure must never stop the companion - the scheduled task from
+# register-watchdog.ps1 is the belt-and-braces layer.
+try {
+    $wdMutex = New-Object System.Threading.Mutex($false, 'BasaltWatchdogMutex')
+    if ($wdMutex.WaitOne(0, $false)) {
+        Start-Process -FilePath $PwshExe -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',"$Dir\modules\watchdog.ps1") -WindowStyle Hidden
+        try { $wdMutex.ReleaseMutex() } catch {}
+        CLog 'watchdog: spawned a persistent watchdog instance'
+    }
+    $wdMutex.Dispose()
+} catch { CLog "watchdog spawn failed: $($_.Exception.Message)" }
+
 # ---------- run ----------
 if ($ShowDashboard) {
     try { Show-Dashboard } catch { CLog "startup show failed: $($_.Exception.Message) | stack: $($_.ScriptStackTrace)" }
@@ -118,6 +168,13 @@ try {
     [System.Windows.Forms.Application]::Run()
 } finally {
     CLog 'companion exiting'
+    # Deliberate-exit marker (tray menu "Exit companion" sets $script:reallyExit):
+    # the watchdog leaves a companion down while .exited exists - it is written
+    # BEFORE the mutex is released so the watchdog can never race a restart in.
+    if ($script:reallyExit) {
+        try { Set-Content -Path (Join-Path $Dir '.exited') -Value (Get-Date -Format o) -NoNewline -ErrorAction Stop }
+        catch { CLog ".exited marker write failed: $($_.Exception.Message)" }
+    }
     try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}
     try { $script:mutex.ReleaseMutex(); $script:mutex.Dispose() } catch {}
 }

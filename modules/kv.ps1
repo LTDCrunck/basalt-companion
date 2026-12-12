@@ -82,7 +82,10 @@ function Set-StrataKv([string]$cfgPath, [string]$kv, [int]$resident, [int]$ctx) 
         if ($i -ge 0 -and ($i + 1) -lt $list.Count) { $list[$i + 1] = "$ctx" } else { $list.Add($ctxFlag); $list.Add("$ctx") }
     }
     $j.args = $list.ToArray()
-    [System.IO.File]::WriteAllText($cfgPath, ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+    # Atomic write (tmp + Move-Item), UTF-8 no-BOM - same mechanism as the basalt
+    # config writers (the strata engine parses this file the same way).
+    [System.IO.File]::WriteAllText("$cfgPath.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -Force "$cfgPath.tmp" $cfgPath
     CLog "strata KV written: $cfgPath kv=$kv resident=$resident ctx=$ctx"
 }
 function Set-BasaltKv([string]$modelFile, [string]$kv, [int]$resident, [int]$ctx) {
@@ -99,7 +102,10 @@ function Set-BasaltKv([string]$modelFile, [string]$kv, [int]$resident, [int]$ctx
         if ($entry.PSObject.Properties['kv-resident']) { $entry.'kv-resident' = $resident }
         else { $entry | Add-Member -NotePropertyName 'kv-resident' -NotePropertyValue $resident }
     } else { $entry.PSObject.Properties.Remove('kv-resident') }
-    [System.IO.File]::WriteAllText($path, ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+    # Atomic write (tmp + Move-Item) - see models.ps1 Set-BasaltDefaultOrder; UTF-8
+    # no-BOM is load-bearing (the engine's python parser refuses a BOM).
+    [System.IO.File]::WriteAllText("$path.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -Force "$path.tmp" $path
     CLog "basalt KV written: $modelFile kv=$kv resident=$resident ctx=$ctx"
 }
 function Restart-BackendForKv {

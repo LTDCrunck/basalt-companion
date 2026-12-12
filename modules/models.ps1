@@ -128,7 +128,11 @@ function Set-BasaltDefaultOrder {
         $new.Add($models[$idx]) | Out-Null
         for ($i = 0; $i -lt $models.Count; $i++) { if ($i -ne $idx) { $new.Add($models[$i]) | Out-Null } }
         $j.models = $new.ToArray()
-        [System.IO.File]::WriteAllText($path, ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+        # Atomic write (tmp + Move-Item): the engine reads this file at startup, so a
+        # half-written config would fail the python parse. UTF-8 no-BOM is load-bearing
+        # (the engine's python parser refuses a BOM - AGENTS.md/RUNBOOK).
+        [System.IO.File]::WriteAllText("$path.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -Force "$path.tmp" $path
         CLog "config order: $($def.name) moved to models[0] (default model preloads at next start)"
     } catch { CLog "Set-BasaltDefaultOrder: $($_.Exception.Message)" }
 }
@@ -204,7 +208,10 @@ function Set-BasaltQwen4Alias([string]$holderFile) {
             else             { $m | Add-Member -NotePropertyName alias -NotePropertyValue "$PinnedChatId abliterated" }
         }
     }
-    [System.IO.File]::WriteAllText($path, ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+    # Atomic write (tmp + Move-Item) - see Set-BasaltDefaultOrder; UTF-8 no-BOM is
+    # load-bearing (the engine's python parser refuses a BOM).
+    [System.IO.File]::WriteAllText("$path.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -Force "$path.tmp" $path
     CLog "basalt Qwen4 alias holder: $(if ($holderFile) { $holderFile } else { '(official)' })"
 }
 function Select-BasaltModel($m) {

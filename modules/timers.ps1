@@ -10,7 +10,9 @@ $script:pollTimer.Add_Tick({
         # mode follows the service field of whoever answers on 8081 (Basalt may not have one:
         # anything that is not "strata" is basalt)
         if ($ok) {
-            if ($script:status.PSObject.Properties['service'] -and [string]$script:status.service -eq 'strata') { Set-Mode 'strata' '/v1/status service field' }
+            # NB: guard $script:status itself - a null here used to abort the whole tick
+            # (2026-12-09 model-switch burst); one missing field must degrade one label.
+            if ($script:status -and $script:status.PSObject.Properties['service'] -and [string]$script:status.service -eq 'strata') { Set-Mode 'strata' '/v1/status service field' }
             else { Set-Mode 'basalt' '/v1/status service field' }
         }
         # last-active tracking (issue #5, 2026-12-09) moved to Update-BasaltLastActive in
@@ -22,12 +24,12 @@ $script:pollTimer.Add_Tick({
         Tail-Logs
         $script:health = Get-Health
         $script:tray.Icon = $script:icons[$script:health]
-        if ($script:statusOk) {
+        if ($script:statusOk -and $script:status) {
             $s = $script:status
             $dec = if ($script:mode -eq 'strata') {
-                if ($s.last_timings.predicted_per_second) { $s.last_timings.predicted_per_second }
+                if ($s.last_timings -and $s.last_timings.predicted_per_second) { $s.last_timings.predicted_per_second }
                 elseif ($script:lastDone -and $script:lastDone.tg) { $script:lastDone.tg } else { $null }
-            } else { if ($script:liveRate) { $script:liveRate } else { $s.last_timings.predicted_per_second } }
+            } else { if ($script:liveRate) { $script:liveRate } elseif ($s.last_timings) { $s.last_timings.predicted_per_second } else { $null } }
             $name = if ($script:mode -eq 'strata') { 'Strata' } else { 'Basalt' }
             Set-TrayText "$name $($s.model)`nDecode $(FmtNum $dec) t/s | gaps today $($script:gapToday)`n$(Get-MemTxt)"
             if ($script:miHeader) { $script:miHeader.Text = "$name $($s.model) - decode $(FmtNum $dec) t/s" }
@@ -64,7 +66,7 @@ $script:pollTimer.Add_Tick({
                 }
             } elseif ($script:op -eq 'restart') {
                 $roots = @(Get-ServeRoots)
-                if ($ok -and $script:status.loaded) {
+                if ($ok -and $script:status -and $script:status.loaded) {
                     Toast 'Basalt' "Server is back: $($script:status.model) loaded on engine $($script:status.engine)." 'Info'
                     $script:op = $null
                 } elseif ($script:opPhase -eq 0 -and $elapsed -gt 150 -and $roots.Count -eq 0) {
@@ -92,8 +94,14 @@ $script:pollTimer.Add_Tick({
                 }
             }
         }
-        Update-MenuLabels
-        Update-DashboardHead
+        # Each label pass gets its own catch: a failure degrades that one label, the
+        # tick (and the adaptive interval below) still completes.
+        try { Update-MenuLabels } catch { Log-Throttled 'menu labels' $_.Exception.Message }
+        try { Update-DashboardHead } catch { Log-Throttled 'dashboard head' $_.Exception.Message }
+        # Adaptive poll rate: 2 s while an operation runs (handoff/restart/stop progress
+        # updates visibly), 10 s when idle. Setting Interval on a running WinForms Timer
+        # is safe - the next tick simply fires at the new cadence.
+        if ($script:op) { $script:pollTimer.Interval = 2000 } else { $script:pollTimer.Interval = 10000 }
     } catch { CLog "poll tick error: $($_.Exception.Message)" }
 })
 $script:pollTimer.Start()

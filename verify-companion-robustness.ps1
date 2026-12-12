@@ -1,0 +1,171 @@
+# verify-companion-robustness.ps1 - headless STA harness for the 2026-12-13 hardening
+# pass (entry-script safety net, log rotation, atomic state/config writes).
+# Stubs the entry script's path variables into a temp dir, dot-sources the real
+# modules (logging/state/models/kv - modules are NEVER edited here), then exercises:
+#   (i)   Save-State round-trip: valid JSON, no BOM, no .tmp left behind
+#   (ii)  corrupt state.json -> .bad copy kept (+ pruned to 3 newest) + reseed mode=basalt
+#   (iii) atomic config writes (Set-BasaltQwen4Alias / Set-BasaltKv /
+#         Set-BasaltDefaultOrder): no-BOM UTF-8, parse back, correct content
+#   (iv)  CLog rotation at >5 MB (bonus, verifies the logging.ps1 change)
+# Run:  pwsh -NoProfile -STA -File C:\Users\<user>\AppData\Local\Temp\opencode\verify-companion-robustness.ps1
+# Exit: 0 = all green, 1 = at least one failure (test artifacts kept for inspection).
+
+$ErrorActionPreference = 'Stop'
+
+# WinForms wants an STA thread; if launched without -STA, relaunch ourselves correctly
+# (same trick as the companion entry script).
+if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) {
+    Start-Process -FilePath 'C:\Program Files\PowerShell\7\pwsh.exe' -NoNewWindow -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',$PSCommandPath)
+    exit $LASTEXITCODE
+}
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+$ModDir   = 'C:\Basalt\companion\modules'
+$TestRoot = Join-Path $env:TEMP ('basalt-companion-verify-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID)
+New-Item -ItemType Directory -Path $TestRoot -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $TestRoot 'logs') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $TestRoot 'strata-launch') -Force | Out-Null
+
+# ---------- stub the entry script's path variables (exact list from basalt-companion.ps1) ----------
+$Dir              = $TestRoot
+$BasaltDir        = $TestRoot          # stand-in for C:\Basalt (basalt_config.json lives here)
+$StateFile        = "$Dir\state.json"
+$LogFile          = "$Dir\companion.log"
+$FnSeedFile       = "$Dir\fn-local-sha.txt"
+$StatusUrl        = 'http://127.0.0.1:8081/v1/status'
+$RunLogDir        = "$BasaltDir\logs"
+$LauncherPs1      = "$BasaltDir\run-basalt.ps1"
+$PwshExe          = 'C:\Program Files\PowerShell\7\pwsh.exe'
+$HandoffPs1       = "$Dir\handoff.ps1"
+$HoResultFile     = "$Dir\handoff-result.json"
+$HoLogFile        = "$Dir\handoff.log"
+$HoEngineLog      = 'C:\Users\<user>\AppData\Local\Strata\launch\iq3_s-256k-handoff.engine.log'
+$StrataLaunchDir  = Join-Path $TestRoot 'strata-launch'
+$PinnedChatId     = 'Qwen4-35B-A3B'
+$KvBytesPerToken  = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760 }
+$KvIndexerBytes   = 1280
+
+# ---------- dot-source the real modules (load order as in the entry script) ----------
+. "$ModDir\logging.ps1"
+. "$ModDir\state.ps1"
+. "$ModDir\models.ps1"
+. "$ModDir\kv.ps1"
+
+# ---------- tiny test framework ----------
+$script:pass = 0; $script:fail = 0
+function Check([bool]$cond, [string]$name) {
+    if ($cond) { $script:pass++; Write-Host "  PASS: $name" }
+    else       { $script:fail++; Write-Host "  FAIL: $name" }
+}
+function HasNoBom([string]$path) {
+    $b = [System.IO.File]::ReadAllBytes($path)
+    return -not ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)
+}
+# The fresh-install reseed path of Load-State does NOT carry the migration properties
+# (strataProfile/basaltAliasHolder/lastActiveModel) - they are only added when an
+# existing state.json is loaded. Production code only READS them (lenient); the
+# harness must set them the same migration-safe way.
+function Set-StateProp([string]$name, $value) {
+    if ($script:state.PSObject.Properties[$name]) { $script:state.$name = $value }
+    else { $script:state | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force }
+}
+
+Write-Host "harness root: $TestRoot"
+Write-Host ''
+
+# ---------- (i) Save-State atomic round-trip ----------
+Write-Host 'Test (i): Save-State atomic round-trip'
+$script:state.mode            = 'basalt'
+Set-StateProp 'strataProfile'   'iq3_s-256k'
+Set-StateProp 'lastActiveModel' 'Qwen4-35B-A3B-abliterated-NVFP4.basalt'
+Save-State
+Check (Test-Path $StateFile) 'state.json written'
+Check (HasNoBom $StateFile) 'state.json has no BOM (first 3 bytes != EF BB BF)'
+Check (-not (Test-Path "$StateFile.tmp")) 'no .tmp left behind'
+$parseOk = $true; $round = $null
+try { $round = Get-Content $StateFile -Raw | ConvertFrom-Json } catch { $parseOk = $false }
+Check $parseOk 'state.json parses back with ConvertFrom-Json'
+Check ($round.mode -eq 'basalt') 'round-trip preserves mode'
+Check ($round.strataProfile -eq 'iq3_s-256k') 'round-trip preserves strataProfile'
+Check ($round.lastActiveModel -eq 'Qwen4-35B-A3B-abliterated-NVFP4.basalt') 'round-trip preserves lastActiveModel'
+Write-Host ''
+
+# ---------- (ii) corrupt state.json -> .bad copy + reseed + prune ----------
+Write-Host 'Test (ii): corrupt state.json -> .bad copy + reseed'
+Set-Content -Path $StateFile -Value '{ this is not json' -NoNewline
+$st = Load-State
+Check ($st.mode -eq 'basalt') 'reseeds with mode=basalt'
+$bad = @(Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue)
+Check ($bad.Count -ge 1) 'a .bad copy was kept'
+Check ((Get-Content $bad[0].FullName -Raw) -match 'this is not json') 'the .bad copy holds the corrupt content'
+# prune check: 5 old-dated .bad files + today's -> a fresh corrupt load must leave only 3 newest
+foreach ($d in @('20260101-100000','20260102-100000','20260103-100000','20260104-100000','20260105-100000')) {
+    Set-Content -Path "$StateFile.bad-$d" -Value 'old' -NoNewline
+}
+Set-Content -Path $StateFile -Value '{ broken again' -NoNewline
+$st2 = Load-State
+Check ($st2.mode -eq 'basalt') 'second corrupt load reseeds with mode=basalt'
+$bad2 = @(Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue)
+Check ($bad2.Count -eq 3) 'pruned to the 3 newest .bad files'
+Check (-not ($bad2 | Where-Object { $_.Name -match '2026010[123]' })) 'oldest .bad files pruned'
+Write-Host ''
+
+# ---------- (iii) atomic config writes via the real functions ----------
+Write-Host 'Test (iii): atomic config writes (models.ps1 + kv.ps1)'
+$cfgPath = "$BasaltDir\basalt_config.json"
+@'
+{
+  "models": [
+    { "model": "Qwen4-35B-A3B-NVFP4.basalt", "kv": "int8", "max-context": 1048576 },
+    { "model": "Qwen4-35B-A3B-abliterated-NVFP4.basalt", "kv": "int8", "max-context": 1048576 },
+    { "model": "Qwen3.8-FN-UD-IQ3_XXS.basalt", "kv": "int8" }
+  ]
+}
+'@ | Set-Content -Path $cfgPath -Encoding UTF8
+
+Set-BasaltQwen4Alias ''
+$j = Get-Content $cfgPath -Raw | ConvertFrom-Json
+Check (HasNoBom $cfgPath) 'no BOM after Set-BasaltQwen4Alias'
+Check (-not (Test-Path "$cfgPath.tmp")) 'no .tmp left behind'
+Check ([string](($j.models | Where-Object { $_.model -eq 'Qwen4-35B-A3B-NVFP4.basalt' }).alias) -eq 'Qwen4-35B-A3B') 'official pack carries the pinned alias'
+Check ([string](($j.models | Where-Object { $_.model -eq 'Qwen4-35B-A3B-abliterated-NVFP4.basalt' }).alias) -eq 'Qwen4-35B-A3B abliterated') 'abliterated pack carries the suffixed alias'
+
+Set-BasaltKv 'Qwen4-35B-A3B-NVFP4.basalt' 'fp16' 0 524288
+$j = Get-Content $cfgPath -Raw | ConvertFrom-Json
+$official = $j.models | Where-Object { $_.model -eq 'Qwen4-35B-A3B-NVFP4.basalt' }
+Check (HasNoBom $cfgPath) 'no BOM after Set-BasaltKv'
+Check ([string]$official.kv -eq 'fp16') 'kv updated'
+Check ([int]$official.'max-context' -eq 524288) 'max-context updated'
+Check (-not ($official.PSObject.Properties['kv-resident'])) 'kv-resident stays removed (resident=0)'
+
+Set-StateProp 'lastActiveModel' 'Qwen4-35B-A3B-abliterated-NVFP4.basalt'
+Set-BasaltDefaultOrder
+$j = Get-Content $cfgPath -Raw | ConvertFrom-Json
+Check (HasNoBom $cfgPath) 'no BOM after Set-BasaltDefaultOrder'
+Check ([string]$j.models[0].model -eq 'Qwen4-35B-A3B-abliterated-NVFP4.basalt') 'default entry moved to models[0]'
+Check (@($j.models).Count -eq 3) 'all entries preserved'
+Check (-not (Test-Path "$cfgPath.tmp")) 'no .tmp left behind after reorder'
+Write-Host ''
+
+# ---------- (iv) CLog rotation at >5 MB ----------
+Write-Host 'Test (iv): CLog rotation at >5 MB'
+[System.IO.File]::AppendAllText($LogFile, ('x' * (5 * 1MB)) + "`r`n")
+Check ((Get-Item $LogFile).Length -gt 5MB) 'log grew past 5 MB'
+CLog 'rotation probe line'
+Check (Test-Path "$LogFile.1") 'companion.log.1 created by rotation'
+Check ((Get-Item $LogFile).Length -lt 4096) 'fresh companion.log is small again'
+Check ((Get-Content $LogFile -Raw) -match 'rotated') 'rotation logged via CLog'
+Check ((Get-Content $LogFile -Raw) -match 'rotation probe line') 'the triggering line landed in the fresh log'
+Write-Host ''
+
+# ---------- summary ----------
+Write-Host ('RESULT: {0} passed, {1} failed' -f $script:pass, $script:fail)
+if ($script:fail -eq 0) {
+    Remove-Item $TestRoot -Recurse -Force
+    Write-Host 'test artifacts cleaned up'
+} else {
+    Write-Host "test artifacts kept at: $TestRoot"
+}
+exit $(if ($script:fail -eq 0) { 0 } else { 1 })
