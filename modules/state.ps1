@@ -3,20 +3,33 @@
 # refactor. Dot-sourced by the entry script - never run standalone.
 # Uses $script:-scoped state; the entry script defines the path variables.
 # ---------- palette ----------
+# Visual-fidelity pass (2026-12-12): deeper bg, softer panel with clearer separation,
+# higher-contrast text, muted tones still >= 4.5:1 on panel, cohesive accent set.
+# Every original key name is kept (other modules reference them); the keys marked
+# [ADD] are new (dashboard/tray use them).
 $Col = @{
-    bg      = [System.Drawing.Color]::FromArgb(20, 22, 31)
-    panel   = [System.Drawing.Color]::FromArgb(30, 33, 46)
-    text    = [System.Drawing.Color]::FromArgb(222, 226, 236)
-    muted   = [System.Drawing.Color]::FromArgb(142, 150, 170)
-    grid    = [System.Drawing.Color]::FromArgb(52, 57, 74)
-    green   = [System.Drawing.Color]::FromArgb(74, 222, 128)
-    blue    = [System.Drawing.Color]::FromArgb(96, 165, 250)
-    amber   = [System.Drawing.Color]::FromArgb(251, 191, 36)
-    violet  = [System.Drawing.Color]::FromArgb(167, 139, 250)
-    pink    = [System.Drawing.Color]::FromArgb(244, 114, 182)
-    cyan    = [System.Drawing.Color]::FromArgb(34, 211, 238)
-    red     = [System.Drawing.Color]::FromArgb(239, 68, 68)
-    darkred = [System.Drawing.Color]::FromArgb(185, 28, 28)
+    bg      = [System.Drawing.Color]::FromArgb(13, 15, 22)      # deeper than before (was 20,22,31)
+    panel   = [System.Drawing.Color]::FromArgb(31, 34, 48)      # softer, still clearly separated from bg
+    text    = [System.Drawing.Color]::FromArgb(233, 236, 244)   # higher contrast
+    muted   = [System.Drawing.Color]::FromArgb(152, 160, 180)   # ~6:1 on panel
+    grid    = [System.Drawing.Color]::FromArgb(47, 52, 70)      # fainter gridlines
+    green   = [System.Drawing.Color]::FromArgb(72, 226, 140)    # healthy / decode
+    blue    = [System.Drawing.Color]::FromArgb(102, 166, 255)   # prefill
+    amber   = [System.Drawing.Color]::FromArgb(251, 191, 66)    # acceptance / warning
+    violet  = [System.Drawing.Color]::FromArgb(172, 147, 255)   # cache hit
+    pink    = [System.Drawing.Color]::FromArgb(247, 122, 190)   # RAM
+    cyan    = [System.Drawing.Color]::FromArgb(45, 212, 240)    # VRAM
+    red     = [System.Drawing.Color]::FromArgb(244, 82, 82)     # errors
+    darkred = [System.Drawing.Color]::FromArgb(190, 38, 42)     # RAM low/critical
+    # --- [ADD] keys (fidelity pass) ---
+    panelBorder = [System.Drawing.Color]::FromArgb(58, 63, 84)      # 1px hairline for chips/callouts
+    hoverBg     = [System.Drawing.Color]::FromArgb(42, 46, 64)      # chip / hover-callout background
+    chipOk      = [System.Drawing.Color]::FromArgb(28, 108, 78)     # status chip: HEALTHY fill
+    chipOkFg    = [System.Drawing.Color]::FromArgb(224, 251, 238)   #   ... text
+    chipWarn    = [System.Drawing.Color]::FromArgb(146, 106, 20)    #   DEGRADED fill
+    chipWarnFg  = [System.Drawing.Color]::FromArgb(254, 243, 205)   #   ... text
+    chipDown    = [System.Drawing.Color]::FromArgb(150, 42, 48)     #   DOWN fill
+    chipDownFg  = [System.Drawing.Color]::FromArgb(254, 226, 226)   #   ... text
 }
 
 # ---------- state ----------
@@ -35,7 +48,20 @@ function Load-State {
             # poll tick + the Models menu. '' = fall back to the alias holder (the chat's pinned pack).
             if (-not $st.PSObject.Properties['lastActiveModel']) { $st | Add-Member -NotePropertyName lastActiveModel -NotePropertyValue '' }
             return $st
-        } catch { CLog "state.json unreadable, reseeding: $($_.Exception.Message)" }
+        } catch {
+            # Corrupt file: keep a timestamped .bad copy BEFORE reseeding (only the 3
+            # newest .bad files survive), so a bad engine write is never lost.
+            $errMsg = $_.Exception.Message
+            try {
+                $bad = "$StateFile.bad-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+                Copy-Item -Path $StateFile -Destination $bad -Force -ErrorAction Stop
+                Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue |
+                    Sort-Object Name -Descending | Select-Object -Skip 3 |
+                    ForEach-Object { Remove-Item $_.FullName -Force }
+                CLog "state.json unreadable - corrupt copy kept as $(Split-Path $bad -Leaf)"
+            } catch { }
+            CLog "state.json unreadable, reseeding: $errMsg"
+        }
     }
     $fnLocal = $null
     if (Test-Path $FnSeedFile) { $fnLocal = (Get-Content $FnSeedFile -Raw).Trim() }
@@ -49,7 +75,14 @@ function Load-State {
     }
 }
 function Save-State {
-    try { $script:state | ConvertTo-Json -Depth 8 | Set-Content -Path $StateFile -Encoding UTF8 } catch { CLog "save state failed: $($_.Exception.Message)" }
+    try {
+        $json = $script:state | ConvertTo-Json -Depth 8
+        # Atomic write: tmp file + Move-Item (a same-volume rename), so a crash or a
+        # power loss mid-write can never leave a half-written state.json. Written
+        # UTF-8 no-BOM for consistency with the config files (BOM-free everywhere).
+        [System.IO.File]::WriteAllText("$StateFile.tmp", $json, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -Force "$StateFile.tmp" "$StateFile"
+    } catch { CLog "save state failed: $($_.Exception.Message)" }
 }
 $script:state = Load-State
 
@@ -66,6 +99,9 @@ if ($script:state.mode -eq 'strata') {
 Save-State
 $script:status     = $null
 $script:statusOk   = $false
+# 10 s cache of the last Get-MemFallback sample (nvidia-smi spawn is expensive and the
+# 2 s fast-poll window would otherwise run it every tick) - see status.ps1
+$script:memCache   = $null
 $script:health     = 'red'
 $script:samples    = New-Object System.Collections.Generic.List[object]
 $script:liveRate   = $null

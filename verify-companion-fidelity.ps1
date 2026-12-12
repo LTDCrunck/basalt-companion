@@ -1,0 +1,297 @@
+# verify-companion-fidelity.ps1 - STA headless harness for the 2026-12-12 visual-fidelity
+# pass (dashboard.ps1 / tray.ps1 / state.ps1 $Col block). Mirrors the entry script's
+# setup: path variables, W32Show, EnableVisualStyles + SetHighDpiMode(PerMonitorV2),
+# dot-sources the modules in the entry's order (timers SKIPPED so no timers run).
+# Uses a TEMP copy of state.json + a temp log so the live companion is undisturbed.
+# Renders fidelity-dashboard.png + fidelity-icon-{green,yellow,red}.png next to this
+# script and asserts the fidelity contract. Exit 0 = green.
+$ErrorActionPreference = 'Continue'
+$HarnessDir = 'C:\Users\<user>\AppData\Local\Temp\opencode'
+$fail = New-Object System.Collections.Generic.List[string]
+$ok   = New-Object System.Collections.Generic.List[string]
+function Assert($cond, [string]$what) {
+    if ($cond) { $ok.Add($what); Write-Host "  OK   $what" }
+    else { $fail.Add($what); Write-Host "  FAIL $what" }
+}
+
+Write-Host "== 1. parse checks (files I touched: zero errors required) =="
+$mine = @(
+    'C:\Basalt\companion\modules\state.ps1',
+    'C:\Basalt\companion\modules\dashboard.ps1',
+    'C:\Basalt\companion\modules\tray.ps1'
+)
+foreach ($fp in $mine) {
+    $tokens = $null; $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($fp, [ref]$tokens, [ref]$errors) | Out-Null
+    # NB: ParseFile yields an EMPTY array (not $null) when there are no errors.
+    Assert (@($errors).Count -eq 0) ("parse zero-error: " + (Split-Path $fp -Leaf))
+    if ($errors) { foreach ($er in $errors) { Write-Host "       line $($er.Extent.StartLineNumber): $($er.Message)" } }
+}
+# informational: the rest of the tree (agent R is editing in parallel)
+foreach ($fp in (Get-ChildItem 'C:\Basalt\companion\modules\*.ps1' | Where-Object { $mine -notcontains $_.FullName }).FullName) {
+    $tokens = $null; $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($fp, [ref]$tokens, [ref]$errors) | Out-Null
+    if ($errors -and $errors.Count) { Write-Host "  note: $(Split-Path $fp -Leaf) has $($errors.Count) parse error(s) (R's file?)" }
+}
+if ($fail.Count) { Write-Host "`nABORT: parse failures above"; exit 1 }
+
+Write-Host "== 2. entry-script setup (as in basalt-companion.ps1) =="
+# --- path variables: exact list from the entry script ---
+$Dir         = 'C:\Basalt\companion'
+$BasaltDir   = Split-Path -Parent $Dir
+$StateFile   = "$Dir\state.json"
+$LogFile     = "$Dir\companion.log"
+$FnSeedFile  = "$Dir\fn-local-sha.txt"
+$StatusUrl   = "http://127.0.0.1:8081/v1/status"
+$RunLogDir   = "$BasaltDir\logs"
+$LauncherPs1 = "$BasaltDir\run-basalt.ps1"
+$PwshExe     = 'C:\Program Files\PowerShell\7\pwsh.exe'
+# handoff (Basalt <-> Strata) pieces
+$HandoffPs1   = "$Dir\handoff.ps1"
+$HoResultFile = "$Dir\handoff-result.json"
+$HoLogFile    = "$Dir\handoff.log"
+$HoEngineLog  = 'C:\Users\<user>\AppData\Local\Strata\launch\iq3_s-256k-handoff.engine.log'
+# model selector + KV pieces
+$StrataLaunchDir   = 'C:\Users\<user>\AppData\Local\Strata\launch'
+$PinnedChatId      = 'Qwen4-35B-A3B'
+$KvBytesPerToken   = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760 }
+$KvIndexerBytes    = 1280
+$ShowDashboard     = $false    # logging.ps1's startup line references it
+
+# TEMP copies so the harness never disturbs the live state.json / companion.log
+$liveStateHashBefore = $null
+if (Test-Path $StateFile) { $liveStateHashBefore = (Get-FileHash $StateFile -ErrorAction SilentlyContinue).Hash }
+Copy-Item $StateFile "$HarnessDir\fidelity-state.json" -Force -ErrorAction SilentlyContinue
+if (-not (Test-Path "$HarnessDir\fidelity-state.json")) { '{"mode":"basalt"}' | Set-Content "$HarnessDir\fidelity-state.json" -Encoding UTF8 }
+$StateFile = "$HarnessDir\fidelity-state.json"
+$LogFile   = "$HarnessDir\fidelity-companion.log"
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class W32Show {
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+}
+'@
+try { [System.Windows.Forms.Application]::SetHighDpiMode([System.Windows.Forms.HighDpiMode]::PerMonitorV2) }
+catch { Write-Host "  note: SetHighDpiMode failed: $($_.Exception.Message)" }
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+Write-Host "== 3. dot-source modules (entry order, timers skipped) =="
+foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'tray')) {
+    try { . "C:\Basalt\companion\modules\$m.ps1"; Write-Host "  sourced: $m" }
+    catch { Assert $false "dot-source $m`: $($_.Exception.Message)" }
+}
+Assert ($null -ne $script:icons -and $null -ne $script:icons.green -and $null -ne $script:icons.yellow -and $null -ne $script:icons.red) 'tray icons hashtable built (green/yellow/red)'
+Assert ($script:icons.green.Handle -ne [IntPtr]::Zero -and $script:icons.red.Handle -ne [IntPtr]::Zero) 'icon handles valid (multi-size ICO loaded)'
+# the ICO on disk must be a real multi-size ICONDIR: reserved=0, type=1, count=4
+$icoFiles = @(Get-ChildItem $env:TEMP -Filter 'basalt-tray-*.ico' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1)
+if ($icoFiles.Count -gt 0) {
+    $b = [System.IO.File]::ReadAllBytes($icoFiles[0].FullName)
+    Assert (($b.Length -gt 20) -and ([BitConverter]::ToUInt16($b, 0) -eq 0) -and ([BitConverter]::ToUInt16($b, 2) -eq 1) -and ([BitConverter]::ToUInt16($b, 4) -eq 4)) 'ICO file format valid (4 PNG entries)'
+} else { Assert $false 'ICO temp file found' }
+
+Write-Host "== 4. seed realistic state =="
+$now = Get-Date
+$script:samples.Clear()
+for ($i = 0; $i -lt 40; $i++) {
+    $ts = $now.AddSeconds(-3600 + $i * 90)
+    $w = [math]::Sin($i / 3.0)
+    $script:samples.Add([PSCustomObject]@{
+        ts      = $ts
+        decode  = [double](380 + 60 * $w + 15 * [math]::Sin($i / 1.7))
+        prefill = [double](9000 + 2200 * [math]::Cos($i / 5.0))
+        acc     = [double](62 + 18 * $w)
+        hit     = [double](71 + 14 * [math]::Sin($i / 6.0))
+        ram     = [double](31 + 7 * [math]::Sin($i / 8.0) + $i * 0.08)
+        vram    = [double](9.5 + 2.8 * [math]::Sin($i / 7.0))
+        gpu     = [double](23 + 10 * $w)
+        ramTotal = 62.5
+        vramTotal = 16.0
+    })
+}
+$script:gapEvents.Add($now.AddHours(-3.2))
+$script:gapEvents.Add($now.AddHours(-1.1))
+$script:ramEvents.Add($now.AddHours(-5.5))
+$script:ramEvents.Add($now.AddHours(-0.4))
+$script:gapToday = 2
+$script:ramToday = 2
+$script:mode = 'basalt'
+$script:statusOk = $true
+$script:status = [PSCustomObject]@{
+    service = 'basalt'; engine = '0.7.3'; model = 'Qwen4-35B-A3B-NVFP4'; loaded = $true; loading = $false
+    last_timings = [PSCustomObject]@{ predicted_per_second = 412.5; prompt_per_second = 9840.0; draft_n = 6; draft_n_accepted = 4 }
+    machine      = [PSCustomObject]@{
+        ram = [PSCustomObject]@{ used_gib = 34.2; total_gib = 62.5 }
+        gpu = [PSCustomObject]@{ used_mib = 9800; total_mib = 16384; util_pct = 23 }
+    }
+    activity    = [PSCustomObject]@{ requests = 1287; last_request_at = [DateTimeOffset]::Now.ToUnixTimeSeconds() - 42; in_flight = 1 }
+    concurrency = [PSCustomObject]@{ serving = 1; queued = 0 }
+}
+$script:liveRate  = 418.2
+$script:lastDone  = @{ tg = 412.5; acc = 66.7; hit = 71.3; ppRate = 9840.0 }
+$script:expertHit = 64.0
+$script:health    = 'green'
+Write-Host "  seeded 40 samples, 2 gap events, 2 RAM events, healthy status"
+
+Write-Host "== 5. build + show dashboard off-screen, update head =="
+try {
+    $script:dashboard = New-Dashboard
+    $script:dashboard.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $script:dashboard.Location = New-Object System.Drawing.Point(-3000, -3000)
+    $script:dashboard.Show()
+    Layout-Dashboard $script:dashboard
+    Update-DashboardHead
+    Assert $true 'New-Dashboard + Show + Layout + Update-DashboardHead ran'
+} catch { Assert $false "dashboard build/show: $($_.Exception.Message) | $($_.ScriptStackTrace)" }
+
+$panels = @{
+    chDecode = $script:chDecode; chPrefill = $script:chPrefill; chAcc = $script:chAcc
+    chHit = $script:chHit; chRam = $script:chRam; chVram = $script:chVram; tl = $script:tl
+}
+foreach ($k in $panels.Keys) { Assert ($null -ne $panels[$k].Region) "rounded Region on $k" }
+Assert ($null -ne $script:statusChip -and $script:statusChip.Parent -eq $script:dashboard) 'status chip exists on the form'
+
+# the spline itself must draw (AddBezier overload bug was caught in the live log):
+# 3 synthetic samples -> start point + bezier segments -> PointCount well above 3.
+try {
+    $sp = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $spts = [System.Drawing.PointF[]]::new(3)
+    $spts[0] = New-Object System.Drawing.PointF(10.0, 50.0)
+    $spts[1] = New-Object System.Drawing.PointF(60.0, 20.0)
+    $spts[2] = New-Object System.Drawing.PointF(110.0, 40.0)
+    Add-CatmullRomSpline $sp $spts
+    Assert ($sp.PointCount -gt 3) "Catmull-Rom spline draws curve points (PointCount=$($sp.PointCount))"
+    $sp.Dispose()
+} catch { Assert $false "Add-CatmullRomSpline: $($_.Exception.Message)" }
+
+Write-Host "== 6. status chip reflects health =="
+foreach ($case in @(
+    @{ h = 'green';  txt = 'HEALTHY';  back = $Col.chipOk },
+    @{ h = 'yellow'; txt = 'DEGRADED'; back = $Col.chipWarn },
+    @{ h = 'red';    txt = 'DOWN';     back = $Col.chipDown }
+)) {
+    $script:health = $case.h
+    Update-DashboardHead
+    Assert ($script:statusChip.Text -eq $case.txt -and $script:statusChip.BackColor -eq $case.back) "chip $($case.h) -> $($case.txt) + fill"
+}
+# and on the not-responding branch (chip must not be skipped by branch logic)
+$script:statusOk = $false; $script:health = 'red'
+Update-DashboardHead
+Assert ($script:statusChip.Text -eq 'DOWN') 'chip DOWN on the not-responding branch'
+$script:statusOk = $true; $script:health = 'green'
+Update-DashboardHead
+
+Write-Host "== 7. timeline header text (grep contract) =="
+$dashSrc = Get-Content 'C:\Basalt\companion\modules\dashboard.ps1' -Raw
+Assert ($dashSrc -match 'decode-gap warnings today') 'timeline header text "decode-gap warnings today" present'
+Assert ($script:tl.Width -gt 100) 'timeline sized by layout'
+
+Write-Host "== 8. render PNGs =="
+try {
+    $f = $script:dashboard
+    # render the client area only: drop the window chrome for the capture so the
+    # PNG is a faithful picture of the content (no title bar, no transparent band)
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+    $bmp = New-Object System.Drawing.Bitmap($f.ClientSize.Width, $f.ClientSize.Height)
+    $f.DrawToBitmap($bmp, $f.ClientRectangle)
+    $bmp.Save("$HarnessDir\fidelity-dashboard.png", [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+    Assert (Test-Path "$HarnessDir\fidelity-dashboard.png") 'fidelity-dashboard.png saved'
+    # hard gate: the decode chart's CURVE pixels must exist in the PNG
+    # (decode panel sits at (10,84) 475x112 under the 980x590 layout; scan the
+    # left of the panel so the green value-chip text cannot mask a missing curve)
+    $pngBmp = New-Object System.Drawing.Bitmap("$HarnessDir\fidelity-dashboard.png")
+    $greenPx = 0
+    for ($y = 90; $y -lt 192; $y += 1) {
+        for ($x = 30; $x -lt 340; $x += 1) {
+            $c = $pngBmp.GetPixel($x, $y)
+            if ($c.G -gt 140 -and $c.G -gt $c.R + 30 -and $c.G -gt $c.B + 10) { $greenPx++ }
+        }
+    }
+    $pngBmp.Dispose()
+    Assert ($greenPx -gt 200) "decode chart curve pixels present in PNG ($greenPx)"
+} catch { Assert $false "dashboard render: $($_.Exception.Message)" }
+foreach ($pair in @(@('green', $Col.green), @('yellow', $Col.amber), @('red', $Col.red))) {
+    try {
+        $mb = Render-BasaltMaster $pair[1]
+        $mb.Save("$HarnessDir\fidelity-icon-$($pair[0]).png", [System.Drawing.Imaging.ImageFormat]::Png)
+        $mb.Dispose()
+        Assert (Test-Path "$HarnessDir\fidelity-icon-$($pair[0]).png") "fidelity-icon-$($pair[0]).png saved"
+    } catch { Assert $false "icon render $($pair[0]): $($_.Exception.Message)" }
+}
+
+Write-Host "== 9. toast (native or fallback, must not throw) =="
+try {
+    Toast 'Test' 'fidelity check' 'Info'
+    Assert $true 'Toast(...) did not throw'
+    $logTxt = Get-Content $LogFile -Raw -ErrorAction SilentlyContinue
+    Assert ($logTxt -match 'TOAST \[Info\] Test :: fidelity check') 'CLog toast line written'
+} catch { Assert $false "Toast: $($_.Exception.Message)" }
+
+Write-Host "== 10. menu structure =="
+$items = @($script:cms.Items)
+$byText = @{}
+for ($i = 0; $i -lt $items.Count; $i++) { if ($items[$i] -is [System.Windows.Forms.ToolStripMenuItem]) { $byText[$items[$i].Text] = $i } }
+Assert ($byText.ContainsKey('Companion health')) 'Companion health menu item exists'
+if ($byText.ContainsKey('Open analytics folder') -and $byText.ContainsKey('Companion health') -and $byText.ContainsKey('Exit companion')) {
+    Assert (($byText['Open analytics folder'] -lt $byText['Companion health']) -and ($byText['Companion health'] -lt $byText['Exit companion'])) 'health item sits between analytics and exit'
+} else { Assert $false 'menu anchor items present' }
+# the rest of the contract: order of the pre-existing structure
+# NB: Update-MenuLabels rewrites 'KV cache' to 'KV cache: <kv> @ <ctx> (<backend>)' -
+# prefix-match that one; everything else keeps its exact text.
+$order = @('(status)', 'Open dashboard', 'Open website (web UI)', 'Start server', 'Restart server', 'Stop server', 'Models', 'KV cache', 'Check for updates now', 'Open RUNBOOK.md', "Open today's run-log", 'Open engine log', 'Open basalt_config.json', 'Open analytics folder', 'Exit companion')
+$idx = -1; $ordered = $true
+foreach ($t in $order) {
+    $pos = -1
+    if ($byText.ContainsKey($t)) { $pos = $byText[$t] }
+    else {
+        for ($k = 0; $k -lt $items.Count; $k++) {
+            $it = $items[$k]
+            if ($it -is [System.Windows.Forms.ToolStripMenuItem] -and $it.Text -like "$t*") { $pos = $k; break }
+        }
+    }
+    if ($pos -lt 0) { $ordered = $false; Write-Host "       missing: $t"; continue }
+    if ($pos -lt $idx) { $ordered = $false; Write-Host "       out of order: $t" }
+    $idx = $pos
+}
+Assert $ordered 'menu structure order preserved (header..exit)'
+
+Write-Host "== 11. health panel opens and closes =="
+try {
+    $closer = New-Object System.Windows.Forms.Timer
+    $closer.Interval = 900
+    $closer.Add_Tick({
+        try {
+            $hf = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'Companion health' } | Select-Object -First 1)
+            if ($hf.Count -gt 0) { $hf[0].Close(); $closer.Stop() }
+        } catch { }
+    })
+    $closer.Start()
+    Show-CompanionHealth
+    $closer.Dispose()
+    Assert $true 'Show-CompanionHealth opened + closed cleanly'
+} catch { Assert $false "health panel: $($_.Exception.Message)" }
+
+Write-Host "== 12. live state.json untouched =="
+if ($liveStateHashBefore) {
+    $liveStateHashAfter = (Get-FileHash $StateFile -ErrorAction SilentlyContinue).Hash
+    # note: $StateFile now points at the temp copy; re-check the LIVE path explicitly
+    $liveStateHashAfter = (Get-FileHash "$Dir\state.json" -ErrorAction SilentlyContinue).Hash
+    Assert ($liveStateHashAfter -eq $liveStateHashBefore) 'live state.json byte-identical (the live companion may also have written - check note if it fails)'
+}
+
+Write-Host "== 13. cleanup =="
+try { $script:dashboard.Close(); $script:dashboard.Dispose() } catch { }
+try { $script:tray.Visible = $false; $script:tray.Dispose() } catch { }
+
+Write-Host ""
+Write-Host ("PASSED: $($ok.Count)   FAILED: $($fail.Count)")
+if ($fail.Count) { $fail | ForEach-Object { Write-Host "  - $_" }; exit 1 }
+Write-Host "GREEN"
+exit 0

@@ -1,6 +1,10 @@
 # basalt-companion module: tray icon, toast, context menu, menu rebuild (entry: basalt-companion.ps1)
 # Moved verbatim from the monolith (original lines 261-291 + 1296-1297 + 1330-1502) in the module-split refactor.
 # Dot-sourced by the entry script - never run standalone.
+# Visual-fidelity pass (2026-12-12): crafted multi-size tray icon, WinRT native toasts
+# (with the legacy balloon as fallback), 'Companion health' menu item. Signatures kept:
+# Toast(title, text, kind), Set-TrayText, Rebuild-Menu, Update-MenuLabels,
+# Update-MenuDynamic; $script:icons stays @{green/yellow/red}.
 function Set-TrayText([string]$t) {
     # NotifyIcon.Text has a hard 127-char cap - exceeding it threw the poll tick
     # while a handoff progress line was showing.
@@ -10,27 +14,237 @@ function Set-TrayText([string]$t) {
     } catch { }
 }
 
-# ---------- tray icon ----------
-function New-HIcon([System.Drawing.Color]$c) {
-    $bmp = New-Object System.Drawing.Bitmap(32, 32)
+# ---------- tray icon (fidelity pass) ----------
+# A crafted geometric "basalt" mark: pointy-top hexagon with a soft status-coloured
+# glow, dark crystal body, crisp status ring and a faceted inner gem. Rendered at a
+# 48 px master; New-HIcon scales it down into a multi-size ICO.
+function New-HexPoints([double]$cx, [double]$cy, [double]$r) {
+    $pts = New-Object System.Collections.Generic.List[System.Drawing.PointF]
+    for ($k = 0; $k -lt 6; $k++) {
+        $ang = [math]::PI / 180.0 * (90 + 60 * $k)
+        $pts.Add((New-Object System.Drawing.PointF([single]($cx + $r * [math]::Cos($ang)), [single]($cy - $r * [math]::Sin($ang)))))
+    }
+    return $pts.ToArray()
+}
+function Render-BasaltMaster([System.Drawing.Color]$c) {
+    $bmp = New-Object System.Drawing.Bitmap(48, 48)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $g.Clear([System.Drawing.Color]::Transparent)
-    $g.FillEllipse((New-Object System.Drawing.SolidBrush($c)), 5, 5, 22, 22)
-    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(230, 24, 26, 36), 3)
-    $g.DrawEllipse($pen, 5, 5, 22, 22); $pen.Dispose()
-    $g.Dispose()
-    $hicon = $bmp.GetHicon()
-    $bmp.Dispose()
-    return [System.Drawing.Icon]::FromHandle($hicon)
+    try {
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $cx = 24.0; $cy = 24.0
+        $hexOuter = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $hexOuter.AddPolygon([System.Drawing.PointF[]]@(New-HexPoints $cx $cy 16.0))
+        # soft outer glow (wide, faint stroke)
+        $penGlow = New-Object System.Drawing.Pen((New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(70, $c.R, $c.G, $c.B))), 7.0)
+        $penGlow.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+        $g.DrawPath($penGlow, $hexOuter)
+        $penGlow.Dispose()
+        # dark crystal body
+        $brushBody = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(245, 22, 24, 33))
+        $g.FillPath($brushBody, $hexOuter); $brushBody.Dispose()
+        # crisp status ring
+        $penRing = New-Object System.Drawing.Pen((New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(240, $c.R, $c.G, $c.B))), 2.5)
+        $penRing.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+        $g.DrawPath($penRing, $hexOuter); $penRing.Dispose()
+        # faceted inner gem: solid status colour + a white facet highlight
+        $gem = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $gem.AddPolygon([System.Drawing.PointF[]]@(New-HexPoints $cx $cy 8.0))
+        $brushGem = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(245, $c.R, $c.G, $c.B))
+        $g.FillPath($brushGem, $gem); $brushGem.Dispose()
+        $facet = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $facet.AddPolygon([System.Drawing.PointF[]]@(
+            (New-Object System.Drawing.PointF([single]$cx, [single]($cy - 8.0))),
+            (New-Object System.Drawing.PointF([single]($cx - 6.93), [single]($cy - 4.0))),
+            (New-Object System.Drawing.PointF([single]$cx, [single]$cy))
+        ))
+        $brushFacet = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(70, 255, 255, 255))
+        $g.FillPath($brushFacet, $facet); $brushFacet.Dispose()
+        $facet.Dispose(); $gem.Dispose(); $hexOuter.Dispose()
+    } finally { $g.Dispose() }
+    return $bmp
+}
+function New-HIcon([System.Drawing.Color]$c) {
+    # Multi-size ICO (16/24/32/48) built by hand: ICONDIR + one ICONDIRENTRY per size
+    # with PNG-compressed entries - System.Drawing.Icon cannot be assembled from
+    # multiple sizes directly in PowerShell. The bytes go to a temp file and load via
+    # New-Object System.Drawing.Icon($path) (verified 2026-12-12: the icon data is
+    # copied into the handle, the file need not stay). Any failure falls back to a
+    # single sharp 32 px icon (the old GetHicon path).
+    $master = Render-BasaltMaster $c
+    try {
+        $sizes = @(16, 24, 32, 48)
+        $pngs = @{}
+        foreach ($s in $sizes) {
+            $scaled = New-Object System.Drawing.Bitmap($s, $s)
+            $gs = [System.Drawing.Graphics]::FromImage($scaled)
+            $gs.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $gs.DrawImage($master, 0, 0, $s, $s)
+            $gs.Dispose()
+            $ms = New-Object System.IO.MemoryStream
+            $scaled.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $pngs[$s] = $ms.ToArray()
+            $ms.Dispose(); $scaled.Dispose()
+        }
+        $headerSize = 6 + 16 * $sizes.Count
+        $msIco = New-Object System.IO.MemoryStream
+        $bw = New-Object System.IO.BinaryWriter($msIco)
+        $bw.Write([uint16]0)               # reserved
+        $bw.Write([uint16]1)               # type: icon
+        $bw.Write([uint16]$sizes.Count)
+        $offset = $headerSize
+        foreach ($s in $sizes) {
+            $bw.Write([byte]($s -band 255))        # width  (0 would mean 256)
+            $bw.Write([byte]($s -band 255))        # height
+            $bw.Write([byte]0)                     # colour count
+            $bw.Write([byte]0)                     # reserved
+            $bw.Write([uint16]1)                   # planes
+            $bw.Write([uint16]32)                  # bits per pixel
+            $bw.Write([uint32]$pngs[$s].Length)    # bytes in resource
+            $bw.Write([uint32]$offset)             # resource offset
+            $offset += $pngs[$s].Length
+        }
+        foreach ($s in $sizes) { $bw.Write($pngs[$s], 0, $pngs[$s].Length) }
+        $bw.Flush()
+        $icoBytes = $msIco.ToArray(); $msIco.Dispose()
+        $tmp = Join-Path $env:TEMP ('basalt-tray-' + [guid]::NewGuid().ToString('N') + '.ico')
+        [System.IO.File]::WriteAllBytes($tmp, $icoBytes)
+        return New-Object System.Drawing.Icon($tmp)
+    } catch {
+        # fallback: single sharp 32 px icon
+        try {
+            $bmp32 = New-Object System.Drawing.Bitmap(32, 32)
+            $g32 = [System.Drawing.Graphics]::FromImage($bmp32)
+            $g32.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g32.DrawImage($master, 0, 0, 32, 32)
+            $g32.Dispose()
+            $hicon = $bmp32.GetHicon()
+            $bmp32.Dispose()
+            return [System.Drawing.Icon]::FromHandle($hicon)
+        } catch { return $null }
+    }
+    finally { $master.Dispose() }
 }
 $script:icons = @{ green = New-HIcon $Col.green; yellow = New-HIcon $Col.amber; red = New-HIcon $Col.red }
 
-# ---------- toast ----------
+# ---------- toast (fidelity pass) ----------
+# Delivery chain: (1) in-process WinRT projection, (2) a Windows PowerShell 5.1
+# subprocess - pwsh 7 carries NO WinRT projection at all (PowerShell/PowerShell#13042)
+# but 5.1 does; this is the path verified working on this machine (2026-12-12), with
+# the toast text handed over via environment variables (no quoting hazards).
+# (3) the legacy balloon tip on any failure. Bounded wait so the UI thread never hangs.
+$script:toastWinRtInner = @'
+$ErrorActionPreference = 'Stop'
+try {
+    try {
+        Add-Type -Name Win32 -Namespace Native -MemberDefinition '[DllImport("shell32.dll")] public static extern void SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string id);'
+        [Native.Win32]::SetCurrentProcessExplicitAppUserModelID('Basalt.Companion')
+    } catch {}
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
+    [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType=WindowsRuntime] | Out-Null
+    $t1 = [System.Security.SecurityElement]::Escape([string]$env:BASALT_TOAST_TITLE)
+    $t2 = [System.Security.SecurityElement]::Escape([string]$env:BASALT_TOAST_BODY)
+    $xmlText = "<toast><visual><binding template=""ToastText02""><text id=""1"">$t1</text><text id=""2"">$t2</text></binding></visual></toast>"
+    $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $doc.LoadXml($xmlText)
+    $toast = New-Object Windows.UI.Notifications.ToastNotification($doc)
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Basalt Companion').Show($toast)
+    exit 0
+} catch {
+    exit 1
+}
+'@
 function Toast([string]$title, [string]$text, [string]$kind = 'Info') {
     CLog "TOAST [$kind] $title :: $text"
+    $prefix = ''
+    if ($kind -eq 'Warning') { $prefix = [string][char]0x26A0 + ' ' }      # warning sign
+    elseif ($kind -eq 'Error') { $prefix = [string][char]0x2716 + ' ' }    # heavy multiplication X
+    # (1) in-process WinRT (only possible on runtimes that carry the projection)
+    try {
+        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null
+        $tmpl = [Windows.UI.Notifications.ToastTemplateType]::ToastText02
+        $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent($tmpl)
+        $texts = $xml.GetElementsByTagName('text')
+        [void]$texts.Item(0).AppendChild($xml.CreateTextNode($title))
+        [void]$texts.Item(1).AppendChild($xml.CreateTextNode($prefix + $text))
+        $toast = New-Object Windows.UI.Notifications.ToastNotification($xml)
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Basalt Companion').Show($toast)
+        return
+    } catch { }
+    # (2) WinRT through a Windows PowerShell 5.1 subprocess
+    try {
+        $env:BASALT_TOAST_TITLE = [string]$title
+        $env:BASALT_TOAST_BODY = $prefix + [string]$text
+        $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script:toastWinRtInner))
+        $proc = Start-Process -FilePath "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc) -WindowStyle Hidden -PassThru
+        if (-not $proc.WaitForExit(4000)) { try { $proc.Kill() } catch { } }
+        elseif ($proc.ExitCode -eq 0) { return }
+    } catch { }
+    # (3) legacy balloon-tip fallback
     $tip = switch ($kind) { 'Warning' { [System.Windows.Forms.ToolTipIcon]::Warning } 'Error' { [System.Windows.Forms.ToolTipIcon]::Error } default { [System.Windows.Forms.ToolTipIcon]::Info } }
     try { $script:tray.ShowBalloonTip(12000, $title, $text, $tip) } catch {}
+}
+
+# ---------- companion health (fidelity pass) ----------
+function Show-CompanionHealth {
+    # Read-only health panel: small dark form, monospace label, Close button.
+    try {
+        $lines = New-Object System.Collections.Generic.List[string]
+        $start = $null
+        try { $start = (Get-Process -Id $PID).StartTime } catch { }
+        if ($start) {
+            $age = (Get-Date) - $start
+            $lines.Add(("companion uptime : {0}d {1}h {2}m  (since {3:yyyy-MM-dd HH:mm})" -f [math]::Floor($age.TotalDays), $age.Hours, $age.Minutes, $start))
+        } else { $lines.Add('companion uptime : n/a') }
+        $lines.Add("companion pid    : $PID")
+        if ($script:statusOk -and $script:status) {
+            $lines.Add("engine          : $($script:status.engine)")
+            $lines.Add("model           : $($script:status.model)")
+        } else {
+            $lines.Add('engine          : not responding')
+            $lines.Add('model           : -')
+        }
+        $lines.Add("health / mode   : $script:health / $script:mode")
+        if ($script:lastErrLog -and $script:lastErrLog -ne [datetime]::MinValue) {
+            $lines.Add("last status err  : $($script:lastErrLog.ToString('yyyy-MM-dd HH:mm:ss'))")
+        } else { $lines.Add('last status err  : none') }
+        $wdState = 'not registered'
+        try {
+            $task = Get-ScheduledTask -TaskName 'Basalt Companion Watchdog' -ErrorAction Stop
+            if ($task) { $wdState = [string]$task.State }
+        } catch { }
+        $lines.Add("watchdog task    : $wdState")
+        $eng = $script:state.engine
+        $lines.Add(("engine version  : installed {0}  latest {1}" -f $(if ($eng.installed) { $eng.installed } else { 'unknown' }), $(if ($eng.latest) { $eng.latest } else { 'unknown' })))
+        $lines.Add('')
+        $lines.Add("log             : $LogFile")
+        $lines.Add("state           : $StateFile")
+        $lines.Add("config          : $BasaltDir\basalt_config.json")
+
+        $f = New-Object System.Windows.Forms.Form
+        $f.Text = 'Companion health'
+        $f.BackColor = $Col.bg
+        $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+        $f.ClientSize = New-Object System.Drawing.Size(420, 300)
+        $f.StartPosition = 'CenterScreen'
+        $f.ShowInTaskbar = $false
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.AutoSize = $true
+        $lbl.MaximumSize = New-Object System.Drawing.Size(392, 0)
+        $lbl.Font = New-Object System.Drawing.Font('Consolas', 9)
+        $lbl.ForeColor = $Col.text
+        $lbl.Location = New-Object System.Drawing.Point(14, 12)
+        $lbl.Text = [string]::Join("`r`n", $lines)
+        $f.Controls.Add($lbl)
+        $btn = New-Object System.Windows.Forms.Button
+        $btn.Text = 'Close'
+        $btn.Size = New-Object System.Drawing.Size(84, 26)
+        $btn.Location = New-Object System.Drawing.Point(322, 260)
+        $btn.Add_Click({ $f.Close() })
+        $f.Controls.Add($btn)
+        [void]$f.ShowDialog()
+        $f.Dispose()
+    } catch { CLog "health panel failed: $($_.Exception.Message)" }
 }
 
 # ---------- tray + menu ----------
@@ -155,6 +369,12 @@ function Rebuild-Menu {
         } catch { Toast 'Companion' "Could not open the analytics folder: $($_.Exception.Message)" 'Error' }
     })
     $script:cms.Items.Add($miAn) | Out-Null
+
+    # Companion health (fidelity pass): read-only panel - uptime, pid, engine/model,
+    # last status error, watchdog task state and the key file paths.
+    $script:miHealth = New-Object System.Windows.Forms.ToolStripMenuItem('Companion health')
+    $script:miHealth.Add_Click({ Show-CompanionHealth })
+    $script:cms.Items.Add($script:miHealth) | Out-Null
 
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
     $miExit = New-Object System.Windows.Forms.ToolStripMenuItem('Exit companion')
