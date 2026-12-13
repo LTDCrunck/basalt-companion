@@ -17,7 +17,8 @@
 #   D) Add-Sample derivation: last_timings vs lastDone precedence, in-flight liveRate,
 #      machine-block fallback (NOTE, not a failure, on GPU-less hosts), CSV persistence.
 #   E) structured event log (M5): every events.jsonl line parses; worker.start/stop,
-#      health transitions and burst episodes recorded.
+#      health transitions and burst episodes recorded; the M3 alert engine's contract
+#      (sustain gates, one-fire-per-episode, re-alert window, op suppression).
 # Fixtures are verbatim recordings; the __TODAY__/__YESTERDAY__ tokens are the only
 # non-verbatim part (dates are re-based at runtime so the harness stays green on any
 # day). If an engine update changes a log format, the matching check fails HERE first.
@@ -308,6 +309,36 @@ Check (($names -contains 'worker.start')) 'worker.start recorded'
 Check (($names -contains 'worker.stop')) 'worker.stop recorded (the dot-sourced loop exited via cancel)'
 Check (($names -contains 'health.transition')) 'health transitions recorded (section B changed levels)'
 Check (($names -contains 'health.burst')) 'burst episodes recorded (section C)'
+# M3: the alert engine's own contract (red 5 min / yellow 30 min sustained,
+# one fire per episode, re-alert window, op suppression)
+$script:alertLevel = 'red'; $script:alertSince = (Get-Date).AddMinutes(-10); $script:alertLastFire = $null; $script:alertSentLevel = ''
+$script:alertSuppressUntil = $null
+$script:healthLevel = 'red'; $script:healthWhy = 'fixture: server not responding on 8081'
+$a1 = Invoke-AlertCheck
+Check ($a1 -and $a1 -match 'Sustained red for 10 min') 'M3: sustained red fires one alert message on the edge'
+$a2 = Invoke-AlertCheck
+Check ($null -eq $a2) 'M3: the same episode does not re-fire inside the re-alert window'
+$script:alertLastFire = $null                       # isolate: suppression, not the window
+$script:alertSuppressUntil = (Get-Date).AddMinutes(5)
+$a3 = Invoke-AlertCheck
+Check ($null -eq $a3) 'M3: an op in flight (handoff/restart window) suppresses the alert'
+$script:alertSuppressUntil = $null
+$script:healthLevel = 'green'; $script:healthWhy = ''
+$a4 = Invoke-AlertCheck
+Check ($null -eq $a4) 'M3: green clears the episode (no alert, latch reset)'
+$alerted = @(Get-Content (Join-Path $Dir 'events.jsonl') | Where-Object { $_ -match '"alert.fire"' }).Count
+Check ($alerted -eq 1) 'M3: exactly one alert.fire event was recorded'
+# M3 (user decision 2026-12-13): YELLOW escalation is a knob - the user picked
+# RED-only; with the knob off a sustained yellow never fires.
+$script:alertLevel = 'yellow'; $script:alertSince = (Get-Date).AddMinutes(-31); $script:alertLastFire = $null
+$script:healthLevel = 'yellow'; $script:healthWhy = 'fixture: engine gaps: 7 in last 10 min'
+$script:AlertYellowOn = $false
+$c1 = Invoke-AlertCheck
+Check ($null -eq $c1) 'M3: yellow escalation OFF - a sustained yellow never fires (RED-only decision)'
+$script:AlertYellowOn = $true
+$c2 = Invoke-AlertCheck
+Check ($c2 -and $c2 -match 'Sustained yellow') 'M3: yellow escalation ON - fires past the 30-min gate'
+$script:AlertYellowOn = $false   # restore the shipped default for anything later
 $tr = @($evs | Where-Object { [string]$_.event -eq 'health.transition' })
 Check (@($tr | Where-Object { $_.detail.from -and $_.detail.to }).Count -ge 1) 'transition events carry from/to'
 $bu = @($evs | Where-Object { [string]$_.event -eq 'health.burst' })

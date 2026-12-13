@@ -16,7 +16,7 @@
 #           diff, so discarding can never lose data).
 #   $Cfg    hashtable of paths/config: Dir, ModulesDir, BasaltDir, LogFile, StatusUrl,
 #           RunLogDir, HoEngineLog, EngineCacheRoot, WorkerScript (unused here, kept
-#           for symmetry)
+#           for symmetry), AlertNtfyTopic + AlertRealertMin (M3; ContainsKey-guarded)
 #
 # Snapshot shape (plain values / hashtables / PSCustomObjects - created once per sample
 # and never mutated after publishing, so crossing the runspace boundary is safe):
@@ -24,7 +24,7 @@
 #   samples(PSCustomObject[] with DateTime ts + decode/prefill/acc/hit/ram/vram/gpu/
 #           ramTotal/vramTotal/gpuTempC/gpuPowerW), gapToday, ramToday(int),
 #           gapEvents/ramEvents(long[] unix epochs local), health('green|yellow|red'),
-#           healthWhy(string), burst(string|$null),
+#           healthWhy(string), burst(string|$null), alert(string|$null),
 #   serveTreeCount, launcherCount(int), liveRate($null|double), lastDone($null|hashtable),
 #   expertHit($null|double), machineFb($null|hashtable), thermal($null|hashtable),
 #   engineLog(string), daily(array)
@@ -44,6 +44,16 @@ $ModulesDir  = [string]$Cfg.ModulesDir
 # worker-host; the M1 harness stubs it. The ContainsKey guard keeps older $Cfg shapes
 # (any caller that predates the seam) working.
 $script:engineCacheRoot = if ($Cfg.ContainsKey('EngineCacheRoot') -and $Cfg.EngineCacheRoot) { [string]$Cfg.EngineCacheRoot } else { "$env:USERPROFILE\.cache\basalt" }
+# M3 alert config (2026-12-13 wave 5): same ContainsKey-guarded seam - empty topic
+# means local-only alerts (toast + events.jsonl), no ntfy POST. The sustain gates
+# default to the wave-5 proposal (red 5 min / yellow 30 min) until the user picks.
+$script:AlertNtfyTopic   = if ($Cfg.ContainsKey('AlertNtfyTopic'))   { [string]$Cfg.AlertNtfyTopic }   else { '' }
+$script:AlertRealertMin  = if ($Cfg.ContainsKey('AlertRealertMin'))  { [double]$Cfg.AlertRealertMin }  else { 30.0 }
+$script:AlertRedMin      = if ($Cfg.ContainsKey('AlertRedMin'))      { [double]$Cfg.AlertRedMin }      else { 5.0 }
+$script:AlertYellowMin   = if ($Cfg.ContainsKey('AlertYellowMin'))   { [double]$Cfg.AlertYellowMin }   else { 30.0 }
+# $true for $Cfg shapes that predate the knob (the harness stubs it); production
+# passes $false explicitly - USER DECISION 2026-12-13: only RED escalates.
+$script:AlertYellowOn    = if ($Cfg.ContainsKey('AlertYellowOn'))    { [bool]$Cfg.AlertYellowOn }      else { $true }
 
 $script:wdLastErr = [datetime]::MinValue   # Log-Throttled's shared throttle clock
 function WLog([string]$m) {
@@ -109,6 +119,15 @@ $script:burstFired   = $false
 $script:dailyAgg     = $null
 $script:dailyAt      = [datetime]::MinValue
 $script:seq          = 0
+# M3 escalating alerts (wave 5): the current level/reasons are set by New-HealthResult;
+# the alert engine tracks episode state below.
+$script:healthLevel  = 'green'
+$script:healthWhy    = ''
+$script:alertLevel        = 'green'
+$script:alertSince        = $null
+$script:alertLastFire     = $null
+$script:alertSentLevel    = ''
+$script:alertSuppressUntil = $null
 
 # ---------- RAM/VRAM/GPU from the OS (only when the status JSON lacks the machine block) ----------
 function Get-MemFallback {
@@ -348,6 +367,10 @@ function New-HealthResult([string]$level, [string[]]$whyList) {
         Write-Event 'worker' 'health.transition' @{ from = $script:lastHealthLevel; to = $level; why = (@($whyList) -join ' - ') } ''
     }
     $script:lastHealthLevel = $level
+    # M3: the alert engine reads the current level + joined reasons from here (the
+    # evaluator is the single funnel - every health result passes through this function)
+    $script:healthLevel = $level
+    $script:healthWhy = (@($whyList) -join ' - ')
     return @{ level = $level; why = $whyList }
 }
 function Get-HealthNew {
@@ -396,6 +419,52 @@ function Get-BurstMessage {
     }
     if ($gaps10 -le 1) { $script:burstFired = $false }
     return $null
+}
+
+# ---------- escalating alerts (M3, 2026-12-13 wave 5) ----------
+# A non-green health level that PERSISTS fires one alert episode: an alert.fire
+# event + an optional ntfy push + a message the UI toasts via the snapshot's alert
+# field (the same edge pattern as burst - the message is returned ONLY on the fire
+# edge, so the UI toasts exactly once). Re-alerts at most once per
+# $AlertRealertMin while the trouble persists; suppressed entirely while a
+# handoff/restart op is in flight (a deliberate switch is not an incident).
+# Sustain gates: red $AlertRedMin (5), yellow $AlertYellowMin (30) - defaults per
+# the wave-5 proposal; $Cfg-overridable. The ntfy topic arrives via $Cfg
+# (worker-host); empty = local-only.
+function Send-AlertNtfy([string]$title, [string]$body) {
+    if (-not $script:AlertNtfyTopic) { return }
+    try {
+        Invoke-RestMethod -Method Post -Uri ('https://ntfy.sh/' + $script:AlertNtfyTopic) -Body $body -TimeoutSec 5 -Headers @{ Title = $title; Priority = '3'; Tags = 'rotating_light' } | Out-Null
+    } catch { try { Log-Throttled 'ntfy' $_.Exception.Message } catch { } }
+}
+function Invoke-AlertCheck {
+    # Returns the alert MESSAGE on the fire edge (one per episode), else $null.
+    $lvl = [string]$script:healthLevel
+    $now = Get-Date
+    if ($lvl -ne $script:alertLevel) { $script:alertLevel = $lvl; $script:alertSince = $now; $script:alertLastFire = $null }
+    if ($lvl -eq 'green') { $script:alertSentLevel = ''; return $null }
+    $opInFlight = $false
+    try { $opInFlight = [bool](Get-Ctl 'op') } catch { }
+    if ($opInFlight) { return $null }
+    if ($script:alertSuppressUntil -and $now -lt $script:alertSuppressUntil) { return $null }
+    if (-not $script:alertSince) { $script:alertSince = $now }
+    $sustain = ($now - $script:alertSince).TotalMinutes
+    if ($lvl -eq 'yellow') {
+        if (-not $script:AlertYellowOn) { return $null }   # RED-only escalation (user decision 2026-12-13)
+        $need = $script:AlertYellowMin
+    } else {
+        $need = $script:AlertRedMin
+    }
+    if ($sustain -lt $need) { return $null }
+    if ($script:alertLastFire -and (($now - $script:alertLastFire).TotalMinutes -lt $script:AlertRealertMin)) { return $null }
+    $why = [string]$script:healthWhy
+    if (-not $why) { $why = "health $lvl" }
+    $script:alertLastFire = $now
+    $script:alertSentLevel = $lvl
+    $msg = "Sustained $lvl for $([math]::Round($sustain)) min - $why"
+    Write-Event 'worker' 'alert.fire' @{ level = $lvl; sustainedMin = [math]::Round($sustain); why = $why; channel = [string]$script:AlertNtfyTopic } ''
+    Send-AlertNtfy 'Basalt companion' "Sustained $lvl on <machine>: $why"
+    return $msg
 }
 
 # ---------- daily analytics aggregates (for the web sparklines) ----------
@@ -453,6 +522,7 @@ while ($true) {
 
         $health = Get-HealthNew
         $burst  = Get-BurstMessage
+        $alert  = Invoke-AlertCheck   # M3: sustained-level escalation (edge -> snapshot.alert)
 
         $serveCount = 0; $launchCount = 0
         try { $serveCount = @(Get-ServeRoots).Count } catch { Log-Throttled 'serve-count' $_.Exception.Message }
@@ -481,6 +551,7 @@ while ($true) {
             gapEvents = & $epoch $script:gapEvents; ramEvents = & $epoch $script:ramEvents
             health = [string]$health.level; healthWhy = (@($health.why) -join ' - ')
             burst = $burst
+            alert = $alert
             serveTreeCount = [int]$serveCount; launcherCount = [int]$launchCount
             liveRate = $script:liveRate; lastDone = $script:lastDone; expertHit = $script:expertHit
             machineFb = $machineFb; thermal = $script:thermal; engineLog = $script:engineLog; daily = @($script:dailyAgg)

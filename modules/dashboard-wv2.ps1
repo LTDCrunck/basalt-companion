@@ -262,6 +262,7 @@ function Get-Wv2State {
             kind      = [string]$script:op
             direction = [string]$script:hoDirection
             lastLine  = $(if ($script:op -eq 'handoff') { [string](Get-HoLastLine) } else { '' })
+            phase     = $(if ($script:op -eq 'handoff') { [string](Get-HoPhase) } else { '' })   # M8: milestone/progress phase
             sinceAgo  = ('{0:0.0} min' -f (((Get-Date) - $script:opT0).TotalMinutes))
         }
     }

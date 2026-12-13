@@ -60,6 +60,8 @@ function Migrate-State($st) {
     # default model (issue #5, 2026-12-09): the last-active Basalt entry, tracked from the
     # poll tick + the Models menu. '' = fall back to the alias holder (the chat's pinned pack).
     if (-not $st.PSObject.Properties['lastActiveModel'])   { Set-StateField $st 'lastActiveModel' '' }
+    # M3 (2026-12-13 wave 5): the ntfy escalation topic. '' = local-only alerts.
+    if (-not $st.PSObject.Properties['alertNtfyTopic'])    { Set-StateField $st 'alertNtfyTopic' '' }
     # v1 -> v2 (M4): the explicit schema marker. Missing or unparseable values migrate
     # up; future shape changes add a branch here + bump $script:StateSchemaVersion.
     $sv = 0
@@ -73,7 +75,7 @@ function Test-StateSchema($st) {
     $issues = New-Object System.Collections.Generic.List[string]
     if (-not $st.PSObject.Properties['mode'] -or $st.mode -isnot [string]) { $issues.Add('mode must be a string') }
     if ($st.PSObject.Properties['modeSince'] -and $null -ne $st.modeSince -and $st.modeSince -isnot [string]) { $issues.Add('modeSince must be a string or null') }
-    foreach ($opt in @('strataProfile', 'basaltAliasHolder', 'lastActiveModel')) {
+    foreach ($opt in @('strataProfile', 'basaltAliasHolder', 'lastActiveModel', 'alertNtfyTopic')) {
         if ($st.PSObject.Properties[$opt] -and $null -ne $st.$opt -and $st.$opt -isnot [string]) { $issues.Add("$opt must be a string or null") }
     }
     if ($st.PSObject.Properties['schemaVersion']) {
@@ -168,6 +170,17 @@ $script:memFb      = $null
 # GPU thermal/power (M10, 2026-12-13): the worker probes nvidia-smi on a 10 s cache
 # (the engine's status block does not report thermal); the UI projects it from snapshots
 $script:thermal    = $null
+# M3 escalating alerts (2026-12-13 wave 5): the worker owns the escalation engine;
+# these knobs are forwarded to it via worker-host's $Cfg. The topic persists in
+# state.json (alertNtfyTopic, migrated to '' on older files); '' = local-only
+# alerts (toast + events.jsonl). USER DECISION 2026-12-13: ntfy channel, and ONLY
+# RED escalates - the yellow knob exists but ships off (re-enable by setting
+# AlertYellowOn = $true here if DEGRADED escalation is ever wanted back).
+$script:AlertNtfyTopic   = [string]$script:state.alertNtfyTopic
+$script:AlertRealertMin  = 30.0
+$script:AlertRedMin      = 5.0
+$script:AlertYellowMin   = 30.0
+$script:AlertYellowOn    = $false
 $script:health     = 'red'
 $script:healthWhy  = ''          # human reason for yellow/red (chip tooltip, head line 3)
 $script:samples    = New-Object System.Collections.Generic.List[object]

@@ -98,6 +98,12 @@ function Update-FromSnapshot($snap) {
             try { Toast 'Engine gaps' ([string]$snap.burst) 'Warning' } catch {}
         }
 
+        # M3: one toast per sustained-alert episode - same edge pattern (the worker
+        # returns the message only on the fire edge; re-alerts ride a new edge)
+        if ($snap.alert) {
+            try { Toast 'Basalt alert' ([string]$snap.alert) 'Warning' } catch {}
+        }
+
         # redraw the classic charts on the data change: the bitmap cache keys on the
         # sample window, so a repaint after this point costs a blit unless data moved.
         if ($script:dashboard -and $script:dashboard -is [System.Windows.Forms.Form] -and $script:dashboard.Visible) {

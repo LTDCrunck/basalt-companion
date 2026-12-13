@@ -29,7 +29,7 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   "loaded": true,
   "loading": false,
   "op": null,
-  "opInfo": { "kind": "handoff | restart | stop", "direction": "ToStrata", "lastLine": "...", "sinceAgo": "3m" },
+  "opInfo": { "kind": "handoff | restart | stop", "direction": "ToStrata", "lastLine": "...", "phase": "strata engine load", "sinceAgo": "3m" },
   "rates": { "decode": 239.8, "prefill": 450.2, "acc": 66.5, "hit": 93.4, "expertHit": 93.4 },
   "mem":   { "ramUsed": 41.0, "ramTotal": 63.8, "vramUsed": 14.2, "vramTotal": 15.9, "gpuPct": 0 },
   "thermal": { "gpuTempC": 67.0, "gpuPowerW": 210.5 },

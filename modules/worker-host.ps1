@@ -28,6 +28,11 @@ function Start-Worker {
         RunLogDir    = $RunLogDir
         HoEngineLog  = $HoEngineLog
         EngineCacheRoot = "$env:USERPROFILE\.cache\basalt"
+        AlertNtfyTopic  = [string]$script:AlertNtfyTopic   # M3: empty = local-only alerts
+        AlertRealertMin = $script:AlertRealertMin          # M3: re-alert window (minutes)
+        AlertRedMin     = $script:AlertRedMin              # M3: red sustain gate (minutes)
+        AlertYellowMin  = $script:AlertYellowMin           # M3: yellow sustain gate (minutes)
+        AlertYellowOn   = [bool]$script:AlertYellowOn      # M3: yellow escalation knob (off: RED-only, user decision)
         WorkerScript = Join-Path $PSScriptRoot 'worker.ps1'
         Mode         = [string]$script:mode
     }

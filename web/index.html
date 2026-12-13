@@ -424,7 +424,7 @@ function renderHead(S){
       T.textContent=cap+' in progress'+dir+(info.sinceAgo?(' - since '+info.sinceAgo):'');
       T.style.color=C.amber;
     }
-    L1.textContent=info.lastLine||'';
+    L1.textContent=info.phase||info.lastLine||'';   // M8: milestone/progress phase wins over the raw last line
     L2.textContent='Charts keep sampling; they resume when the new backend answers on port 8081.';
     return;
   }
@@ -571,7 +571,7 @@ if(MOCK){
   if(QS.get('health')) MS.health=QS.get('health');
   if(QS.get('mode')) { MS.mode=QS.get('mode'); MS.backend=MS.mode==='strata'?'Strata':'Basalt'; }
   if(QS.get('op')) { MS.op={kind:QS.get('op')}; MS.opInfo={kind:QS.get('op'),direction:'ToStrata',
-      lastLine:'llama_engine: offloading 40/96 expert tensors to CPU (cpu_offload=auto)', sinceAgo:'3m'}; }
+      phase:'strata engine load', lastLine:'llama_engine: offloading 40/96 expert tensors to CPU (cpu_offload=auto)', sinceAgo:'3m'}; }
   window.__S=MS; renderAll();
   if(QS.get('hx')){ charts[0].mx=+QS.get('hx'); charts[0].my=40; drawChart(charts[0]); }
   if(QS.get('tx')) tlHover(+QS.get('tx'), +(QS.get('ty')||30));

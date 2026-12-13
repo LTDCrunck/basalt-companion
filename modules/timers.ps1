@@ -30,7 +30,7 @@ $script:pollTimer.Add_Tick({
             if ($script:miHeader) { $script:miHeader.Text = "$name $($s.model) - decode $(FmtNum $dec) t/s" }
         } else {
             if ($script:op -eq 'handoff') {
-                Set-TrayText "Handoff ($script:hoDirection) in progress...`n$(Get-HoLastLine)"
+                Set-TrayText "Handoff ($script:hoDirection) in progress...`n$(Get-HoOpInfo)"
             } else {
                 Set-TrayText "Server NOT responding (127.0.0.1:8081, mode: $($script:mode))`nUse the menu to start it"
                 if ($script:miHeader) { $script:miHeader.Text = 'server not responding' }
@@ -64,7 +64,7 @@ $script:pollTimer.Add_Tick({
                     Write-Event 'ui' 'handoff.stuck' @{ elapsedMin = 45; direction = [string]$script:hoDirection } ([string]$script:hoCorr)
                     $script:op = $null; $script:hoDirection = ''; $script:hoCorr = ''
                 } elseif ($script:miHeader) {
-                    $script:miHeader.Text = "handoff: $(Get-HoLastLine)"
+                    $script:miHeader.Text = "handoff: $(Get-HoOpInfo)"
                 }
             } elseif ($script:op -eq 'restart') {
                 if ($script:statusOk -and $script:status -and $script:status.loaded) {

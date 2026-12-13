@@ -4,6 +4,12 @@
 #   -> start the other backend -> verify -> write a result JSON.
 # Result file: C:\Basalt\companion\handoff-result.json   Progress log: C:\Basalt\companion\handoff.log
 # Exit code is always 0; the result file carries the truth.
+# M8 (2026-12-13 wave 5): the runner writes tagged MILESTONE lines to handoff.log at
+# every phase boundary and mirrors the milestone list into the result JSON; with
+# -Corr <guid> (the companion's handoff episode id) each milestone is also a
+# handoff.milestone event in events.jsonl. A hidden progress pump writes PROGRESS
+# lines every 60 s during the blocking engine loads (Strata cold load 15-20 min),
+# so the companion's op-watch shows liveness + elapsed instead of a frozen log tail.
 #
 # Strata side facts this script relies on (verified 2026-12-08 against control 0.1.75.2):
 #  - saved profiles live in %APPDATA%\Strata\profiles\<name>.json ({id, schema_version, source_config, overrides})
@@ -16,7 +22,9 @@ param(
     [switch]$LeaveDown,          # ToBasalt: stop Strata but do NOT start Basalt back
     [switch]$GenerateOnly,       # ToStrata: write the handoff config/profile, touch no servers
     [string]$BaseConfig,         # Strata base run config to serve ($LaunchDir\<stem>.json; default iq3_s-256k)
-    [string]$FromProfile         # SwitchProfile: saved profile running now (drain/stop target + rollback)
+    [string]$FromProfile,        # SwitchProfile: saved profile running now (drain/stop target + rollback)
+    [string]$Corr                # M8: correlation GUID from the companion's handoff.start event;
+                                 # '' on manual runs - milestones then live in handoff.log only
 )
 
 $ErrorActionPreference = 'Continue'
@@ -45,8 +53,9 @@ function HLog([string]$m) {
     try { ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) | Add-Content -Path $HoLog -Encoding UTF8 } catch {}
 }
 function Finish([bool]$ok, [string]$mode, [string]$message, [bool]$rolledBack = $false) {
-    $obj = [ordered]@{ ok = $ok; mode = $mode; message = $message; rolledBack = $rolledBack; direction = $Direction; profile = $HoProfile; base = $baseStem; at = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') }
-    try { [System.IO.File]::WriteAllText($HoResult, ($obj | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false))) } catch {}
+    $obj = [ordered]@{ ok = $ok; mode = $mode; message = $message; rolledBack = $rolledBack; direction = $Direction; profile = $HoProfile; base = $baseStem; at = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); milestones = @($script:hoMilestones.ToArray()) }
+    try { [System.IO.File]::WriteAllText($HoResult, ($obj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false))) } catch {}
+    Stop-ProgressPump
     HLog "FINISH ok=$ok mode=$mode rolledBack=$rolledBack :: $message"
     exit 0
 }
@@ -59,6 +68,34 @@ function Parse-JsonLine([string[]]$lines) {
     foreach ($l in $lines) { $j = Parse-JsonOrNone $l; if ($j) { return $j } }
     return $null
 }
+
+# ---------- M8 milestone telemetry (2026-12-13 wave 5) ----------
+# Tagged MILESTONE lines in handoff.log (the companion's Get-HoPhase turns them into
+# the op-watch surfaces: tray tooltip, menu header, web opInfo) + mirrored into
+# handoff-result.json by Finish ("the result file carries the truth"). When the
+# companion passed -Corr, every milestone is ALSO a handoff.milestone event in
+# events.jsonl under that correlation GUID - the episode is then traceable end to
+# end. No new channel: the companion already tails both files. The progress pump
+# gives liveness during the blocking `runtime start --wait` black box (Strata cold
+# load 15-20 min): a hidden sibling writes PROGRESS lines every 60 s until stopped.
+$Dir = 'C:\Basalt\companion'
+if (Test-Path "$PSScriptRoot\modules\events.ps1") { . "$PSScriptRoot\modules\events.ps1" }
+$script:hoT0 = Get-Date
+$script:hoMilestones = New-Object System.Collections.Generic.List[object]
+function Mark-Milestone([string]$name) {
+    $el = [int]((Get-Date) - $script:hoT0).TotalSeconds
+    $script:hoMilestones.Add([pscustomobject]@{ name = $name; elapsedS = $el })
+    HLog "MILESTONE $name (+${el}s)"
+    if ($Corr) { try { Write-Event 'runner' 'handoff.milestone' @{ name = $name; elapsedS = $el; direction = $Direction } $Corr } catch {} }
+}
+$script:pumpFile = "$HoLog.pump"
+function Start-ProgressPump([string]$what, [int]$budgetS) {
+    Remove-Item $script:pumpFile -ErrorAction SilentlyContinue
+    Set-Content -Path $script:pumpFile -Value '1' -Encoding UTF8
+    $inner = "`$t0 = Get-Date; while ((Test-Path '$script:pumpFile') -and (((Get-Date) - `$t0).TotalSeconds -lt $budgetS)) { Start-Sleep -Seconds 60; if (-not (Test-Path '$script:pumpFile')) { break }; ('[{0}] PROGRESS {1} elapsed={2}s' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), '$what', [int]((Get-Date) - `$t0).TotalSeconds) | Add-Content -Path '$HoLog' -Encoding UTF8 }"
+    try { Start-Process -FilePath $PwshExe -ArgumentList '-NoProfile', '-Command', $inner -WindowStyle Hidden } catch { }
+}
+function Stop-ProgressPump { Remove-Item $script:pumpFile -ErrorAction SilentlyContinue }
 
 # ---------- process trees ----------
 # The launcher loop (run-basalt.ps1) restarts the serve tree with backoff; during a handoff it
@@ -223,7 +260,9 @@ if ($Direction -eq 'ToStrata') {
     Ensure-HandoffProfile
     if ($GenerateOnly) { Finish $true 'basalt' "handoff config + profile generated (no servers touched)" }
 
+    Mark-Milestone 'draining'
     Drain-Basalt
+    Mark-Milestone 'drained'
     # End the launcher loop FIRST, then the serve tree - otherwise the loop resurrects Basalt
     # mid-handoff and fights Strata for RAM/VRAM/port 8081.
     $launchers = @(Get-LauncherRoots)
@@ -233,9 +272,12 @@ if ($Direction -eq 'ToStrata') {
     # Safety: a Strata instance from an earlier handoff must not fight for RAM/VRAM/port 8081.
     $sRoots = @(Get-StrataRoots)
     if ($sRoots.Count -gt 0) { HLog 'safety: a Strata instance is still up - stopping it before the handoff'; Stop-Tree $sRoots }
-    Wait-MemFree 'after basalt stop' | Out-Null
-    Wait-PortFree $StrataPort 'after basalt stop' | Out-Null
+    Mark-Milestone 'basalt-stopped'
+    if (Wait-MemFree 'after basalt stop') { Mark-Milestone 'mem-free' }
+    if (Wait-PortFree $StrataPort 'after basalt stop') { Mark-Milestone 'port-free' }
 
+    Mark-Milestone 'strata-start'
+    Start-ProgressPump 'strata engine load' $StartWaitS
     $r = Run-Strata @('runtime', 'start', '--profile', $HoProfile, '--wait', "$StartWaitS", '--json', '--quiet')
     $j = Parse-JsonOrNone $r.out
     $state = if ($j) { [string]$j.state } else { '' }
@@ -244,6 +286,8 @@ if ($Direction -eq 'ToStrata') {
         Start-BasaltLauncher
         Finish $false 'basalt' "strata start failed (exit $($r.code), state '$state'); basalt restarted as rollback" $true
     }
+    Mark-Milestone 'strata-ready'
+    Stop-ProgressPump
     if (-not (Wait-StrataHealthy 120)) {
         HLog 'strata did not answer /health loaded - rolling back to basalt'
         Run-Strata @('runtime', 'stop', '--profile', $HoProfile, '--wait', '60', '--json', '--quiet') | Out-Null
@@ -253,10 +297,12 @@ if ($Direction -eq 'ToStrata') {
         Start-BasaltLauncher
         Finish $false 'basalt' 'strata never became healthy; basalt restarted as rollback' $true
     }
+    Mark-Milestone 'strata-healthy'
     # Soft check: one-token generation. A failure here does not roll back - /health loaded is authoritative.
     $v = Run-Strata @('runtime', 'verify', '--profile', $HoProfile, '--wait', '120', '--json', '--quiet')
     $vj = Parse-JsonOrNone $v.out
     $verifyTxt = if ($v.code -eq 0) { 'generation verified' } else { "verify warned (exit $($v.code)) - check $HoEngineLog" }
+    Mark-Milestone 'done'
     Finish $true 'strata' "Strata $baseStem serving on port $StrataPort (profile $HoProfile); clients keep using 8081 via aliases; $verifyTxt"
 }
 elseif ($Direction -eq 'RestartStrata') {
@@ -267,15 +313,21 @@ elseif ($Direction -eq 'RestartStrata') {
     # base (KV tuning, model swap) apply to this restart instead of being stale.
     Write-HandoffConfig
     Ensure-HandoffProfile
+    Mark-Milestone 'restart-start'
+    Start-ProgressPump 'strata restart' $StartWaitS
     $r = Run-Strata @('runtime', 'restart', '--profile', $HoProfile, '--wait', "$StartWaitS", '--output', 'json')
     $j = Parse-JsonLine (($r.out -split "`r?`n") | Where-Object { $_.Trim() })
     $state = if ($j) { [string]$j.state } else { '' }
     if ($r.code -ne 0 -or $state -ne 'ready') {
         Finish $false 'strata' "strata restart failed (exit $($r.code), state '$state') - look at $HoEngineLog"
     }
+    Mark-Milestone 'strata-ready'
+    Stop-ProgressPump
     if (-not (Wait-StrataHealthy 120)) {
         Finish $false 'strata' 'strata restarted but /health never answered loaded - check the engine log'
     }
+    Mark-Milestone 'strata-healthy'
+    Mark-Milestone 'done'
     Finish $true 'strata' 'Strata restarted (drained + reloaded)'
 }
 elseif ($Direction -eq 'SwitchProfile') {
@@ -286,6 +338,7 @@ elseif ($Direction -eq 'SwitchProfile') {
     Write-HandoffConfig
     Ensure-HandoffProfile
     HLog "switching Strata profile: $FromProfile -> $HoProfile (base $BaseCfgFile)"
+    Mark-Milestone 'stop-old'
     $r = Run-Strata @('runtime', 'stop', '--profile', $FromProfile, '--wait', '120', '--json', '--quiet')
     if ($r.code -ne 0) {
         HLog "runtime stop ($FromProfile) failed (exit $($r.code)) - killing the strata tree directly"
@@ -294,9 +347,12 @@ elseif ($Direction -eq 'SwitchProfile') {
     Start-Sleep -Seconds 3
     $left = @(Get-StrataRoots)
     if ($left.Count -gt 0) { Stop-Tree $left }
-    Wait-MemFree 'after strata profile stop' | Out-Null
-    Wait-PortFree $StrataPort 'after strata profile stop' | Out-Null
+    Mark-Milestone 'old-stopped'
+    if (Wait-MemFree 'after strata profile stop') { Mark-Milestone 'mem-free' }
+    if (Wait-PortFree $StrataPort 'after strata profile stop') { Mark-Milestone 'port-free' }
 
+    Mark-Milestone 'start-new'
+    Start-ProgressPump 'strata engine load' $StartWaitS
     $r = Run-Strata @('runtime', 'start', '--profile', $HoProfile, '--wait', "$StartWaitS", '--json', '--quiet')
     $j = Parse-JsonOrNone $r.out
     $state = if ($j) { [string]$j.state } else { '' }
@@ -309,6 +365,8 @@ elseif ($Direction -eq 'SwitchProfile') {
         $ok = ($rb.code -eq 0)
         Finish $ok $(if ($ok) { 'strata' } else { 'basalt' }) $(if ($ok) { "switch to $baseStem failed; $rollbackProfile restarted as rollback" } else { 'both profiles failed - start one by hand' }) $true
     }
+    Mark-Milestone 'strata-ready'
+    Stop-ProgressPump
     if (-not (Wait-StrataHealthy 120)) {
         HLog "strata ($HoProfile) did not answer /health loaded - rolling back to $rollbackProfile"
         Run-Strata @('runtime', 'stop', '--profile', $HoProfile, '--wait', '60', '--json', '--quiet') | Out-Null
@@ -319,8 +377,10 @@ elseif ($Direction -eq 'SwitchProfile') {
         $ok = ($rb.code -eq 0)
         Finish $ok $(if ($ok) { 'strata' } else { 'basalt' }) $(if ($ok) { "switch to $baseStem never became healthy; $rollbackProfile restarted as rollback" } else { 'both profiles failed - start one by hand' }) $true
     }
+    Mark-Milestone 'strata-healthy'
     $v = Run-Strata @('runtime', 'verify', '--profile', $HoProfile, '--wait', '120', '--json', '--quiet')
     $verifyTxt = if ($v.code -eq 0) { 'generation verified' } else { "verify warned (exit $($v.code)) - check $HoEngineLog" }
+    Mark-Milestone 'done'
     Finish $true 'strata' "Strata switched to $baseStem (profile $HoProfile) on port $StrataPort; clients keep using 8081 via aliases; $verifyTxt"
 }
 else {
@@ -341,10 +401,13 @@ else {
         $left = @(Get-StrataRoots)
         if ($left.Count -gt 0) { Stop-Tree $left }
     } else { HLog 'no strata instance found' }
+    Mark-Milestone 'strata-stopped'
     Wait-MemFree 'after strata stop' | Out-Null
     Wait-PortFree $StrataPort 'after strata stop' | Out-Null
     if ($LeaveDown) { Finish $true 'basalt' 'Strata stopped; Basalt left down (menu Stop)' }
+    Mark-Milestone 'basalt-start'
     Start-BasaltLauncher
+    Start-ProgressPump 'basalt model load' 300
     if (-not (Wait-BasaltLoaded 300)) {
         HLog 'basalt did not come back - restarting strata as rollback'
         Wait-MemFree 'before strata rollback start' | Out-Null
@@ -353,5 +416,8 @@ else {
         $ok = ($r.code -eq 0)
         Finish $ok 'strata' $(if ($ok) { 'basalt failed to load; strata restarted as rollback' } else { 'both backends failed - start one by hand' }) $true
     }
+    Mark-Milestone 'basalt-loaded'
+    Mark-Milestone 'done'
+    Stop-ProgressPump
     Finish $true 'basalt' 'Basalt serving again on 8081; Strata stopped'
 }
