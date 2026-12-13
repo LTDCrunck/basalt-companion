@@ -9,6 +9,12 @@
 #   (iv)  CLog rotation at >5 MB (bonus, verifies the logging.ps1 change)
 #   (v)   state schema versioning (M4, 2026-12-13): v1->v2 migration, schema
 #         validation routes through .bad + reseed, daily snapshot rotation
+#   (vi)  M12 (2026-12-13 wave 3): pre-write config validation - unknown KV preset,
+#         out-of-range context, malformed/duplicate entries block the write loudly
+#         and leave the file untouched
+#   (vii) M7 (2026-12-13 wave 3): disk-space guard - volume measurement, silent pass
+#         above the threshold, stubbed prompt below it, unreadable measurement
+#         degrades to a pass
 # Run:  pwsh -NoProfile -STA -File C:\Users\<user>\AppData\Local\Temp\opencode\verify-companion-robustness.ps1
 # Exit: 0 = all green, 1 = at least one failure (test artifacts kept for inspection).
 
@@ -57,6 +63,7 @@ $KvIndexerBytes   = 1280
 . "$ModDir\state.ps1"
 . "$ModDir\models.ps1"
 . "$ModDir\kv.ps1"
+. "$ModDir\disk.ps1"
 
 # ---------- tiny test framework ----------
 $script:pass = 0; $script:fail = 0
@@ -197,6 +204,68 @@ Check (-not ($dailies | Where-Object { $_.Name -match '2026010[123]$' })) 'oldes
 Save-State
 $dailies2 = @(Get-ChildItem "$StateFile.daily-*" -ErrorAction SilentlyContinue)
 Check ($dailies2.Count -eq 7) 'second save same day: snapshot count unchanged'
+Write-Host ''
+
+# ---------- (vi) M12 pre-write config validation ----------
+Write-Host 'Test (vi): pre-write config validation (M12)'
+# (a) input validation: unknown preset / out-of-range context are rejected loudly
+$threw = $false; try { Set-BasaltKv 'Qwen4-35B-A3B-NVFP4.basalt' 'bogus-kv' 0 0 } catch { $threw = ($_.Exception.Message -match 'unknown') }
+Check $threw 'Set-BasaltKv rejects an unknown KV preset'
+$threw = $false; try { Set-BasaltKv 'Qwen4-35B-A3B-NVFP4.basalt' 'int8' 0 100 } catch { $threw = ($_.Exception.Message -match 'out of range') }
+Check $threw 'Set-BasaltKv rejects max-context below 32768'
+$threw = $false; try { Set-StrataKv "$TestRoot\strata-vi.json" 'nope' -1 0 } catch { $threw = $true }
+Check $threw 'Set-StrataKv rejects an unknown KV preset before touching the file'
+# (b) shape validation: a malformed entry blocks the write and the file stays untouched
+'{"models": [{"model": "A.basalt", "kv": "int8"}, {"kv": "int8"}]}' | Set-Content -Path $cfgPath -NoNewline
+$threw = $false; try { Set-BasaltKv 'A.basalt' 'fp16' 0 0 } catch { $threw = ($_.Exception.Message -match 'validation failed') }
+Check $threw 'a malformed entry (no model name) blocks the write'
+$j2 = Get-Content $cfgPath -Raw | ConvertFrom-Json
+Check ([string]$j2.models[0].kv -eq 'int8') 'the rejected write left the file untouched'
+# (c) duplicate detection
+'{"models": [{"model": "A.basalt"}, {"model": "A.basalt"}]}' | Set-Content -Path $cfgPath -NoNewline
+$threw = $false; try { Set-BasaltKv 'A.basalt' 'int8' 0 0 } catch { $threw = ($_.Exception.Message -match 'duplicate') }
+Check $threw 'duplicate model entries block the write'
+# (d) direct validator unit checks
+$okJ = '{"models": [{"model": "A.basalt", "kv": "int8", "max-context": 1048576}]}' | ConvertFrom-Json
+$threw = $true; try { Assert-BasaltConfigShape $okJ; $threw = $false } catch { }
+Check (-not $threw) 'Assert-BasaltConfigShape passes a well-formed config'
+$badS = '{"args": ["serve", "--kv", "bogus"]}' | ConvertFrom-Json
+$threw = $false; try { Assert-StrataConfigShape $badS } catch { $threw = ($_.Exception.Message -match 'known preset') }
+Check $threw 'Assert-StrataConfigShape flags an unknown --kv value'
+# restore the test (iii) config so later sections never trip over it
+@'
+{
+  "models": [
+    { "model": "Qwen4-35B-A3B-NVFP4.basalt", "kv": "int8", "max-context": 1048576 },
+    { "model": "Qwen4-35B-A3B-abliterated-NVFP4.basalt", "kv": "int8", "max-context": 1048576 },
+    { "model": "Qwen3.8-FN-UD-IQ3_XXS.basalt", "kv": "int8" }
+  ]
+}
+'@ | Set-Content -Path $cfgPath -Encoding UTF8
+Write-Host ''
+
+# ---------- (vii) M7 disk-space guard ----------
+Write-Host 'Test (vii): disk-space guard (M7)'
+$free = Get-FreeDiskGiB $Dir
+Check ($null -ne $free -and $free -gt 0) "Get-FreeDiskGiB measures the volume holding the config ($([math]::Round($free,1)) GiB free)"
+# the prompt is stubbed (Confirm-DiskPrompt is its own function - the Confirm-ModelSwitch pattern)
+$script:diskPromptAnswer = $true; $script:diskPromptCalled = $false; $script:diskPromptText = $null
+function Confirm-DiskPrompt([string]$text) { $script:diskPromptText = $text; $script:diskPromptCalled = $true; return $script:diskPromptAnswer }
+# above the threshold -> silent pass, no dialog
+$script:DiskGuardMinGiB = 1.0
+Check (Confirm-DiskSpace 'test-above') 'free space above the threshold: proceed'
+Check (-not $script:diskPromptCalled) 'free space above the threshold passes silently (no dialog)'
+# below the threshold -> the (stubbed) dialog decides
+$script:DiskGuardMinGiB = 999999.0
+Check (Confirm-DiskSpace 'test-below-yes') 'low space + user override: proceed'
+Check ($script:diskPromptText -match 'test-below-yes') 'the low-space prompt names the operation'
+$script:diskPromptAnswer = $false
+Check (-not (Confirm-DiskSpace 'test-below-no')) 'low space + user cancel: the operation is blocked'
+# an unreadable measurement degrades to a pass (the guard never blocks by breaking itself)
+$savedDir = $Dir; $Dir = 'not-a-rooted-path'
+Check (Confirm-DiskSpace 'test-unreadable') 'unreadable measurement degrades to a pass'
+$Dir = $savedDir
+$script:DiskGuardMinGiB = 10.0
 Write-Host ''
 
 # ---------- summary ----------

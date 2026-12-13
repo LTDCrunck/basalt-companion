@@ -300,6 +300,7 @@ function Rebuild-Menu {
             Start-Handoff 'ToStrata' -baseConfig (Get-StrataBaseConfig); return
         }
         if (((Get-ServeRoots).Count -gt 0) -or $script:statusOk) { Toast 'Basalt' 'The server is already running.' 'Info'; return }
+        if (-not (Confirm-DiskSpace 'the server start')) { return }   # M7 disk guard (wave 3)
         $def = Get-BasaltDefaultEntry
         $defLbl = if ($def -and $script:modelPretty.ContainsKey($def.name)) { $script:modelPretty[$def.name] } elseif ($def) { $def.name } else { '' }
         Start-Launcher
@@ -311,6 +312,7 @@ function Rebuild-Menu {
     $script:miRestart = New-Object System.Windows.Forms.ToolStripMenuItem('Restart server')
     $script:miRestart.Add_Click({
         if ($script:mode -eq 'strata') { Start-Handoff 'RestartStrata' -baseConfig (Get-StrataBaseConfig); return }
+        if (-not (Confirm-DiskSpace 'the server restart')) { return }   # M7 disk guard (wave 3)
         Set-BasaltDefaultOrder   # the resurrection re-reads the config: default model preloads, not FN
         Stop-ServeTree | Out-Null
         $script:op = 'restart'; $script:opT0 = Get-Date; $script:opPhase = 0

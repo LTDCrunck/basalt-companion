@@ -25,6 +25,8 @@
 #   modules\analytics.ps1       daily CSV persistence of every sample row (analytics\;
 #                               the worker dot-sources its OWN copy and does the writing)
 #   modules\process-tree.ps1    serve-tree / launcher process discovery + stop/start
+#   modules\disk.ps1            free-space measurement + the confirm-gate in front of
+#                               the server-(re)start entry points (M7, 2026-12-13)
 #   modules\status.ps1          UI-side projection ONLY since the 2026-12-13 UI-thread
 #                               split: Update-FromSnapshot applies the worker's snapshot
 #                               to the display state; plus Set-Mode + the formatters.
@@ -121,6 +123,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\state.ps1"
 . "$PSScriptRoot\modules\analytics.ps1"
 . "$PSScriptRoot\modules\process-tree.ps1"
+. "$PSScriptRoot\modules\disk.ps1"
 . "$PSScriptRoot\modules\status.ps1"
 . "$PSScriptRoot\modules\updates.ps1"
 . "$PSScriptRoot\modules\worker-host.ps1"

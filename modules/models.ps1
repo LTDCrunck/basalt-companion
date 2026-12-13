@@ -128,6 +128,7 @@ function Set-BasaltDefaultOrder {
         $new.Add($models[$idx]) | Out-Null
         for ($i = 0; $i -lt $models.Count; $i++) { if ($i -ne $idx) { $new.Add($models[$i]) | Out-Null } }
         $j.models = $new.ToArray()
+        Assert-BasaltConfigShape $j   # M12 (wave 3): validate BEFORE the atomic write
         # Atomic write (tmp + Move-Item): the engine reads this file at startup, so a
         # half-written config would fail the python parse. UTF-8 no-BOM is load-bearing
         # (the engine's python parser refuses a BOM - AGENTS.md/RUNBOOK).
@@ -182,6 +183,7 @@ function Test-BasaltEntryLoaded($m, [string]$loadedModel, [object[]]$allModels) 
     return $false
 }
 function Restart-BasaltForConfig([string]$reason) {
+    if (-not (Confirm-DiskSpace 'the server restart')) { return }   # M7 disk guard (wave 3)
     Set-BasaltDefaultOrder   # the launcher's resurrection re-reads the config: default model first
     Stop-ServeTree | Out-Null
     $script:op = 'restart'; $script:opT0 = Get-Date; $script:opPhase = 0
@@ -208,6 +210,7 @@ function Set-BasaltQwen4Alias([string]$holderFile) {
             else             { $m | Add-Member -NotePropertyName alias -NotePropertyValue "$PinnedChatId abliterated" }
         }
     }
+    Assert-BasaltConfigShape $j   # M12 (wave 3): validate BEFORE the atomic write
     # Atomic write (tmp + Move-Item) - see Set-BasaltDefaultOrder; UTF-8 no-BOM is
     # load-bearing (the engine's python parser refuses a BOM).
     [System.IO.File]::WriteAllText("$path.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))

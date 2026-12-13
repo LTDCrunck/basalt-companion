@@ -14,6 +14,7 @@ function Get-HoLastLine {
 function Start-Handoff([string]$direction, [switch]$leaveDown, [string]$baseConfig, [string]$fromProfile) {
     if ($script:op) { Toast 'Companion' 'Another operation is already running.' 'Warning'; return }
     if (-not (Test-Path $HandoffPs1)) { Toast 'Companion' "handoff runner missing: $HandoffPs1" 'Error'; return }
+    if (-not (Confirm-DiskSpace "the $direction handoff")) { return }   # M7 disk guard (wave 3)
     if (Test-Path $HoResultFile) { Remove-Item $HoResultFile -Force -ErrorAction SilentlyContinue }
     if ($direction -eq 'ToBasalt') { Set-BasaltDefaultOrder }   # handoff.ps1 launches run-basalt.ps1: default model must be models[0]
     $hoArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HandoffPs1, '-Direction', $direction)

@@ -60,7 +60,60 @@ function Get-KvInfo {
                  cfgPath = "$BasaltDir\basalt_config.json"; entryModel = $entry.file }
     } catch { CLog "Get-KvInfo: $($_.Exception.Message)"; return $null }
 }
+# ---------- M12 (2026-12-13 wave 3): pre-write validation ----------
+# The config writers patch basalt_config.json / a Strata launch config and write them
+# atomically; the engine parses both at startup (python, BOM-intolerant). A typo'd KV
+# name or an out-of-range context written SILENTLY = a server that refuses to start.
+# Validate the inputs and the resulting object BEFORE every write; throw with all
+# problems joined so the caller's toast/log carries the truth.
+function Test-KvPresetInputs([string]$kv, [int]$resident, [int]$ctx) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    if (-not $KvBytesPerToken.ContainsKey($kv)) { $problems.Add("KV preset '$kv' unknown (known: $($KvBytesPerToken.Keys -join ', '))") }
+    if ($ctx -gt 0 -and ($ctx -lt 32768 -or $ctx -gt 1048576)) { $problems.Add("max-context $ctx out of range 32768..1048576 (0 = keep)") }
+    if ($resident -gt 1048576) { $problems.Add("resident-KV $resident out of range 0..1048576 (-1 = keep, 0 = auto)") }
+    if ($problems.Count) { throw ($problems -join '; ') }
+}
+function Assert-BasaltConfigShape($j) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $j) { throw 'basalt_config validation: empty object' }
+    if (-not $j.PSObject.Properties['models']) { $problems.Add('models[] missing') } else {
+        $models = @($j.models)
+        if ($models.Count -eq 0) { $problems.Add('models[] is empty') }
+        $seen = @{}
+        foreach ($m in $models) {
+            if (-not $m.PSObject.Properties['model'] -or [string]::IsNullOrWhiteSpace([string]$m.model)) { $problems.Add('an entry has no model name'); continue }
+            $key = [string]$m.model
+            if ($seen.ContainsKey($key)) { $problems.Add("duplicate entry: $key") } else { $seen[$key] = $true }
+            if ($m.PSObject.Properties['kv'] -and $m.kv -isnot [string]) { $problems.Add("$key : kv is not a string") }
+            if ($m.PSObject.Properties['max-context']) {
+                $ctxOk = $false; try { $ctxOk = ([int]$m.'max-context' -gt 0) } catch { }
+                if (-not $ctxOk) { $problems.Add("$key : max-context is not a positive integer") }
+            }
+        }
+    }
+    if ($problems.Count) { throw "basalt_config validation failed: $($problems -join '; ')" }
+}
+function Assert-StrataConfigShape($j) {
+    # The launch config's args drive the engine; validate the KV/ctx/resident pairs.
+    $problems = New-Object System.Collections.Generic.List[string]
+    if (-not $j.PSObject.Properties['args']) { $problems.Add('args missing') } else {
+        $a = @($j.args)
+        for ($i = 0; $i -lt $a.Count; $i++) {
+            $flag = [string]$a[$i]
+            $val = if (($i + 1) -lt $a.Count) { [string]$a[$i + 1] } else { '' }
+            $numOk = $false
+            switch ($flag) {
+                '--kv'          { if (-not $KvBytesPerToken.ContainsKey($val)) { $problems.Add("--kv '$val' is not a known preset") } }
+                '--kv-resident' { try { $numOk = ([int]$val -ge 0 -and [int]$val -le 1048576) } catch { }; if (-not $numOk) { $problems.Add("--kv-resident '$val' out of range 0..1048576") } }
+                '--max-context' { try { $numOk = ([int]$val -ge 32768 -and [int]$val -le 1048576) } catch { }; if (-not $numOk) { $problems.Add("--max-context '$val' out of range 32768..1048576") } }
+                '--max-ctx'     { try { $numOk = ([int]$val -ge 32768 -and [int]$val -le 1048576) } catch { }; if (-not $numOk) { $problems.Add("--max-ctx '$val' out of range 32768..1048576") } }
+            }
+        }
+    }
+    if ($problems.Count) { throw "strata config validation failed: $($problems -join '; ')" }
+}
 function Set-StrataKv([string]$cfgPath, [string]$kv, [int]$resident, [int]$ctx) {
+    Test-KvPresetInputs $kv $resident $ctx   # M12 (wave 3): fail loudly BEFORE touching the file
     $j = Get-Content $cfgPath -Raw | ConvertFrom-Json
     $list = New-Object 'System.Collections.Generic.List[string]'
     $list.AddRange([string[]]@($j.args))
@@ -82,6 +135,7 @@ function Set-StrataKv([string]$cfgPath, [string]$kv, [int]$resident, [int]$ctx) 
         if ($i -ge 0 -and ($i + 1) -lt $list.Count) { $list[$i + 1] = "$ctx" } else { $list.Add($ctxFlag); $list.Add("$ctx") }
     }
     $j.args = $list.ToArray()
+    Assert-StrataConfigShape $j   # M12 (wave 3): validate the RESULT before the write
     # Atomic write (tmp + Move-Item), UTF-8 no-BOM - same mechanism as the basalt
     # config writers (the strata engine parses this file the same way).
     [System.IO.File]::WriteAllText("$cfgPath.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
@@ -89,6 +143,7 @@ function Set-StrataKv([string]$cfgPath, [string]$kv, [int]$resident, [int]$ctx) 
     CLog "strata KV written: $cfgPath kv=$kv resident=$resident ctx=$ctx"
 }
 function Set-BasaltKv([string]$modelFile, [string]$kv, [int]$resident, [int]$ctx) {
+    Test-KvPresetInputs $kv $resident $ctx   # M12 (wave 3): fail loudly BEFORE touching the file
     $path = "$BasaltDir\basalt_config.json"
     $j = Get-Content $path -Raw | ConvertFrom-Json
     $entry = @($j.models | Where-Object { $_.model -eq $modelFile }) | Select-Object -First 1
@@ -102,6 +157,7 @@ function Set-BasaltKv([string]$modelFile, [string]$kv, [int]$resident, [int]$ctx
         if ($entry.PSObject.Properties['kv-resident']) { $entry.'kv-resident' = $resident }
         else { $entry | Add-Member -NotePropertyName 'kv-resident' -NotePropertyValue $resident }
     } else { $entry.PSObject.Properties.Remove('kv-resident') }
+    Assert-BasaltConfigShape $j   # M12 (wave 3): validate the RESULT before the write
     # Atomic write (tmp + Move-Item) - see models.ps1 Set-BasaltDefaultOrder; UTF-8
     # no-BOM is load-bearing (the engine's python parser refuses a BOM).
     [System.IO.File]::WriteAllText("$path.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
