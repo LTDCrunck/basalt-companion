@@ -108,7 +108,8 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        subprocess, FIRE-AND-FORGET since 2026-12-13 - no WaitForExit
                        on the UI thread; balloon fallback only if the spawn itself
                        fails), context menu + Companion health item (shows worker +
-                       web-dashboard state); runs Rebuild-Menu at load, so it must
+                       web-dashboard state) + the M9 'Run doctor' item (spawns
+                       doctor.ps1 -NoExit); runs Rebuild-Menu at load, so it must
                        follow models/kv/updates/handoff-ui
   timers.ps1           the UI tick: a 2 s pollTimer drains the worker queue (newest
                        snapshot wins), applies it (Update-FromSnapshot), updates tray/
@@ -125,35 +126,50 @@ handoff.ps1            hidden runner: drain -> stop backend -> wait RAM/VRAM/por
                        events, and a hidden progress pump (PROGRESS lines / 60 s)
                        during the blocking engine loads
 test-handoff.ps1       live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
-                       never touches the companion process
+                       never touches the companion process; M8: each phase passes a
+                       -Corr GUID + asserts the milestone events/result mirror
+doctor.ps1             M9 self-diagnostic (2026-12-13 wave 6): one read-only command
+                       bundling engine/port 8081, companion+worker liveness, state
+                       schema sanity (M4), config validation (the M12 validators on
+                       the real files), disk headroom (M7), analytics CSV consistency,
+                       log sizes and the WebView2 probe (absorbs test-webview2-probe).
+                       Exit code = health: 0 healthy / 1 degraded / 2 down. Tray menu
+                       'Run doctor' spawns it -NoExit. -Dir/-BasaltDir/-StrataLaunchDir/
+                       -MinDiskGiB params exist for the harness's stub trees.
 test-webview2-probe.ps1 standalone check that lib\webview2\ loads + the Edge WebView2
-                       runtime registry key is present (run before debugging wv2 issues)
+                       runtime registry key is present (run before debugging wv2 issues;
+                       doctor.ps1 absorbs these checks)
 lib\webview2\          vendored Microsoft.Web.WebView2 managed DLLs + WebView2Loader.dll
                        (README.txt has version + SHA256; Loader resolves via $env:PATH
                        prepended by dashboard-wv2.ps1 - DllImport probes PATH)
 register-watchdog.ps1  idempotent registration of the 'Basalt Companion Watchdog'
                        scheduled task (5-min repetition, watchdog -Once) (49)
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
-verify-companion-binder.ps1 / verify-companion-worker.ps1
-                       the four verification harnesses (40 + 34 + 7 + 49 checks);
-                       $PSScriptRoot-based paths with a fixed-path fallback (run
-                       from any checkout or a loose copy - both directions
-                       verified); fidelity renders PNGs into %TEMP%\opencode. The
-                       binder harness (M11) pins the compiled-handler workaround
-                       patterns - see Pitfalls; run it after any pwsh update. The
-                       worker harness (M1+M6) dot-sources the real worker.ps1
-                       (cancel pre-set) and pins the log-parsing contracts + health/
-                       burst goldens against fixtures recorded from engine 0.7.3.
+verify-companion-binder.ps1 / verify-companion-worker.ps1 /
+verify-companion-doctor.ps1
+                       the five verification harnesses (62 + 34 + 7 + 67 + 19
+                       checks = 189); $PSScriptRoot-based paths with a fixed-path
+                       fallback (run from any checkout or a loose copy - both
+                       directions verified); fidelity renders PNGs into
+                       %TEMP%\opencode. The binder harness (M11) pins the compiled-
+                       handler workaround patterns - see Pitfalls; run it after any
+                       pwsh update. The worker harness (M1+M6) dot-sources the real
+                       worker.ps1 (cancel pre-set) and pins the log-parsing contracts
+                       + health/burst/alert goldens against fixtures recorded from
+                       engine 0.7.3. The doctor harness (M9) builds stub trees in
+                       %TEMP% and runs doctor.ps1 against them (valid tree /
+                       duplicate-model config / corrupt state.json), pinning the
+                       exit-code contract + the read-only guarantee.
 .github\workflows\verify.yml
-                       CI gate (M2): all four harnesses on every push/PR
+                       CI gate (M2): all five harnesses on every push/PR
                        (windows-latest). DORMANT until the repo gets a GitHub
                        remote; until then run them by hand (commands in the file)
 start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File
 state.json             committed state: schemaVersion, mode, modeSince, engine
                        installed/latest/notified, pack SHAs (local/published/
                        notified), strataProfile, basaltAliasHolder,
-                       lastActiveModel (plus .bad-*/daily-* runtime copies,
-                       gitignored)
+                       lastActiveModel, alertNtfyTopic (plus .bad-*/daily-*
+                       runtime copies, gitignored)
 companion.log          companion's own log (append-only)
 handoff.log            handoff runner progress log
 handoff-result.json    handoff outcome — the truth (see pitfalls)
@@ -172,6 +188,9 @@ free RAM), `C:\Basalt\logs\` (run-log + engine.log), `%LOCALAPPDATA%\Strata\laun
 - `-ShowDashboard` opens the dashboard at startup. Left-click tray = dashboard,
   right-click = menu. Single-instance mutex; a second start is a no-op.
 - Tray icon colour: green healthy / yellow degraded / red down.
+- `pwsh -NoProfile -STA -File C:\Basalt\companion\doctor.ps1` (M9) - the
+  read-only self-diagnostic; exit code = health (0 healthy / 1 degraded /
+  2 down). Tray menu: 'Run doctor (self-diagnostic)'.
 - In the `HKCU\...\Run` autostart set (verified in the registry 2026-12-09):
   `BasaltCompanion` = `wscript.exe "C:\Basalt\companion\start-hidden.vbs"`,
   `BasaltGateway` (tailnet Caddy, sister repo `D:\_code\basalt-tailnet-gateway`)
@@ -442,8 +461,16 @@ elapsed + the usual-duration note) + escalating alerts (the worker's
 Invoke-AlertCheck: RED past 5 min per the 2026-12-13 user decision - the
 yellow knob ships off - one alert per episode, 30-min re-alert window,
 op-suppressed; ntfy webhook channel via state.json's alertNtfyTopic).
-Harness suite now 62+34+67+7 (170), all green. Next: wave 6 - M9 doctor
-self-diagnostic + the final AGENTS.md update.
+Harness suite now 62+34+67+7 (170), all green. The wave 6 pair landed as
+`9fe6575` (M9 + final pass): doctor.ps1 - the read-only self-diagnostic
+(engine/port 8081, companion+worker liveness, state schema sanity, config
+validation via the real M12 validators, disk headroom, analytics CSV
+consistency, log sizes, the absorbed WebView2 probe; exit code = health:
+0/1/2) with a 'Run doctor' tray item and verify-companion-doctor.ps1
+(stub-tree harness pinning the exit-code contract + the read-only
+guarantee). Harness suite now 62+34+67+7+19 (189), all green. The Must
+tier is COMPLETE - waves 1-6 all landed; the plan's Should/Could tiers
+remain unscheduled by design.
 
 ## Related
 
