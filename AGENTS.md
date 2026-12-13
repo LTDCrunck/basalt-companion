@@ -49,6 +49,13 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        correlation GUID (handoff.start -> handoff.result/stuck);
                        health.transition/health.burst, model.switch, disk.guard and
                        config.reject events are recorded too
+  dashboard-geom.ps1   dashboard window size+place preservation (final feature,
+                       2026-12-13): state.json's dashboardGeom record per window
+                       (wv2/classic, M4-migrated to $null); Register-DashboardGeomSave
+                       debounces LocationChanged/SizeChanged into ONE Save-State
+                       (Control has NO MoveEnd event); window creation restores via
+                       Restore-DashboardGeom with a virtual-screen sanity check - an
+                       insane record (monitor change) is ignored, the window centers
   status.ps1           UI-side projection ONLY since the 2026-12-13 UI-thread split:
                        Update-FromSnapshot applies the worker snapshot to the display
                        state (the only writer of it); Set-Mode + formatters (110)
@@ -168,8 +175,8 @@ start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -ST
 state.json             committed state: schemaVersion, mode, modeSince, engine
                        installed/latest/notified, pack SHAs (local/published/
                        notified), strataProfile, basaltAliasHolder,
-                       lastActiveModel, alertNtfyTopic (plus .bad-*/daily-*
-                       runtime copies, gitignored)
+                       lastActiveModel, alertNtfyTopic, dashboardGeom (plus
+                       .bad-*/daily-* runtime copies, gitignored)
 companion.log          companion's own log (append-only)
 handoff.log            handoff runner progress log
 handoff-result.json    handoff outcome — the truth (see pitfalls)
@@ -405,6 +412,16 @@ stalls while the status HTTP call timed out) drove a rework in two tiers:
 - **Toast must stay fire-and-forget:** pwsh 7 has no WinRT toast projection, so Toast
   spawns a hidden 5.1 subprocess; `WaitForExit(4000)` on it reintroduced a 4 s UI stall.
   Do not await it or observe its exit code (the old retry path did).
+- **Closures over function-local variables resolve to $null once the function
+  returns.** A WinForms handler scriptblock created inside a function (e.g. a
+  debounce timer's `$timer.Stop()`) does NOT keep the function's locals alive -
+  when the event fires later, `$timer` is $null ("cannot call a method on a
+  null-valued expression" from UpdateBounds; the geometry feature's first
+  harness run caught it, the JIT dialog it threw is harmless). Resolve through
+  the event sender instead: hang the state off the form/timer with Add-Member
+  (`$s.GeomSaveTimer`, `$snd.GeomWhich`) and use `param($snd, $e)` handlers.
+  Related: Control exposes Move/LocationChanged/ResizeBegin/ResizeEnd/
+  SizeChanged - there is NO MoveEnd event (reflection-verified 2026-12-13).
 - **Handoff exit codes lie** (always 0). Read `handoff-result.json`, not `$LASTEXITCODE`.
 - **A launcher keeps the server alive.** `run-basalt.ps1` is crash-guarded: Stop
   retries the kill up to 3 times within 150 s, then warns the user to close the
@@ -470,7 +487,14 @@ consistency, log sizes, the absorbed WebView2 probe; exit code = health:
 (stub-tree harness pinning the exit-code contract + the read-only
 guarantee). Harness suite now 62+34+67+7+19 (189), all green. The Must
 tier is COMPLETE - waves 1-6 all landed; the plan's Should/Could tiers
-remain unscheduled by design.
+remain unscheduled by design. The final feature (user-requested
+2026-12-13) landed as `0839733`: dashboard window size+place preservation -
+state.json's dashboardGeom (one {x,y,w,h} record per window: wv2/classic,
+M4-migrated), debounced LocationChanged/SizeChanged saves (400 ms timer;
+Control has no MoveEnd event - see Pitfalls), Restore-DashboardGeom at
+window creation with a virtual-screen sanity check. Harness suite now
+75+39+67+7+19 (207), all green; the live dashboard geometry saves already
+(wv2 record captured on the post-feature restart).
 
 ## Related
 
