@@ -150,7 +150,15 @@ lib\webview2\          vendored Microsoft.Web.WebView2 managed DLLs + WebView2Lo
                        (README.txt has version + SHA256; Loader resolves via $env:PATH
                        prepended by dashboard-wv2.ps1 - DllImport probes PATH)
 register-watchdog.ps1  idempotent registration of the 'Basalt Companion Watchdog'
-                       scheduled task (5-min repetition, watchdog -Once) (49)
+                       scheduled task (5-min repetition, watchdog -Once) - the task
+                       runs wscript.exe against watchdog-hidden.vbs (re-written on
+                       every registration), NOT pwsh.exe directly: an Interactive
+                       task running a console app pops a ~1 s terminal window into
+                       the user's session every 5 minutes; wscript is a non-console
+                       host and the vbs starts pwsh hidden from birth (same pattern
+                       as start-hidden.vbs)
+watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-writes
+                       it; committing it keeps a loose checkout whole)
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1
@@ -494,7 +502,11 @@ M4-migrated), debounced LocationChanged/SizeChanged saves (400 ms timer;
 Control has no MoveEnd event - see Pitfalls), Restore-DashboardGeom at
 window creation with a virtual-screen sanity check. Harness suite now
 75+39+67+7+19 (207), all green; the live dashboard geometry saves already
-(wv2 record captured on the post-feature restart).
+(wv2 record captured on the post-feature restart). A post-landing fix followed
+(user-reported): the 'Basalt Companion Watchdog' scheduled task popped a ~1 s
+terminal window every 5 minutes (Interactive task running pwsh.exe directly,
+Hidden=False); register-watchdog.ps1 now runs wscript.exe against
+watchdog-hidden.vbs instead - zero flash, same pattern as the autostart.
 
 ## Related
 
