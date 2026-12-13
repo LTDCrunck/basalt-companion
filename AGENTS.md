@@ -42,6 +42,13 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        front of Start-Handoff / Restart-BasaltForConfig / the tray
                        Start+Restart handlers; the op-watch follow-through
                        Start-Launcher is deliberately NOT gated (no double dialogs)
+  events.ps1           M5 structured event log (2026-12-13 wave 4): Write-Event
+                       appends one JSON object per line to events.jsonl (gitignored,
+                       >5 MB rotation like companion.log). Written by BOTH the UI
+                       process and the worker pipeline. Handoff episodes carry ONE
+                       correlation GUID (handoff.start -> handoff.result/stuck);
+                       health.transition/health.burst, model.switch, disk.guard and
+                       config.reject events are recorded too
   status.ps1           UI-side projection ONLY since the 2026-12-13 UI-thread split:
                        Update-FromSnapshot applies the worker snapshot to the display
                        state (the only writer of it); Set-Mode + formatters (110)
@@ -61,7 +68,10 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        Engine-log cache root is a $Cfg seam since M1 (EngineCacheRoot,
                        defaults to ~/.cache/basalt) so the contract harness can stub
                        discovery; strata serve-line acc = accepted/of (the pre-M1 code
-                       read a 6th nonexistent $Matches group -> Infinity)
+                       read a 6th nonexistent $Matches group -> Infinity). M10: GPU
+                       thermal/power probe (nvidia-smi, 10 s cache, failures cached)
+                       rides every sample + snapshot; M5: Write-Event -> events.jsonl
+                       (worker.start/stop, health transitions, bursts)
   dashboard.ps1        classic WinForms dashboard window: cached-bitmap charts
                        (Catmull-Rom splines, gradient fills, gridlines, hover callouts;
                        palette-cached pens/brushes/fonts - callers must NOT dispose
@@ -224,7 +234,9 @@ and appends every
 sample to `analytics\basalt-samples-YYYYMMDD.csv` (gitignored; daily roll; newest
 **14** files kept — `$Script:AnalyticsKeepFiles`, older pruned at roll-over).
 Columns: `ts, mode, model, decode_tps, prefill_tps, acc_pct, hit_pct, ram_used_gib,
-ram_total_gib, vram_used_gib, vram_total_gib, gpu_pct, gap_today` (empty cell =
+ram_total_gib, vram_used_gib, vram_total_gib, gpu_pct, gap_today, gpu_temp_c,
+gpu_power_w` (the last two added by M10, 2026-12-13 - appended AFTER gap_today so
+index-based readers keep working; empty cell =
 unavailable; UTF-8, invariant number formatting, commas in text cells escaped to
 `;`). Charts keep reading the in-memory collections — persistence is purely
 additive and a failed write only degrades to a Log-Throttled line. Tray menu:
@@ -261,6 +273,14 @@ additive and a failed write only degrades to a Log-Throttled line. Tray menu:
   to a pass + throttled log line. Pre-write config validation (M12) throws on
   unknown KV presets / out-of-range context / malformed or duplicate model entries
   BEFORE any config write.
+- Structured event log (M5, 2026-12-13): modules\events.ps1 appends one JSON
+  object per line to events.jsonl (gitignored; >5 MB rotation like companion.log),
+  written by BOTH the UI process and the worker pipeline (the same two-writer
+  pattern companion.log proves safe). Handoff episodes carry ONE correlation GUID
+  from handoff.start through handoff.result/handoff.stuck; health transitions
+  (emitted by New-HealthResult on level change), bursts, model switches,
+  disk-guard decisions and config rejections are recorded too. Human
+  troubleshooting stays in companion.log; automation reads events.jsonl.
 
 ## UI-thread split + health model (2026-12-13)
 
@@ -283,7 +303,11 @@ stalls while the status HTTP call timed out) drove a rework in two tiers:
   midnight). Yellow now requires *recent* trouble: gaps in the last 10 min (>=1), a RAM
   warning in the last 10 min, or low free RAM; the human-readable reason lives in
   `$script:healthWhy` (chip tooltip, head line 3, health panel) and one burst toast
-  fires per episode (>=5 gaps in 10 min, reset at <=1).
+  fires per episode (>=5 gaps in 10 min, reset at <=1). Since M10 (2026-12-13 wave 4)
+  also GPU >= 88 C ("thermal ceiling" - the 5070 Ti throttles around 88-90; below
+  that thermal is display-only), and RAM-warning lines (which carry NO timestamp)
+  now land in `ramEvents` at observation time - before M10 the RAM recency trigger
+  was inert (M1 fixtures found it; wave 2 flagged it).
 - **Tier 2 - WebView2 dashboard:** `Show-Dashboard` (tray left-click + menu) dispatches
   to the web window (`web\index.html` via `modules\dashboard-wv2.ps1`) and transparently
   falls back to the classic window (`Show-ClassicDashboard`, its own menu entry) when
@@ -369,9 +393,14 @@ engine RAM-warning lines carry NO timestamp, so ramEvents stays empty and the
 RAM pressure today). Harness suite now 40+34+7+49; CI runs all four. The wave 3
 pair landed as `ec69323` (M12+M7): modules\disk.ps1 (the confirm-gate described
 under Resilience) + pre-write validation in every config writer; the robustness
-harness grew test (vi)/(vii). Suite now 55+34+49+7 (145), all green. Next: wave 4 -
-M5 structured JSONL event log + M10 thermal/power signals (including the
-RAM-line-timestamp finding).
+harness grew test (vi)/(vii). The wave 4 pair landed as `f405e83` (M5+M10):
+modules\events.ps1 (structured events.jsonl with correlation-GUID'd handoff
+episodes) + the GPU thermal probe (>= 88 C degrades the chip; thermal rides
+samples/CSV/snapshot/web) + the RAM-event fix (untimestamped RAM warnings now
+land in ramEvents - the recency trigger was inert). Harness suite now
+62+34+60+7 (163), all green. Next: wave 5 - M8 handoff milestone telemetry +
+M3 escalating alerts (M3 needs the escalation-channel decision: generic webhook
+recommended).
 
 ## Related
 
