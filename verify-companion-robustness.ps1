@@ -16,15 +16,18 @@ $ErrorActionPreference = 'Stop'
 
 # WinForms wants an STA thread; if launched without -STA, relaunch ourselves correctly
 # (same trick as the companion entry script).
+$pwsh7 = 'C:\Program Files\PowerShell\7\pwsh.exe'
+if (-not (Test-Path $pwsh7)) { $pwsh7 = (Get-Command pwsh -ErrorAction SilentlyContinue).Source }
 if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) {
-    Start-Process -FilePath 'C:\Program Files\PowerShell\7\pwsh.exe' -NoNewWindow -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',$PSCommandPath)
+    Start-Process -FilePath $pwsh7 -NoNewWindow -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',$PSCommandPath)
     exit $LASTEXITCODE
 }
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-$ModDir   = 'C:\Basalt\companion\modules'
+# CI-portable (M2): prefer this script's own repo root; fall back to the fixed local path.
+$ModDir   = if (Test-Path (Join-Path $PSScriptRoot 'modules\state.ps1')) { Join-Path $PSScriptRoot 'modules' } else { 'C:\Basalt\companion\modules' }
 $TestRoot = Join-Path $env:TEMP ('basalt-companion-verify-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID)
 New-Item -ItemType Directory -Path $TestRoot -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $TestRoot 'logs') -Force | Out-Null
@@ -39,7 +42,7 @@ $FnSeedFile       = "$Dir\fn-local-sha.txt"
 $StatusUrl        = 'http://127.0.0.1:8081/v1/status'
 $RunLogDir        = "$BasaltDir\logs"
 $LauncherPs1      = "$BasaltDir\run-basalt.ps1"
-$PwshExe          = 'C:\Program Files\PowerShell\7\pwsh.exe'
+$PwshExe          = $pwsh7
 $HandoffPs1       = "$Dir\handoff.ps1"
 $HoResultFile     = "$Dir\handoff-result.json"
 $HoLogFile        = "$Dir\handoff.log"

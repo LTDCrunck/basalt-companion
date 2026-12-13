@@ -1,0 +1,34 @@
+# CI gate (M2, 2026-12-13 MoSCoW wave 1): runs every verification harness on every
+# push / pull request. windows-latest because the harnesses are WinForms/STA (the
+# fidelity harness renders GDI+ bitmaps). DORMANT until this repo gets a GitHub
+# remote - until then the harnesses are run by hand:
+#   pwsh -NoProfile -STA -File verify-companion-robustness.ps1
+#   pwsh -NoProfile -STA -File verify-companion-binder.ps1
+#   pwsh -NoProfile -STA -File verify-companion-fidelity.ps1
+name: verify
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harnesses:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Robustness harness (state/config/log hardening)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-robustness.ps1"
+
+      - name: Binder guard harness (pwsh dynamic-binder workarounds)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-binder.ps1"
+
+      - name: Fidelity harness (dashboard/tray visual contract)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-fidelity.ps1"

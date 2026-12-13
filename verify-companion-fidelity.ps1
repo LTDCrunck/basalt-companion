@@ -6,7 +6,12 @@
 # Renders fidelity-dashboard.png + fidelity-icon-{green,yellow,red}.png next to this
 # script and asserts the fidelity contract. Exit 0 = green.
 $ErrorActionPreference = 'Continue'
-$HarnessDir = 'C:\Users\<user>\AppData\Local\Temp\opencode'
+# CI-portable (M2): %TEMP%\opencode wherever it lives; created if missing.
+$HarnessDir = Join-Path $env:TEMP 'opencode'
+if (-not (Test-Path $HarnessDir)) { New-Item -ItemType Directory -Path $HarnessDir -Force | Out-Null }
+# CI-portable (M2): prefer this script's own repo root; fall back to the fixed local path.
+$RepoRoot = $PSScriptRoot
+if (-not (Test-Path (Join-Path $RepoRoot 'modules\state.ps1'))) { $RepoRoot = 'C:\Basalt\companion' }
 $fail = New-Object System.Collections.Generic.List[string]
 $ok   = New-Object System.Collections.Generic.List[string]
 function Assert($cond, [string]$what) {
@@ -16,9 +21,9 @@ function Assert($cond, [string]$what) {
 
 Write-Host "== 1. parse checks (files I touched: zero errors required) =="
 $mine = @(
-    'C:\Basalt\companion\modules\state.ps1',
-    'C:\Basalt\companion\modules\dashboard.ps1',
-    'C:\Basalt\companion\modules\tray.ps1'
+    (Join-Path $RepoRoot 'modules\state.ps1'),
+    (Join-Path $RepoRoot 'modules\dashboard.ps1'),
+    (Join-Path $RepoRoot 'modules\tray.ps1')
 )
 foreach ($fp in $mine) {
     $tokens = $null; $errors = $null
@@ -28,7 +33,7 @@ foreach ($fp in $mine) {
     if ($errors) { foreach ($er in $errors) { Write-Host "       line $($er.Extent.StartLineNumber): $($er.Message)" } }
 }
 # informational: the rest of the tree (agent R is editing in parallel)
-foreach ($fp in (Get-ChildItem 'C:\Basalt\companion\modules\*.ps1' | Where-Object { $mine -notcontains $_.FullName }).FullName) {
+foreach ($fp in (Get-ChildItem "$RepoRoot\modules\*.ps1" | Where-Object { $mine -notcontains $_.FullName }).FullName) {
     $tokens = $null; $errors = $null
     [System.Management.Automation.Language.Parser]::ParseFile($fp, [ref]$tokens, [ref]$errors) | Out-Null
     if ($errors -and $errors.Count) { Write-Host "  note: $(Split-Path $fp -Leaf) has $($errors.Count) parse error(s) (R's file?)" }
@@ -37,7 +42,7 @@ if ($fail.Count) { Write-Host "`nABORT: parse failures above"; exit 1 }
 
 Write-Host "== 2. entry-script setup (as in basalt-companion.ps1) =="
 # --- path variables: exact list from the entry script ---
-$Dir         = 'C:\Basalt\companion'
+$Dir         = $RepoRoot
 $BasaltDir   = Split-Path -Parent $Dir
 $StateFile   = "$Dir\state.json"
 $LogFile     = "$Dir\companion.log"
@@ -83,7 +88,7 @@ catch { Write-Host "  note: SetHighDpiMode failed: $($_.Exception.Message)" }
 
 Write-Host "== 3. dot-source modules (entry order, timers skipped) =="
 foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'tray')) {
-    try { . "C:\Basalt\companion\modules\$m.ps1"; Write-Host "  sourced: $m" }
+    try { . (Join-Path $RepoRoot "modules\$m.ps1"); Write-Host "  sourced: $m" }
     catch { Assert $false "dot-source $m`: $($_.Exception.Message)" }
 }
 Assert ($null -ne $script:icons -and $null -ne $script:icons.green -and $null -ne $script:icons.yellow -and $null -ne $script:icons.red) 'tray icons hashtable built (green/yellow/red)'
@@ -187,7 +192,7 @@ $script:statusOk = $true; $script:health = 'green'
 Update-DashboardHead
 
 Write-Host "== 7. timeline header text (grep contract) =="
-$dashSrc = Get-Content 'C:\Basalt\companion\modules\dashboard.ps1' -Raw
+$dashSrc = Get-Content (Join-Path $RepoRoot 'modules\dashboard.ps1') -Raw
 Assert ($dashSrc -match 'decode-gap warnings today') 'timeline header text "decode-gap warnings today" present'
 Assert ($script:tl.Width -gt 100) 'timeline sized by layout'
 
