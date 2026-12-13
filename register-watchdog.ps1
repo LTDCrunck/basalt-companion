@@ -3,6 +3,12 @@
 # check; logs nothing while a companion is alive; restarts it only if it is down
 # and the exit was not deliberate).
 #
+# The task runs wscript.exe against watchdog-hidden.vbs (re-written here on every
+# registration), NOT pwsh.exe directly: an Interactive task running a console app
+# pops a terminal window into the user's session for the ~1 s the check takes -
+# every 5 minutes. wscript is a non-console host and the vbs starts pwsh with
+# SW_HIDE from birth: zero flash (same pattern as start-hidden.vbs autostart).
+#
 # This task is BELT-AND-BRACES. The primary mechanism is the persistent watchdog
 # the companion self-spawns at startup (modules\watchdog.ps1, single instance kept
 # by 'BasaltWatchdogMutex'); this task covers reboots where autostart did not fire
@@ -17,6 +23,7 @@ $ErrorActionPreference = 'Stop'
 $TaskName   = 'Basalt Companion Watchdog'
 $PwshExe    = 'C:\Program Files\PowerShell\7\pwsh.exe'
 $WatchdogPs = 'C:\Basalt\companion\modules\watchdog.ps1'
+$VbsPath    = 'C:\Basalt\companion\watchdog-hidden.vbs'
 $LogFile    = 'C:\Basalt\companion\companion.log'
 
 function RLog([string]$m) {
@@ -25,7 +32,18 @@ function RLog([string]$m) {
 }
 
 try {
-    $action    = New-ScheduledTaskAction -Execute $PwshExe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$WatchdogPs`" -Once"
+    # The hidden launcher (re-written on every registration so it can never drift):
+    # wscript.exe runs it with no console window; it starts the watchdog hidden.
+    $vbs = @'
+' watchdog-hidden.vbs - hidden launcher for the 'Basalt Companion Watchdog' task.
+' Task Scheduler runs wscript.exe (a non-console host: no window is ever allocated)
+' which starts the watchdog with SW_HIDE from birth - zero flash, not even a frame.
+' Same pattern as start-hidden.vbs (the autostart entry). register-watchdog.ps1
+' re-writes this file on every registration.
+CreateObject("WScript.Shell").Run "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File ""C:\Basalt\companion\modules\watchdog.ps1"" -Once", 0, False
+'@
+    [System.IO.File]::WriteAllText($VbsPath, $vbs, (New-Object System.Text.UTF8Encoding($false)))
+    $action    = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$VbsPath`""
     $trigger   = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
     $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
     # Current user, INTERACTIVE logon (the tray needs a desktop session) - deliberately
@@ -37,9 +55,9 @@ try {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
         RLog "scheduled task '$TaskName' replaced (re-registration)"
     }
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Runs modules\watchdog.ps1 -Once every 5 min: restarts the basalt companion if it is down, unless .exited says the exit was deliberate.' | Out-Null
-    RLog "scheduled task '$TaskName' registered (every 5 min, -Once)"
-    Write-Host "OK: scheduled task '$TaskName' registered - modules\watchdog.ps1 -Once every 5 minutes."
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description 'Runs modules\watchdog.ps1 -Once every 5 min (hidden via watchdog-hidden.vbs): restarts the basalt companion if it is down, unless .exited says the exit was deliberate.' | Out-Null
+    RLog "scheduled task '$TaskName' registered (every 5 min, -Once, hidden wscript wrapper)"
+    Write-Host "OK: scheduled task '$TaskName' registered - watchdog -Once every 5 minutes via $VbsPath (no console flash)."
 } catch {
     # Permissions or Task Scheduler trouble is NOT fatal: the self-spawned persistent
     # watchdog remains the primary mechanism.
