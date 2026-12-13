@@ -15,7 +15,8 @@
 #           newest and discards older ones (a snapshot is always the FULL state, never a
 #           diff, so discarding can never lose data).
 #   $Cfg    hashtable of paths/config: Dir, ModulesDir, BasaltDir, LogFile, StatusUrl,
-#           RunLogDir, HoEngineLog, WorkerScript (unused here, kept for symmetry)
+#           RunLogDir, HoEngineLog, EngineCacheRoot, WorkerScript (unused here, kept
+#           for symmetry)
 #
 # Snapshot shape (plain values / hashtables / PSCustomObjects - created once per sample
 # and never mutated after publishing, so crossing the runspace boundary is safe):
@@ -37,6 +38,10 @@ $StatusUrl   = [string]$Cfg.StatusUrl
 $RunLogDir   = [string]$Cfg.RunLogDir
 $HoEngineLog = [string]$Cfg.HoEngineLog
 $ModulesDir  = [string]$Cfg.ModulesDir
+# Engine-log cache root (M1 seam, 2026-12-13): production passes the real one from
+# worker-host; the M1 harness stubs it. The ContainsKey guard keeps older $Cfg shapes
+# (any caller that predates the seam) working.
+$script:engineCacheRoot = if ($Cfg.ContainsKey('EngineCacheRoot') -and $Cfg.EngineCacheRoot) { [string]$Cfg.EngineCacheRoot } else { "$env:USERPROFILE\.cache\basalt" }
 
 $script:wdLastErr = [datetime]::MinValue   # Log-Throttled's shared throttle clock
 function WLog([string]$m) {
@@ -192,7 +197,7 @@ function Tail-Logs {
     # gap/RAM history is recounted from the log on attach even in Strata mode.
     if ((Get-Date) -gt $script:engineScan -or -not $script:engineLog -or -not (Test-Path $script:engineLog)) {
         $script:engineScan = (Get-Date).AddSeconds(60)
-        $cand = Get-ChildItem "$env:USERPROFILE\.cache\basalt" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        $cand = Get-ChildItem $script:engineCacheRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
             $el = Join-Path $_.FullName 'engine.log'; if (Test-Path $el) { Get-Item $el }
         } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if ($cand -and $cand.FullName -ne $script:engineLog) {
@@ -227,7 +232,15 @@ function Tail-Logs {
     if ($script:mode -eq 'strata' -and (Test-Path $HoEngineLog)) {
         foreach ($line in (Read-NewLines $HoEngineLog $script:logOffsets)) {
             if ($line -match 'strata serve: prompt .* in [\d.]+ ms \(([\d.]+) tok/s\), (\d+) generated in [\d.]+ ms \(([\d.]+) tok/s\), drafts accepted (\d+) of (\d+)') {
-                $script:lastDone = @{ tg = [double]$Matches[3]; acc = (100.0 * [double]$Matches[5] / [double]$Matches[6]); ppRate = [double]$Matches[1]; hit = $null }
+                # acc = drafts accepted / total. The regex has FIVE groups (prompt rate,
+                # generated count, decode rate, accepted, total): the pre-M1 code read
+                # $Matches[6] - nonexistent, so acc was 100*total/0 = Infinity in Strata
+                # mode. Found by the M1 contract fixtures 2026-12-13. tg stays the decode
+                # RATE here (basalt's tg is a token COUNT - the two lastDone shapes differ
+                # by design; Add-Sample consumes .tg as the in-flight decode fallback).
+                $den = [double]$Matches[5]
+                $accStrata = if ($den -gt 0) { 100.0 * [double]$Matches[4] / $den } else { $null }
+                $script:lastDone = @{ tg = [double]$Matches[3]; acc = $accStrata; ppRate = [double]$Matches[1]; hit = $null }
             }
             elseif ($line -match 'strata serve: decode expert cache hit rate: ([\d.]+)%') {
                 $script:expertHit = [double]$Matches[1]

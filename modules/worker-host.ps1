@@ -27,6 +27,7 @@ function Start-Worker {
         StatusUrl    = $StatusUrl
         RunLogDir    = $RunLogDir
         HoEngineLog  = $HoEngineLog
+        EngineCacheRoot = "$env:USERPROFILE\.cache\basalt"
         WorkerScript = Join-Path $PSScriptRoot 'worker.ps1'
         Mode         = [string]$script:mode
     }
