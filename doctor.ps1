@@ -1,0 +1,228 @@
+# doctor.ps1 - M9 self-diagnostic (2026-12-13 MoSCoW wave 6)
+# One command bundling the checks an ad-hoc debug session does by hand:
+#   engine/port 8081, companion + worker liveness, state.json schema sanity (M4),
+#   config validation (the M12 validators on the real files), disk headroom (M7),
+#   analytics CSV consistency, log/event sizes, and the WebView2 probe
+#   (absorbs test-webview2-probe.ps1 - that script stays for standalone use).
+# Exit code = health: 0 healthy / 1 degraded (>=1 warning) / 2 down (>=1 failure).
+# Run:  pwsh -NoProfile -STA -File C:\Basalt\companion\doctor.ps1
+#   (-STA: the WebView2 WinForms instantiation check needs an STA thread.)
+# Read-only in spirit: dot-sourcing the real modules may re-commit state.json
+# (Save-State is content-idempotent), keep a .bad copy if state.json is corrupt,
+# and the M12 validators emit their config.reject events by contract. No other
+# writes. The -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB parameters exist so
+# the harness (verify-companion-doctor.ps1) can run it against stub trees.
+param(
+    [string]$Dir = $PSScriptRoot,
+    [string]$BasaltDir,
+    [string]$StrataLaunchDir,
+    [double]$MinDiskGiB = -1               # -1 = use the M7 guard threshold
+)
+$ErrorActionPreference = 'Continue'
+if (-not $BasaltDir) { $BasaltDir = Split-Path -Parent $Dir }
+if (-not $StrataLaunchDir) { $StrataLaunchDir = Join-Path $env:LOCALAPPDATA 'Strata\launch' }
+$PwshExe = 'C:\Program Files\PowerShell\7\pwsh.exe'
+
+# ---------- check bookkeeping ----------
+$script:docWarn = 0; $script:docFail = 0
+function Doc([string]$status, [string]$name, [string]$detail) {
+    if ($status -eq 'WARN') { $script:docWarn++ } elseif ($status -eq 'FAIL') { $script:docFail++ }
+    Write-Output ("[{0}] {1}: {2}" -f $status, $name, $detail)
+}
+
+Write-Output "Basalt companion doctor - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+Write-Output ('=' * 62)
+
+# ---------- shared logic: the REAL validators + schema, not copies ----------
+$StateFile       = "$Dir\state.json"
+$LogFile         = "$Dir\companion.log"
+$FnSeedFile      = "$Dir\fn-local-sha.txt"
+$StatusUrl       = 'http://127.0.0.1:8081/v1/status'
+$AnalyticsDir    = "$Dir\analytics"
+$EvFile          = "$Dir\events.jsonl"
+# mirror of the entry script's KV tables (the kv.ps1 validators key on them)
+$KvBytesPerToken = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760 }
+$KvIndexerBytes  = 1280
+$ModDir = Join-Path $PSScriptRoot 'modules'
+try {
+    . "$ModDir\logging.ps1"     # CLog/Log-Throttled (its startup line lands in $LogFile)
+    . "$ModDir\events.ps1"      # Write-Event (the validators emit config.reject by contract)
+    . "$ModDir\disk.ps1"        # Get-FreeDiskGiB + $script:DiskGuardMinGiB
+    . "$ModDir\state.ps1"       # Load-State/Save-State + Migrate/Test-StateSchema
+    . "$ModDir\kv.ps1"          # Assert-BasaltConfigShape / Assert-StrataConfigShape
+} catch {
+    Doc 'FAIL' 'modules' "dot-source failed: $($_.Exception.Message)"
+    Write-Output ('=' * 62)
+    Write-Output "RESULT: DOWN (module load failure)"
+    exit 2
+}
+
+# ---------- engine / port 8081 ----------
+$listener = @(Get-NetTCPConnection -State Listen -LocalPort 8081 -ErrorAction SilentlyContinue).Count -gt 0
+$engineStatus = $null
+if ($listener) { try { $engineStatus = Invoke-RestMethod $StatusUrl -TimeoutSec 3 } catch { } }
+if ($engineStatus) {
+    $svc = if ($engineStatus.PSObject.Properties['service']) { [string]$engineStatus.service } else { '?' }
+    Doc 'PASS' 'engine' "answering on 8081 (service=$svc model=$($engineStatus.model) loaded=$($engineStatus.loaded))"
+} elseif ($listener) {
+    Doc 'FAIL' 'engine' 'something LISTENS on 8081 but /v1/status does not answer (zombie process?)'
+} else {
+    Doc 'WARN' 'engine' "nothing on 8081 (state says mode=$($script:state.mode)) - start it from the tray if unexpected"
+}
+
+# ---------- companion + watchdog liveness ----------
+$comp = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+          Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'basalt-companion\.ps1' })
+if ($comp.Count -gt 0) {
+    Doc 'PASS' 'companion' "running (pid $(($comp | ForEach-Object { $_.ProcessId }) -join ', '))"
+} else {
+    Doc 'FAIL' 'companion' 'not running (the tray companion process is absent)'
+}
+$wt = $null
+try { $wt = Get-ScheduledTask -TaskName 'Basalt Companion Watchdog' -ErrorAction Stop } catch { }
+if ($wt) { Doc 'INFO' 'watchdog' "scheduled task registered (state: $($wt.State))" }
+else { Doc 'INFO' 'watchdog' 'scheduled task not registered (non-fatal - the persistent self-spawn covers it)' }
+
+# ---------- worker liveness (events.jsonl proxy - the worker is a runspace, not a process) ----------
+$lastWorkerStart = $null
+if (Test-Path $EvFile) {
+    try {
+        foreach ($ln in @(Get-Content $EvFile -Tail 200)) {
+            if ($ln -match '"event":"worker\.start"') { try { $lastWorkerStart = [string](($ln | ConvertFrom-Json).ts) } catch { } }
+        }
+    } catch { }
+}
+if ($lastWorkerStart) { Doc 'PASS' 'worker' "last worker.start event at $lastWorkerStart (events.jsonl)" }
+elseif (Test-Path $EvFile) { Doc 'WARN' 'worker' 'no worker.start event in the last 200 events.jsonl lines' }
+else { Doc 'WARN' 'worker' 'events.jsonl absent - no worker has run yet' }
+
+# ---------- state.json schema sanity (M4) ----------
+if (-not (Test-Path $StateFile)) {
+    Doc 'FAIL' 'state' 'state.json missing'
+} else {
+    $stRaw = $null; $stOk = $false
+    try { $stRaw = Get-Content $StateFile -Raw | ConvertFrom-Json; $stOk = ($null -ne $stRaw -and $stRaw -is [System.Management.Automation.PSCustomObject]) } catch { }
+    if (-not $stOk) {
+        Doc 'FAIL' 'state' 'state.json does not parse as a JSON object (a .bad copy + reseed may have just happened)'
+    } else {
+        $issues = @(Test-StateSchema $stRaw)
+        if ($issues.Count -eq 0) {
+            $sv = if ($stRaw.PSObject.Properties['schemaVersion']) { $stRaw.schemaVersion } else { '(none)' }
+            Doc 'PASS' 'state' "schema-valid (schemaVersion=$sv)"
+        } else {
+            Doc 'FAIL' 'state' "schema problems: $($issues -join '; ')"
+        }
+        # the M4 rescue path: a .bad copy within 24 h means the live file was corrupt at some point
+        $badRecent = @(Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddHours(-24) })
+        if ($badRecent.Count -gt 0) {
+            Doc 'WARN' 'state' "state.json was rescued in the last 24 h - corrupt copies kept as $(($badRecent | ForEach-Object { $_.Name }) -join ', ')"
+        }
+    }
+}
+
+# ---------- config validation (M12 validators on the real files) ----------
+$cfgPath = Join-Path $BasaltDir 'basalt_config.json'
+if (-not (Test-Path $cfgPath)) {
+    Doc 'FAIL' 'config:basalt' 'basalt_config.json missing'
+} else {
+    try {
+        $cj = Get-Content $cfgPath -Raw | ConvertFrom-Json
+        Assert-BasaltConfigShape $cj
+        Doc 'PASS' 'config:basalt' "$cfgPath validates ($(@($cj.models).Count) model entries)"
+    } catch { Doc 'FAIL' 'config:basalt' $_.Exception.Message }
+}
+$profStem = [string]$script:state.strataProfile
+if (-not $profStem) { $profStem = 'iq3_s-256k' }
+$stems = @($profStem); $hoStem = "$profStem-handoff"; if ($hoStem -ne $profStem) { $stems += $hoStem }
+foreach ($stem in $stems) {
+    $p = Join-Path $StrataLaunchDir "$stem.json"
+    if (-not (Test-Path $p)) { Doc 'INFO' "config:strata:$stem" 'not present (Strata unused?)'; continue }
+    try {
+        $sj = Get-Content $p -Raw | ConvertFrom-Json
+        Assert-StrataConfigShape $sj
+        Doc 'PASS' "config:strata:$stem" "$p validates"
+    } catch { Doc 'FAIL' "config:strata:$stem" $_.Exception.Message }
+}
+
+# ---------- disk headroom (M7 threshold) ----------
+$free = Get-FreeDiskGiB $Dir
+$min = if ($MinDiskGiB -ge 0) { $MinDiskGiB } else { [double]$script:DiskGuardMinGiB }
+if ($null -eq $free) {
+    Doc 'WARN' 'disk' 'free-space measurement unreadable (production degrades this to a pass)'
+} elseif ($free -lt $min) {
+    Doc 'WARN' 'disk' "$([math]::Round($free,1)) GiB free - below the $([math]::Round($min)) GiB guard threshold"
+} else {
+    Doc 'PASS' 'disk' "$([math]::Round($free,1)) GiB free (guard: $([math]::Round($min)) GiB)"
+}
+
+# ---------- analytics CSV consistency (M10 column contract) ----------
+$csvPath = Join-Path $AnalyticsDir "basalt-samples-$(Get-Date -Format 'yyyyMMdd').csv"
+if (-not (Test-Path $csvPath)) {
+    Doc 'WARN' 'analytics' "no CSV for today yet ($csvPath)"
+} else {
+    try {
+        $lines = @(Get-Content $csvPath | Where-Object { $_ })
+        $hdrCells = ($lines[0] -split ',').Count
+        $lastCells = ($lines[$lines.Count - 1] -split ',').Count
+        if ($hdrCells -ne 15) { Doc 'WARN' 'analytics' "header has $hdrCells columns (the M10 contract expects 15)" }
+        elseif ($lastCells -ne $hdrCells) { Doc 'WARN' 'analytics' "last row has $lastCells cells vs $hdrCells header columns" }
+        else { Doc 'PASS' 'analytics' "today's CSV consistent ($($lines.Count - 1) rows x $hdrCells columns)" }
+    } catch { Doc 'WARN' 'analytics' "unreadable: $($_.Exception.Message)" }
+}
+
+# ---------- log / event sizes ----------
+foreach ($pair in @(@('companion.log', $LogFile), @('events.jsonl', $EvFile))) {
+    $p = $pair[1]; $n = $pair[0]
+    if (-not (Test-Path $p)) { Doc 'INFO' "log:$n" 'absent' }
+    elseif ((Get-Item $p).Length -gt 5MB) {
+        Doc 'WARN' "log:$n" "$([math]::Round((Get-Item $p).Length / 1MB, 1)) MB - rotation pending (happens on the next write)"
+    } else { Doc 'PASS' "log:$n" "$([math]::Round((Get-Item $p).Length / 1KB)) KB" }
+}
+
+# ---------- WebView2 (absorbs test-webview2-probe.ps1) ----------
+$libDir = Join-Path $PSScriptRoot 'lib\webview2'
+if ($libDir -ne $env:PATH.Split(';')[0]) { $env:PATH = "$libDir;$env:PATH" }
+$wvDllFails = 0
+foreach ($dll in @('Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll')) {
+    $dp = Join-Path $libDir $dll
+    if (-not (Test-Path $dp)) { Doc 'WARN' "webview2:$dll" 'vendored DLL missing'; $wvDllFails++; continue }
+    try { Add-Type -Path $dp; Doc 'PASS' "webview2:$dll" 'loads' }
+    catch { Doc 'WARN' "webview2:$dll" $_.Exception.Message; $wvDllFails++ }
+}
+if ($wvDllFails -eq 0) {
+    try {
+        $wv = New-Object Microsoft.Web.WebView2.WinForms.WebView2
+        if ($null -ne $wv) { $wv.Dispose(); Doc 'PASS' 'webview2:control' 'WinForms control created + disposed' }
+    } catch { Doc 'WARN' 'webview2:control' $_.Exception.Message }
+    try {
+        $hLoad = [IntPtr]::Zero
+        if ([System.Runtime.InteropServices.NativeLibrary]::TryLoad('WebView2Loader.dll', [ref] $hLoad) -and $hLoad -ne [IntPtr]::Zero) {
+            [void][System.Runtime.InteropServices.NativeLibrary]::Free($hLoad)
+            Doc 'PASS' 'webview2:loader' 'WebView2Loader.dll loads natively'
+        } else { Doc 'WARN' 'webview2:loader' 'NativeLibrary.TryLoad failed' }
+    } catch { Doc 'WARN' 'webview2:loader' $_.Exception.Message }
+}
+$pv = $null
+foreach ($reg in @(
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}')) {
+    if (Test-Path $reg) {
+        $cand = (Get-ItemProperty -Path $reg -ErrorAction SilentlyContinue).PV
+        if ($cand -and $cand -ne '0.0.0.0') { $pv = $cand; break }
+    }
+}
+if ($pv) { Doc 'PASS' 'webview2:runtime' "Edge WebView2 runtime installed (PV=$pv)" }
+else { Doc 'WARN' 'webview2:runtime' 'Edge WebView2 runtime not installed - the web dashboard falls back to classic' }
+
+# ---------- verdict ----------
+Write-Output ('=' * 62)
+if ($script:docFail -gt 0) {
+    Write-Output "RESULT: DOWN ($($script:docFail) failures, $($script:docWarn) warnings)"
+    exit 2
+} elseif ($script:docWarn -gt 0) {
+    Write-Output "RESULT: DEGRADED ($($script:docWarn) warnings)"
+    exit 1
+} else {
+    Write-Output 'RESULT: HEALTHY'
+    exit 0
+}

@@ -394,6 +394,15 @@ function Rebuild-Menu {
     })
     $script:cms.Items.Add($miAn) | Out-Null
 
+    # M9 (wave 6): doctor.ps1 - the read-only self-diagnostic. -NoExit keeps the
+    # report window open until the user closes it.
+    $miDoc = New-Object System.Windows.Forms.ToolStripMenuItem('Run doctor (self-diagnostic)')
+    $miDoc.Add_Click({
+        try { Start-Process -FilePath $PwshExe -ArgumentList '-NoProfile', '-STA', '-NoExit', '-File', "$Dir\doctor.ps1" }
+        catch { Toast 'Companion' "Could not start doctor: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($miDoc) | Out-Null
+
     # Companion health (fidelity pass): read-only panel - uptime, pid, engine/model,
     # last status error, watchdog task state and the key file paths.
     $script:miHealth = New-Object System.Windows.Forms.ToolStripMenuItem('Companion health')

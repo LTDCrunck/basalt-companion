@@ -250,7 +250,7 @@ if ($byText.ContainsKey('Open analytics folder') -and $byText.ContainsKey('Compa
 # the rest of the contract: order of the pre-existing structure
 # NB: Update-MenuLabels rewrites 'KV cache' to 'KV cache: <kv> @ <ctx> (<backend>)' -
 # prefix-match that one; everything else keeps its exact text.
-$order = @('(status)', 'Open dashboard', 'Open website (web UI)', 'Start server', 'Restart server', 'Stop server', 'Models', 'KV cache', 'Check for updates now', 'Open RUNBOOK.md', "Open today's run-log", 'Open engine log', 'Open basalt_config.json', 'Open analytics folder', 'Exit companion')
+$order = @('(status)', 'Open dashboard', 'Open website (web UI)', 'Start server', 'Restart server', 'Stop server', 'Models', 'KV cache', 'Check for updates now', 'Open RUNBOOK.md', "Open today's run-log", 'Open engine log', 'Open basalt_config.json', 'Open analytics folder', 'Run doctor (self-diagnostic)', 'Exit companion')
 $idx = -1; $ordered = $true
 foreach ($t in $order) {
     $pos = -1

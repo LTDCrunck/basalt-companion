@@ -4,7 +4,9 @@
 # remote - until then the harnesses are run by hand:
 #   pwsh -NoProfile -STA -File verify-companion-robustness.ps1
 #   pwsh -NoProfile -STA -File verify-companion-binder.ps1
+#   pwsh -NoProfile -STA -File verify-companion-worker.ps1
 #   pwsh -NoProfile -STA -File verify-companion-fidelity.ps1
+#   pwsh -NoProfile -STA -File verify-companion-doctor.ps1
 name: verify
 on:
   push:
@@ -36,3 +38,7 @@ jobs:
       - name: Fidelity harness (dashboard/tray visual contract)
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-fidelity.ps1"
+
+      - name: Doctor harness (M9 self-diagnostic against stub trees)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-doctor.ps1"
