@@ -9,7 +9,9 @@ $Pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
 function Show-Result([string]$tag) {
     if (Test-Path $Res) {
         $r = Get-Content $Res -Raw | ConvertFrom-Json
-        "[$tag] result: ok=$($r.ok) mode=$($r.mode) rolledBack=$($r.rolledBack) :: $($r.message)"
+        $ms = @($r.milestones)
+        "[$tag] result: ok=$($r.ok) mode=$($r.mode) rolledBack=$($r.rolledBack) milestones=$($ms.Count) :: $($r.message)"
+        if ($ms.Count -gt 0) { "[$tag] milestones: $(($ms | ForEach-Object { "$($_.name)+$($_.elapsedS)s" }) -join ', ')" }
         return $r
     }
     "[$tag] NO RESULT FILE"; return $null
@@ -25,7 +27,8 @@ function Test-ChatCompletion([string]$model) {
 }
 
 "=== PHASE 1: ToStrata ==="
-& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToStrata
+$corr1 = (New-Guid).ToString('N')   # M8: the runner's handoff.milestone events join this corr
+& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToStrata -Corr $corr1
 $r1 = Show-Result 'ToStrata'
 if (-not $r1 -or -not $r1.ok) {
     "=== PHASE 1 FAILED - not continuing ==="
@@ -41,7 +44,8 @@ Test-ChatCompletion 'Qwen3.8-Flash-Next UD-IQ3_XXS' | Out-Null
 $v = & nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits; "vram during strata: $v MiB"
 
 "=== PHASE 2: ToBasalt ==="
-& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToBasalt
+$corr2 = (New-Guid).ToString('N')
+& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToBasalt -Corr $corr2
 $r2 = Show-Result 'ToBasalt'
 if (-not $r2 -or -not $r2.ok) {
     "=== PHASE 2 FAILED ==="
@@ -54,4 +58,10 @@ try { $s = Invoke-RestMethod 'http://127.0.0.1:8081/v1/status' -TimeoutSec 5; "s
 Test-ChatCompletion 'Qwen4-35B-A3B' | Out-Null
 "=== handoff.log tail ==="
 Get-Content $Log -Tail 16
+"=== M8 milestone events (M5 correlation) ==="
+if (Test-Path 'C:\Basalt\companion\events.jsonl') {
+    $evHits = @(Select-String -Path 'C:\Basalt\companion\events.jsonl' -Pattern "$corr1|$corr2" | Where-Object { $_.Line -match 'handoff\.milestone' })
+    "handoff.milestone events under the test corrs: $($evHits.Count)"
+    $evHits | Select-Object -First 6 | ForEach-Object { $_.Line }
+} else { "events.jsonl not found" }
 "=== TEST COMPLETE ==="
