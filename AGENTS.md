@@ -71,7 +71,13 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        read a 6th nonexistent $Matches group -> Infinity). M10: GPU
                        thermal/power probe (nvidia-smi, 10 s cache, failures cached)
                        rides every sample + snapshot; M5: Write-Event -> events.jsonl
-                       (worker.start/stop, health transitions, bursts)
+                       (worker.start/stop, health transitions, bursts); M3: the
+                       escalation engine (Invoke-AlertCheck) - a sustained non-green
+                       level fires ONE alert episode per $AlertRealertMin (RED >5 min
+                       per the 2026-12-13 user decision - the yellow knob ships off),
+                       suppressed while an op runs; alert.fire event + ntfy POST when
+                       $Cfg.AlertNtfyTopic is set + the snapshot's alert field carries
+                       the toast message (the burst edge pattern)
   dashboard.ps1        classic WinForms dashboard window: cached-bitmap charts
                        (Catmull-Rom splines, gradient fills, gridlines, hover callouts;
                        palette-cached pens/brushes/fonts - callers must NOT dispose
@@ -93,7 +99,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        Test-KvPresetInputs + Assert-BasaltConfigShape /
                        Assert-StrataConfigShape throw BEFORE the write - the file
                        stays untouched on rejection), fine-tune window (251)
-  handoff-ui.ps1       handoff result tail, Start-Handoff, base-config lookup (45)
+  handoff-ui.ps1       handoff result tail, Start-Handoff, base-config lookup; M8:
+                       Get-HoPhase/Get-HoOpInfo parse handoff.log's tagged MILESTONE/
+                       PROGRESS lines (episode boundary = the "=== handoff" header)
+                       into phase + elapsed + the usual-duration note for the
+                       op-watch surfaces; Start-Handoff passes -Corr to the runner
   tray.ps1             tray icon (multi-size ICO), toast (WinRT via a hidden 5.1
                        subprocess, FIRE-AND-FORGET since 2026-12-13 - no WaitForExit
                        on the UI thread; balloon fallback only if the spawn itself
@@ -109,7 +119,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        self-spawned loop + -Once for the scheduled task); .exited
                        honoured; BasaltWatchdogMutex single-instance (81)
 handoff.ps1            hidden runner: drain -> stop backend -> wait RAM/VRAM/port
-                       -> start other backend -> verify -> result JSON (356 lines)
+                       -> start other backend -> verify -> result JSON. M8: tagged
+                       MILESTONE lines per phase boundary, mirrored into the result
+                       JSON (milestones[]), optional -Corr GUID -> handoff.milestone
+                       events, and a hidden progress pump (PROGRESS lines / 60 s)
+                       during the blocking engine loads
 test-handoff.ps1       live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
                        never touches the companion process
 test-webview2-probe.ps1 standalone check that lib\webview2\ loads + the Edge WebView2
@@ -181,11 +195,22 @@ free RAM), `C:\Basalt\logs\` (run-log + engine.log), `%LOCALAPPDATA%\Strata\laun
 `handoff.ps1 -Direction {ToStrata|ToBasalt|RestartStrata|SwitchProfile}` plus switches
 `-LeaveDown` (ToBasalt: stop Strata, don't start basalt back), `-GenerateOnly`
 (write the handoff config/profile, touch no servers), `-BaseConfig`
-(`%LOCALAPPDATA%\Strata\launch\<stem>.json`, default `iq3_s-256k`), `-FromProfile`.
+(`%LOCALAPPDATA%\Strata\launch\<stem>.json`, default `iq3_s-256k`), `-FromProfile`,
+`-Corr` (M8: the episode GUID from the companion's handoff.start event - milestones
+then also land in events.jsonl under that correlation; '' on manual runs).
 
 - Flow: drain -> stop current backend -> wait for RAM/VRAM/port free -> start the
   other -> verify -> write `handoff-result.json`. **Exit code is always 0; the result
-  file carries the truth** (`ok`, `mode`, `message`, `rolledBack`, `direction`, `at`).
+  file carries the truth** (`ok`, `mode`, `message`, `rolledBack`, `direction`, `at`,
+  `milestones`).
+- M8 telemetry: the runner writes tagged `MILESTONE <name> (+<elapsed>s)` lines at
+  every phase boundary (draining/drained/basalt-stopped/mem-free/port-free/
+  strata-start/strata-ready/strata-healthy/done...) and a hidden pump writes
+  `PROGRESS <what> elapsed=<s>s` every 60 s during the blocking engine loads.
+  The companion parses them (Get-HoPhase/Get-HoOpInfo - episode boundary = the
+  `=== handoff` header line): tray/menu/web op-watch show phase + elapsed + the
+  usual-duration note instead of a frozen log tail. The result file mirrors the
+  milestone list.
 - The companion polls for the result file (written even on failure), commits the new
   mode into `state.json`, toasts, and after 45 min without a result declares the
   runner stuck.
@@ -201,6 +226,9 @@ free RAM), `C:\Basalt\logs\` (run-log + engine.log), `%LOCALAPPDATA%\Strata\laun
 
 - `state.json` is the committed source of truth; `Save-State` on every change.
   Trust `/v1/status` + the config files over it after manual edits.
+- M3: `alertNtfyTopic` (M4-migrated to '' on older files; '' = local-only
+  alerts) is the ntfy escalation channel the worker POSTs to. Change it by
+  editing state.json while the companion is stopped, then start.
 - Update check every 6 h + 20 s after start: engine via GitHub releases
   (`jesdga95/basalt`), packs via Hugging Face revisions
   (`jesdga/Qwen4-35B-A3B-Basalt`, `jesdga/Qwen3.8-Flash-Next-Basalt`) compared to
@@ -277,10 +305,19 @@ additive and a failed write only degrades to a Log-Throttled line. Tray menu:
   object per line to events.jsonl (gitignored; >5 MB rotation like companion.log),
   written by BOTH the UI process and the worker pipeline (the same two-writer
   pattern companion.log proves safe). Handoff episodes carry ONE correlation GUID
-  from handoff.start through handoff.result/handoff.stuck; health transitions
-  (emitted by New-HealthResult on level change), bursts, model switches,
-  disk-guard decisions and config rejections are recorded too. Human
-  troubleshooting stays in companion.log; automation reads events.jsonl.
+  from handoff.start through handoff.milestone (M8, via the runner's -Corr)
+  through handoff.result/handoff.stuck; health transitions (emitted by
+  New-HealthResult on level change), bursts, alerts (M3 alert.fire), model
+  switches, disk-guard decisions and config rejections are recorded too.
+  Human troubleshooting stays in companion.log; automation reads events.jsonl.
+- Escalating alerts (M3, 2026-12-13 wave 5): the worker's Invoke-AlertCheck
+  fires ONE alert per sustained non-green episode - RED past 5 min (the user's
+  2026-12-13 decision: RED-only; the yellow knob ships off), re-alerting at
+  most once per 30 min, suppressed while a handoff/restart op runs. Delivery:
+  a toast (the snapshot's alert field - the burst edge pattern) + an ntfy
+  webhook POST when state.json's alertNtfyTopic is set ('' = local-only).
+  The topic + gates are forwarded to the worker via worker-host's $Cfg
+  (ContainsKey-guarded, so harness stubs keep working).
 
 ## UI-thread split + health model (2026-12-13)
 
@@ -397,10 +434,16 @@ harness grew test (vi)/(vii). The wave 4 pair landed as `f405e83` (M5+M10):
 modules\events.ps1 (structured events.jsonl with correlation-GUID'd handoff
 episodes) + the GPU thermal probe (>= 88 C degrades the chip; thermal rides
 samples/CSV/snapshot/web) + the RAM-event fix (untimestamped RAM warnings now
-land in ramEvents - the recency trigger was inert). Harness suite now
-62+34+60+7 (163), all green. Next: wave 5 - M8 handoff milestone telemetry +
-M3 escalating alerts (M3 needs the escalation-channel decision: generic webhook
-recommended).
+land in ramEvents - the recency trigger was inert). The wave 5 pair landed as
+`6a137de` (M8+M3): handoff milestone telemetry (tagged MILESTONE/PROGRESS
+lines in handoff.log, mirrored into the result JSON, -Corr events, a 60 s
+progress pump during the blocking engine loads; the op-watch shows phase +
+elapsed + the usual-duration note) + escalating alerts (the worker's
+Invoke-AlertCheck: RED past 5 min per the 2026-12-13 user decision - the
+yellow knob ships off - one alert per episode, 30-min re-alert window,
+op-suppressed; ntfy webhook channel via state.json's alertNtfyTopic).
+Harness suite now 62+34+67+7 (170), all green. Next: wave 6 - M9 doctor
+self-diagnostic + the final AGENTS.md update.
 
 ## Related
 
