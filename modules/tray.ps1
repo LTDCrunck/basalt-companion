@@ -171,16 +171,21 @@ function Toast([string]$title, [string]$text, [string]$kind = 'Info') {
         [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Basalt Companion').Show($toast)
         return
     } catch { }
-    # (2) WinRT through a Windows PowerShell 5.1 subprocess
+    # (2) WinRT through a Windows PowerShell 5.1 subprocess.
+    #     2026-12-13 performance pass: FIRE-AND-FORGET. The old WaitForExit(4000) blocked
+    #     the UI thread for up to 4 s on every toast (pwsh 7 has no WinRT projection at
+    #     all - PowerShell/PowerShell#13042 - so path (1) always throws and path (2) is
+    #     the one that runs). A successful spawn means the hidden 5.1 process carries the
+    #     text; the exit code is deliberately not observed (its only old use was the
+    #     balloon retry, which reintroduced the blocking wait).
     try {
         $env:BASALT_TOAST_TITLE = [string]$title
         $env:BASALT_TOAST_BODY = $prefix + [string]$text
         $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script:toastWinRtInner))
-        $proc = Start-Process -FilePath "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc) -WindowStyle Hidden -PassThru
-        if (-not $proc.WaitForExit(4000)) { try { $proc.Kill() } catch { } }
-        elseif ($proc.ExitCode -eq 0) { return }
+        Start-Process -FilePath "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $enc) -WindowStyle Hidden | Out-Null
+        return
     } catch { }
-    # (3) legacy balloon-tip fallback
+    # (3) legacy balloon-tip fallback - reached only when even spawning 5.1 failed
     $tip = switch ($kind) { 'Warning' { [System.Windows.Forms.ToolTipIcon]::Warning } 'Error' { [System.Windows.Forms.ToolTipIcon]::Error } default { [System.Windows.Forms.ToolTipIcon]::Info } }
     try { $script:tray.ShowBalloonTip(12000, $title, $text, $tip) } catch {}
 }
@@ -214,6 +219,17 @@ function Show-CompanionHealth {
             if ($task) { $wdState = [string]$task.State }
         } catch { }
         $lines.Add("watchdog task    : $wdState")
+        # worker + web-dashboard state (2026-12-13 UI-thread split)
+        $wst = 'not started'
+        try { if ($script:workerPS) { $wst = [string]$script:workerPS.InvocationStateInfo.State } } catch {}
+        $snapTxt = 'none yet'
+        try { if ($script:lastSnapAt -ne [datetime]::MinValue) { $snapTxt = "last $($script:lastSnapAt.ToString('HH:mm:ss'))" } } catch {}
+        $lines.Add("poll worker      : $wst ($snapTxt)")
+        $wv2s = 'not started (classic mode)'
+        if ($script:wv2Disabled) { $wv2s = 'disabled this session - classic in use' }
+        elseif ($script:wv2Ready) { $wv2s = "ready (runtime $($script:wv2Runtime))" }
+        elseif ($script:wv2Win) { $wv2s = 'initialising' }
+        $lines.Add("web dashboard    : $wv2s")
         $eng = $script:state.engine
         $lines.Add(("engine version  : installed {0}  latest {1}" -f $(if ($eng.installed) { $eng.installed } else { 'unknown' }), $(if ($eng.latest) { $eng.latest } else { 'unknown' })))
         $lines.Add('')
@@ -260,6 +276,12 @@ function Rebuild-Menu {
     $miDash = New-Object System.Windows.Forms.ToolStripMenuItem('Open dashboard')
     $miDash.Add_Click({ Show-Dashboard })
     $script:cms.Items.Add($miDash) | Out-Null
+
+    # Explicit classic entry (2026-12-13): 'Open dashboard' prefers the WebView2 window;
+    # this one always opens the GDI+ window (also the automatic fallback target).
+    $miDashCl = New-Object System.Windows.Forms.ToolStripMenuItem('Open classic dashboard')
+    $miDashCl.Add_Click({ Show-ClassicDashboard })
+    $script:cms.Items.Add($miDashCl) | Out-Null
 
     # Basalt serves a full web dashboard at the port root (issue #4, 2026-12-09: the menu had no
     # entry for it). Port 8081 in both modes - Strata aliases it during a handoff.
@@ -381,6 +403,8 @@ function Rebuild-Menu {
     $miExit.Add_Click({
         $script:reallyExit = $true
         if ($script:dashboard) { $script:dashboard.Close() }
+        try { Close-Wv2Dashboard } catch {}
+        try { Stop-Worker } catch {}
         try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}
         [System.Windows.Forms.Application]::Exit()
     })

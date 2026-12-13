@@ -97,12 +97,16 @@ if ($script:state.mode -eq 'strata') {
 }
 # persist the migrated schema (mode/modeSince) even when nothing changed yet
 Save-State
+# ---------- display state (2026-12-13 UI-thread split) ----------
+# The worker (modules\worker.ps1) owns the real polling state; Update-FromSnapshot
+# (status.ps1) projects each snapshot onto the variables below - the ONLY writer, so
+# every consumer (dashboard head, tray, menu, charts, web dashboard) reads the same truth.
 $script:status     = $null
 $script:statusOk   = $false
-# 10 s cache of the last Get-MemFallback sample (nvidia-smi spawn is expensive and the
-# 2 s fast-poll window would otherwise run it every tick) - see status.ps1
-$script:memCache   = $null
+# RAM/VRAM fallback from the worker's OS sample (null = status.machine covered telemetry)
+$script:memFb      = $null
 $script:health     = 'red'
+$script:healthWhy  = ''          # human reason for yellow/red (chip tooltip, head line 3)
 $script:samples    = New-Object System.Collections.Generic.List[object]
 $script:liveRate   = $null
 $script:lastDone   = $null
@@ -111,10 +115,24 @@ $script:gapToday   = 0
 $script:ramToday   = 0
 $script:gapEvents  = New-Object System.Collections.Generic.List[datetime]
 $script:ramEvents  = New-Object System.Collections.Generic.List[datetime]
+# raw unix-epoch event arrays exactly as the worker publishes them (the web page wants
+# epochs; re-converting them UI-side would need a ::new call inside compiled handlers)
+$script:gapEpoch   = @()
+$script:ramEpoch   = @()
 $script:logDate    = Get-Date -Format 'yyyyMMdd'
 $script:logOffsets = @{}
 $script:engineLog  = $null
 $script:engineScan = [datetime]::MinValue
+# worker plumbing + projected process counts (op-watch reads these instead of CIM)
+$script:workerCtl  = $null
+$script:workerQ    = $null
+$script:workerPS   = $null
+$script:workerAsync = $null
+$script:workerRespawnAt = [datetime]::MinValue
+$script:lastSnapAt = [datetime]::MinValue
+$script:serveTreeCount = 0
+$script:launcherCount  = 0
+$script:dailyAgg   = $null
 $script:op         = $null
 $script:opT0       = [datetime]::MinValue
 $script:opPhase    = 0

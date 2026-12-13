@@ -18,26 +18,36 @@
 # scope, so the $script:-scoped state and functions stay shared exactly as before.
 # Load order matters because a few modules run top-level statements at load time:
 #   modules\logging.ps1         CLog/Log-Throttled + the "companion starting" log line
-#   modules\state.ps1           palette, state.json load/save, all $script: runtime variables
-#                               (the single-instance mutex sits between these two in the
-#                               entry script - `exit` in a dot-sourced file does not stop
-#                               the caller, so it must live here)
-#   modules\analytics.ps1       daily CSV persistence of every Add-Sample row (analytics\)
+#   modules\state.ps1           palette, state.json load/save, all $script: runtime
+#                               variables (the single-instance mutex sits between these
+#                               two in the entry script - `exit` in a dot-sourced file
+#                               does not stop the caller, so it must live here)
+#   modules\analytics.ps1       daily CSV persistence of every sample row (analytics\;
+#                               the worker dot-sources its OWN copy and does the writing)
 #   modules\process-tree.ps1    serve-tree / launcher process discovery + stop/start
-#   modules\status.ps1          /v1/status polling, health, RAM/VRAM sampling,
-#                               run-log + engine.log tailing, Add-Sample
+#   modules\status.ps1          UI-side projection ONLY since the 2026-12-13 UI-thread
+#                               split: Update-FromSnapshot applies the worker's snapshot
+#                               to the display state; plus Set-Mode + the formatters.
 #   modules\updates.ps1         GitHub engine + Hugging Face pack update checks
-#   modules\dashboard.ps1       dashboard window, charts, timeline, visibility watchdog
+#   modules\worker-host.ps1     spawns/drains/respawns the background poll pipeline
+#   modules\worker.ps1          NOT dot-sourced: the pipeline script body itself - ALL
+#                               blocking I/O (status HTTP, nvidia-smi/CIM, log tails,
+#                               sampling, health + burst evaluation) runs there
+#   modules\dashboard.ps1       classic WinForms window: cached-bitmap spline charts,
+#                               today-binned timeline, status chip, visibility watchdog
+#   modules\dashboard-wv2.ps1   WebView2 dashboard host + Show-Dashboard dispatcher
+#                               (web\index.html; classic window stays as fallback)
 #   modules\models.ps1          model-selector tables + Basalt/Strata selection logic
 #   modules\kv.ps1              KV presets, config writers, fine-tune window
 #   modules\handoff-ui.ps1      handoff result tail, Start-Handoff, base-config lookup
-#   modules\tray.ps1            tray icon, toast, context menu; runs Rebuild-Menu at
-#                               load time, so it must follow models/kv/updates/handoff-ui
-#   modules\timers.ps1          poll/draw/update/first-check timers (started at load)
+#   modules\tray.ps1            tray icon, toast (fire-and-forget), context menu; runs
+#                               Rebuild-Menu at load time, so it must follow the dashboards
+#   modules\timers.ps1          2 s UI drain timer (applies snapshots + renders),
+#                               visibility-watch draw timer, update-check timers
 #   modules\watchdog.ps1        NOT dot-sourced - standalone restart watchdog, spawned
 #                               hidden below (and re-registered by register-watchdog.ps1)
-# The run section at the bottom then optionally shows the dashboard and enters the
-# WinForms message loop.
+# The run section at the bottom then starts the poll worker, optionally shows the
+# dashboard and enters the WinForms message loop.
 param([switch]$ShowDashboard)
 
 $ErrorActionPreference = 'Continue'
@@ -113,7 +123,9 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\process-tree.ps1"
 . "$PSScriptRoot\modules\status.ps1"
 . "$PSScriptRoot\modules\updates.ps1"
+. "$PSScriptRoot\modules\worker-host.ps1"
 . "$PSScriptRoot\modules\dashboard.ps1"
+. "$PSScriptRoot\modules\dashboard-wv2.ps1"
 . "$PSScriptRoot\modules\models.ps1"
 . "$PSScriptRoot\modules\kv.ps1"
 . "$PSScriptRoot\modules\handoff-ui.ps1"
@@ -159,6 +171,14 @@ try {
     $wdMutex.Dispose()
 } catch { CLog "watchdog spawn failed: $($_.Exception.Message)" }
 
+# ---------- poll worker (2026-12-13 UI-thread split) ----------
+# The background pipeline that owns ALL blocking I/O (status HTTP with its 2 s timeout,
+# nvidia-smi/Get-CimInstance, the run-log/engine.log tails, sampling + analytics writes,
+# process-tree counts, health/burst evaluation). The UI timer (timers.ps1) only drains
+# snapshots and renders. Start it BEFORE showing any dashboard so first paint has data
+# as soon as the first worker tick (~2-4 s) lands.
+Start-Worker
+
 # ---------- run ----------
 if ($ShowDashboard) {
     try { Show-Dashboard } catch { CLog "startup show failed: $($_.Exception.Message) | stack: $($_.ScriptStackTrace)" }
@@ -175,6 +195,8 @@ try {
         try { Set-Content -Path (Join-Path $Dir '.exited') -Value (Get-Date -Format o) -NoNewline -ErrorAction Stop }
         catch { CLog ".exited marker write failed: $($_.Exception.Message)" }
     }
+    try { Close-Wv2Dashboard } catch {}
+    try { Stop-Worker } catch {}
     try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}
     try { $script:mutex.ReleaseMutex(); $script:mutex.Dispose() } catch {}
 }

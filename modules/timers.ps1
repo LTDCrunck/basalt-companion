@@ -1,28 +1,23 @@
-# basalt-companion module: poll / draw / update timers (entry: basalt-companion.ps1)
-# Moved verbatim from the monolith (original lines 1504-1634) in the module-split refactor.
-# Dot-sourced by the entry script - never run standalone.
+# basalt-companion module: UI timers (entry: basalt-companion.ps1)
+# 2026-12-13 UI-thread split: the poll tick no longer touches the network, nvidia-smi,
+# CIM or the log files - it drains the worker's snapshot (modules\worker.ps1 does the
+# I/O on its own pipeline, 10 s idle / 2 s during operations) and only APPLIES + RENDERS.
+# The drain timer runs at a fixed 2 s so a fresh snapshot reaches the screen within 2 s;
+# queue-empty ticks cost microseconds. The draw timer keeps its load-bearing
+# Fix-Visibility watchdog but no longer force-invalidates every panel each second:
+# repaints are event-driven (snapshot apply, hover, resize, show).
 # ---------- timers ----------
 $script:pollTimer = New-Object System.Windows.Forms.Timer
-$script:pollTimer.Interval = 10000
+$script:pollTimer.Interval = 2000
 $script:pollTimer.Add_Tick({
     try {
-        $ok = Test-Status
-        # mode follows the service field of whoever answers on 8081 (Basalt may not have one:
-        # anything that is not "strata" is basalt)
-        if ($ok) {
-            # NB: guard $script:status itself - a null here used to abort the whole tick
-            # (2026-12-09 model-switch burst); one missing field must degrade one label.
-            if ($script:status -and $script:status.PSObject.Properties['service'] -and [string]$script:status.service -eq 'strata') { Set-Mode 'strata' '/v1/status service field' }
-            else { Set-Mode 'basalt' '/v1/status service field' }
-        }
-        # last-active tracking (issue #5, 2026-12-09) moved to Update-BasaltLastActive in
-        # models.ps1 (task t_87056bc1): debounced on the shared $ModelSwitchCooldownSec clock
-        # so a router-driven model swap cannot spam models[0] rewrites + log lines. The
-        # loaded/loading/model guards live inside the function.
-        if ($ok -and $script:mode -eq 'basalt') { Update-BasaltLastActive }
-        Add-Sample
-        Tail-Logs
-        $script:health = Get-Health
+        Test-Worker
+        $snap = Read-WorkerSnapshots
+        if ($snap) { Update-FromSnapshot $snap }
+        # last-active tracking (issue #5) reads the projected status; it reads one small
+        # config file and writes it at most once per 60 s debounce - cheap enough to keep
+        # on the UI thread (it also drives Save-State + config rewrites, UI-adjacent by design).
+        if ($script:statusOk -and $script:status -and $script:mode -eq 'basalt') { Update-BasaltLastActive }
         $script:tray.Icon = $script:icons[$script:health]
         if ($script:statusOk -and $script:status) {
             $s = $script:status
@@ -41,11 +36,14 @@ $script:pollTimer.Add_Tick({
                 if ($script:miHeader) { $script:miHeader.Text = 'server not responding' }
             }
         }
-        # op watch (handoff / restart / stop), launcher-aware
+        # op watch (handoff / restart / stop), launcher-aware. Process presence comes from the
+        # worker's snapshot counters (serveTreeCount/launcherCount) - no CIM query on this thread.
         if ($script:op) {
             $elapsed = ((Get-Date) - $script:opT0).TotalSeconds
             if ($script:op -eq 'handoff') {
-                # handoff.ps1 always writes a result file when it ends - even on failure
+                # handoff.ps1 always writes a result file when it ends - even on failure.
+                # (Small one-shot file reads stay here: they run only while a handoff is
+                # active, and Get-HoLastLine tails a few-KB log line - not the 2 MB tail I/O.)
                 if ((Test-Path $HoResultFile) -and ((Get-Item $HoResultFile).LastWriteTime -ge $script:opT0.AddSeconds(-2))) {
                     try {
                         $res = Get-Content $HoResultFile -Raw | ConvertFrom-Json
@@ -65,11 +63,10 @@ $script:pollTimer.Add_Tick({
                     $script:miHeader.Text = "handoff: $(Get-HoLastLine)"
                 }
             } elseif ($script:op -eq 'restart') {
-                $roots = @(Get-ServeRoots)
-                if ($ok -and $script:status -and $script:status.loaded) {
+                if ($script:statusOk -and $script:status -and $script:status.loaded) {
                     Toast 'Basalt' "Server is back: $($script:status.model) loaded on engine $($script:status.engine)." 'Info'
                     $script:op = $null
-                } elseif ($script:opPhase -eq 0 -and $elapsed -gt 150 -and $roots.Count -eq 0) {
+                } elseif ($script:opPhase -eq 0 -and $elapsed -gt 150 -and $script:serveTreeCount -eq 0) {
                     Start-Launcher; $script:opPhase = 1; $script:opT0 = Get-Date
                     CLog 'no launcher detected within 150 s - companion started one'
                 } elseif ($script:opPhase -eq 1 -and $elapsed -gt 420) {
@@ -79,9 +76,7 @@ $script:pollTimer.Add_Tick({
             } elseif ($script:op -eq 'stop') {
                 # launcher-aware (issue #1): the click killed the loop AND the tree; retry both if
                 # anything survived (taskkill stragglers, or a launcher started outside the companion)
-                $roots = @(Get-ServeRoots)
-                $launchers = @(Get-LauncherRoots)
-                if (($roots.Count -gt 0) -or ($launchers.Count -gt 0)) {
+                if (($script:serveTreeCount -gt 0) -or ($script:launcherCount -gt 0)) {
                     if ($script:opKills -lt 3 -and $elapsed -lt 150) {
                         Stop-Launchers | Out-Null; Stop-ServeTree | Out-Null; $script:opKills++
                     } else {
@@ -94,15 +89,14 @@ $script:pollTimer.Add_Tick({
                 }
             }
         }
+        # keep the worker's cadence in step with operations (2 s while one runs)
+        try { if ($script:workerCtl) { $script:workerCtl['op'] = [bool]$script:op } } catch {}
         # Each label pass gets its own catch: a failure degrades that one label, the
-        # tick (and the adaptive interval below) still completes.
+        # tick still completes.
         try { Update-MenuLabels } catch { Log-Throttled 'menu labels' $_.Exception.Message }
         try { Update-DashboardHead } catch { Log-Throttled 'dashboard head' $_.Exception.Message }
-        # Adaptive poll rate: 2 s while an operation runs (handoff/restart/stop progress
-        # updates visibly), 10 s when idle. Setting Interval on a running WinForms Timer
-        # is safe - the next tick simply fires at the new cadence.
-        if ($script:op) { $script:pollTimer.Interval = 2000 } else { $script:pollTimer.Interval = 10000 }
-    } catch { CLog "poll tick error: $($_.Exception.Message)" }
+        try { Push-Wv2State } catch { Log-Throttled 'wv2 push' $_.Exception.Message }
+    } catch { CLog "drain tick error: $($_.Exception.Message)" }
 })
 $script:pollTimer.Start()
 
@@ -110,9 +104,10 @@ $script:drawTimer = New-Object System.Windows.Forms.Timer
 $script:drawTimer.Interval = 1000
 $script:drawTimer.Add_Tick({
     try {
+        # Visibility watchdog only (the WS_VISIBLE quirk is load-bearing, see AGENTS.md).
+        # Panel repaints are event-driven: snapshot apply, hover, resize, show.
         if ($script:dashboard -and $script:dashboard.Visible) {
             Fix-Visibility $script:dashboard
-            foreach ($c in @($script:chDecode, $script:chPrefill, $script:chAcc, $script:chHit, $script:chRam, $script:chVram, $script:tl)) { $c.Invalidate() }
         }
     } catch { Log-Throttled 'draw timer' $_.Exception.Message }
 })

@@ -5,8 +5,10 @@ Tray companion + live dashboard for this machine's local model server (`<machine
 (basalt or a Strata handoff), offers model + KV-cache switching from the tray menu,
 checks GitHub/Hugging Face for engine and model-pack updates, and orchestrates the
 **handoff** between backends — because only one model server fits this RAM/VRAM at a
-time. Zero dependencies: PowerShell 7 + WinForms; a small entry script plus
-dot-sourced modules under `modules\` (see Layout).
+time. Zero external dependencies: PowerShell 7 + WinForms; a small entry script plus
+dot-sourced modules under `modules\` (see Layout). The optional web dashboard uses a
+vendored WebView2 SDK under `lib\webview2\` (MIT; see its README) — still nothing to
+install, and the classic GDI+ dashboard remains the full-featured fallback.
 
 ## Layout
 
@@ -30,23 +32,52 @@ modules\               dot-sourced into the entry script's scope, so the $script
   analytics.ps1        CSV sample persistence: daily analytics\ files, 14-day
                        retention; hooks Add-Sample (57)
   process-tree.ps1     serve-tree/launcher process discovery + stop/start (60)
-  status.ps1           /v1/status polling (2 s timeout), health, RAM/VRAM sampling
-                       (10 s nvidia-smi cache), run-log + engine.log tailing,
-                       Add-Sample (244)
+  status.ps1           UI-side projection ONLY since the 2026-12-13 UI-thread split:
+                       Update-FromSnapshot applies the worker snapshot to the display
+                       state (the only writer of it); Set-Mode + formatters (110)
   updates.ps1          GitHub engine + Hugging Face pack update checks (50)
-  dashboard.ps1        dashboard window, charts (Catmull-Rom splines, gradient
-                       fills, gridlines, hover callouts), timeline, status chip,
-                       rounded panels, visibility watchdog (522)
+  worker-host.ps1      Start-Worker / Read-WorkerSnapshots / Test-Worker (respawn
+                       with 30 s backoff) / Request-WorkerPoll / Stop-Worker: owns
+                       the background [powershell] pipeline running worker.ps1
+  worker.ps1           NOT dot-sourced - the pipeline script body itself (spawned by
+                       worker-host via AddScript '& $cfg.WorkerScript -Ctl -Queue -Cfg').
+                       Owns ALL blocking I/O: /v1/status (2 s timeout), nvidia-smi/CIM
+                       fallback, run-log + engine.log tailing (gap/RAM/expert-hit
+                       parsing), Add-Sample + analytics CSV writes, recency-weighted
+                       Get-HealthNew + one-toast-per-episode Get-BurstMessage, serve/
+                       launcher counts, daily CSV aggregates; publishes FULL-STATE
+                       snapshots (seq'd, queue cleared if the UI stops draining >40)
+                       through a ConcurrentQueue; Ctl keys: mode/op/cancel/pollNow
+  dashboard.ps1        classic WinForms dashboard window: cached-bitmap charts
+                       (Catmull-Rom splines, gradient fills, gridlines, hover callouts;
+                       palette-cached pens/brushes/fonts - callers must NOT dispose
+                       them), today 15-min-binned two-lane timeline, status chip
+                       (+healthWhy tooltip), rounded panels, visibility watchdog
+  dashboard-wv2.ps1    WebView2 host + the Show-Dashboard dispatcher: prefers the web
+                       dashboard, falls back to Show-ClassicDashboard. Init is a 200 ms
+                       Forms-timer state machine (never .Wait() the Task chain on the
+                       STA thread) with a 30 s timeout -> classic; Push-Wv2State posts
+                       full state JSON (see web\CONTRACT.md); page->host cmd channel:
+                       openWeb/openAnalytics/openEngineLog/openRunLog/refresh
+  web\                 index.html self-contained web dashboard (served via virtual
+                       host app.basalt.local -> this folder; folder-scope only, no
+                       host filesystem exposure); CONTRACT.md documents the host<->page
+                       protocol; ?mock=1 previews standalone
   models.ps1           model-selector tables + Basalt/Strata selection logic +
                        60 s model-switch debounce ($ModelSwitchCooldownSec) (305)
   kv.ps1               KV presets, config writers (atomic), fine-tune window (251)
   handoff-ui.ps1       handoff result tail, Start-Handoff, base-config lookup (45)
-  tray.ps1             tray icon (multi-size ICO), toast (WinRT via a 5.1
-                       subprocess / balloon fallback), context menu + Companion
-                       health item; runs Rebuild-Menu at load, so it must follow
-                       models/kv/updates/handoff-ui (440)
-  timers.ps1           poll/draw/update/first-check timers, started at load;
-                       adaptive 2 s/10 s poll cadence + per-label catches (129)
+  tray.ps1             tray icon (multi-size ICO), toast (WinRT via a hidden 5.1
+                       subprocess, FIRE-AND-FORGET since 2026-12-13 - no WaitForExit
+                       on the UI thread; balloon fallback only if the spawn itself
+                       fails), context menu + Companion health item (shows worker +
+                       web-dashboard state); runs Rebuild-Menu at load, so it must
+                       follow models/kv/updates/handoff-ui
+  timers.ps1           the UI tick: a 2 s pollTimer drains the worker queue (newest
+                       snapshot wins), applies it (Update-FromSnapshot), updates tray/
+                       head/menus and pushes to the web dashboard; a 1 s draw timer only
+                       runs Fix-Visibility; update/first-check timers unchanged. All
+                       handlers individually try/caught; NO I/O on the UI thread.
   watchdog.ps1         NOT dot-sourced: standalone restart watchdog (persistent
                        self-spawned loop + -Once for the scheduled task); .exited
                        honoured; BasaltWatchdogMutex single-instance (81)
@@ -54,6 +85,11 @@ handoff.ps1            hidden runner: drain -> stop backend -> wait RAM/VRAM/por
                        -> start other backend -> verify -> result JSON (356 lines)
 test-handoff.ps1       live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
                        never touches the companion process
+test-webview2-probe.ps1 standalone check that lib\webview2\ loads + the Edge WebView2
+                       runtime registry key is present (run before debugging wv2 issues)
+lib\webview2\          vendored Microsoft.Web.WebView2 managed DLLs + WebView2Loader.dll
+                       (README.txt has version + SHA256; Loader resolves via $env:PATH
+                       prepended by dashboard-wv2.ps1 - DllImport probes PATH)
 register-watchdog.ps1  idempotent registration of the 'Basalt Companion Watchdog'
                        scheduled task (5-min repetition, watchdog -Once) (49)
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1
@@ -151,7 +187,9 @@ patch the respective configs, then `Restart-BackendForKv` reloads (basalt ~1-4 m
 
 ## Analytics persistence
 
-`modules\analytics.ps1` hooks the end of `Add-Sample` (status.ps1) and appends every
+`modules\analytics.ps1` hooks the end of `Add-Sample` (worker.ps1 since the 2026-12-13
+UI-thread split; analytics.ps1 is dot-sourced by BOTH the UI and the worker pipeline)
+and appends every
 sample to `analytics\basalt-samples-YYYYMMDD.csv` (gitignored; daily roll; newest
 **14** files kept — `$Script:AnalyticsKeepFiles`, older pruned at roll-over).
 Columns: `ts, mode, model, decode_tps, prefill_tps, acc_pct, hit_pct, ram_used_gib,
@@ -180,12 +218,59 @@ additive and a failed write only degrades to a Log-Throttled line. Tray menu:
   (handoff/restart/stop) runs, 10 s idle; status timeout 2 s; nvidia-smi fallback cached
   10 s so fast-poll never spawn-storms.
 
+## UI-thread split + health model (2026-12-13)
+
+The 2026-12-13 incident (284+ engine gap warnings, chip stuck DEGRADED all day, UI
+stalls while the status HTTP call timed out) drove a rework in two tiers:
+
+- **Tier 1 - worker pipeline:** every blocking call left the UI thread. `modules\
+  worker.ps1` (own PowerShell pipeline, NOT a separate process) does the status poll,
+  RAM/VRAM sampling, log tails, sampling + CSV writes and health/burst evaluation; the
+  UI timer only drains a `ConcurrentQueue` of FULL-STATE snapshots every 2 s and
+  renders. Snapshot semantics are loss-free by design: applying the newest always
+  converges, so backlogs may be discarded (queue >40 => clear). Worker death is
+  respawned with a 30 s backoff (`Test-Worker`); graceful exit via Ctl `cancel`.
+- **Charts:** each chart/timeline renders into an off-screen bitmap cached by
+  (sample-count | newest-timestamp | size | 5-min clock for the timeline); Paint is a
+  blit + hover overlay. Pens/brushes/fonts are palette-cached — NEVER dispose them at
+  the call site (the fidelity harness catches that class of bug). The timeline changed
+  from a 12 h smear to TODAY in 15-min bins (two lanes: gaps, RAM) with hover counts.
+- **Health model:** `gapToday > 0` no longer degrades the chip (it was sticky until
+  midnight). Yellow now requires *recent* trouble: gaps in the last 10 min (>=1), a RAM
+  warning in the last 10 min, or low free RAM; the human-readable reason lives in
+  `$script:healthWhy` (chip tooltip, head line 3, health panel) and one burst toast
+  fires per episode (>=5 gaps in 10 min, reset at <=1).
+- **Tier 2 - WebView2 dashboard:** `Show-Dashboard` (tray left-click + menu) dispatches
+  to the web window (`web\index.html` via `modules\dashboard-wv2.ps1`) and transparently
+  falls back to the classic window (`Show-ClassicDashboard`, its own menu entry) when
+  the vendored SDK, the Edge runtime, or init are unavailable - failures disable wv2
+  for the session (see `wv2:` log lines; `test-webview2-probe.ps1` diagnoses). The page
+  speaks one JSON state message in, one small cmd channel out (web\CONTRACT.md is the
+  source of truth; both Push-Wv2State and index.html must stay in sync).
+
 ## Pitfalls
 
 - **WinForms visibility hack is load-bearing.** `Form.Show()` can leave the window
   without `WS_VISIBLE` in this environment; `W32Show` (`IsWindowVisible` /
   `ShowWindow` / `SetWindowPos`) forces the desktop to actually show it. Do not
   "simplify" `Fix-Visibility`.
+- **`@($someList)` can throw "Argument types do not match"** (pwsh 7.6/.NET 10 dynamic
+  binder regression in PSEnumerableBinder.MaybeDebase - reproduced on this box
+  2026-12-13). Enumerate a `List<T>` with `foreach ($x in $list)` or copy it first with
+  `$list.ToArray()`; arrays and `@($arrayFromJson)` are fine. This bit the web push path
+  (`@($script:samples)`); the fix pattern is `.ToArray()`.
+- **New-Object generic type names MUST be quoted**: `New-Object
+  'System.Collections.Concurrent.ConcurrentDictionary[string,object]'` - unquoted, the
+  comma inside the generic argument list parses as an argument separator (the resulting
+  "Cannot convert 'System.Object[]' to ... 'ComObject'" error is misleading). Also: the
+  PowerShell event method is `Add_Disposed` (the event is `Disposed`; `Add_Dispose`
+  does not exist).
+- **`A -and B` where both are `-match`: `$Matches` holds only B's groups.** The gap-line
+  parser once printed `cause 75.9` (a gap_ms value) by reading `$Matches[1]` after a
+  compound match; separate `-if` statements instead.
+- **Toast must stay fire-and-forget:** pwsh 7 has no WinRT toast projection, so Toast
+  spawns a hidden 5.1 subprocess; `WaitForExit(4000)` on it reintroduced a 4 s UI stall.
+  Do not await it or observe its exit code (the old retry path did).
 - **Handoff exit codes lie** (always 0). Read `handoff-result.json`, not `$LASTEXITCODE`.
 - **A launcher keeps the server alive.** `run-basalt.ps1` is crash-guarded: Stop
   retries the kill up to 3 times within 150 s, then warns the user to close the
@@ -210,7 +295,11 @@ Companion runs from git and autostarts (Run key). The 2026-12-09 kanban chain la
 `063f994` + `d0c096d` (module split), `bc05851` (analytics CSVs), `9c6f092`
 (model-switch debounce); the 2026-12-13 hardening + fidelity pass landed as `bbe5682`
 (hardening + watchdog) and `846538d` (fidelity), both verification harnesses committed
-alongside.
+alongside. The 2026-12-13 UI-thread split + web dashboard (worker pipeline,
+recency-weighted health with a visible `healthWhy`, cached-bitmap charts, WebView2 with
+classic fallback, today-binned timeline, fire-and-forget toast) is the CURRENT tree:
+both harnesses green on it (30+34) and the live companion shows the web dashboard
+receiving real state pushes (`wv2:` log lines, DEGRADED-chip reason subline).
 
 ## Related
 

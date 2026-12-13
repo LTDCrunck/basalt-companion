@@ -1,0 +1,438 @@
+# modules\worker.ps1 - background polling worker for the basalt companion.
+# NOT dot-sourced by the entry script: spawned by modules\worker-host.ps1 into its own
+# PowerShell pipeline (own runspace, same process). That is the 2026-12-13 UI-thread
+# split: every blocking operation (Invoke-RestMethod, nvidia-smi/Get-CimInstance, the
+# engine.log/run-log tails, process-tree CIM queries, analytics CSV writes) runs HERE,
+# and the UI thread only drains snapshots from $Queue and renders.
+#
+# Params (all created by worker-host.ps1 on the UI thread):
+#   $Ctl    ConcurrentDictionary[string,object] - control flags:
+#             'mode'    basalt|strata  (gates the run-log tail; set by Set-Mode)
+#             'op'      bool           (true while handoff/restart/stop runs -> 2 s cadence)
+#             'cancel'  bool           (exit the loop)
+#             'pollNow' anything       (skips the remaining sleep - immediate next sample)
+#   $Queue  ConcurrentQueue[object] - snapshots published here; the UI keeps only the
+#           newest and discards older ones (a snapshot is always the FULL state, never a
+#           diff, so discarding can never lose data).
+#   $Cfg    hashtable of paths/config: Dir, ModulesDir, BasaltDir, LogFile, StatusUrl,
+#           RunLogDir, HoEngineLog, WorkerScript (unused here, kept for symmetry)
+#
+# Snapshot shape (plain values / hashtables / PSCustomObjects - created once per sample
+# and never mutated after publishing, so crossing the runspace boundary is safe):
+#   seq, ts(string), statusOk(bool), statusRaw(JSON string|$null), modeDetected(string),
+#   samples(PSCustomObject[] with DateTime ts + decode/prefill/acc/hit/ram/vram/gpu/
+#           ramTotal/vramTotal), gapToday, ramToday(int), gapEvents/ramEvents(long[] unix
+#           epochs local), health('green|yellow|red'), healthWhy(string), burst(string|$null),
+#   serveTreeCount, launcherCount(int), liveRate($null|double), lastDone($null|hashtable),
+#   expertHit($null|double), machineFb($null|hashtable), engineLog(string), daily(array)
+
+param([object]$Ctl, [object]$Queue, [hashtable]$Cfg)
+$ErrorActionPreference = 'Continue'
+
+# ---------- worker-side paths + minimal logging (WLog) ----------
+$Dir         = [string]$Cfg.Dir
+$BasaltDir   = [string]$Cfg.BasaltDir
+$LogFile     = [string]$Cfg.LogFile
+$StatusUrl   = [string]$Cfg.StatusUrl
+$RunLogDir   = [string]$Cfg.RunLogDir
+$HoEngineLog = [string]$Cfg.HoEngineLog
+$ModulesDir  = [string]$Cfg.ModulesDir
+
+$script:wdLastErr = [datetime]::MinValue   # Log-Throttled's shared throttle clock
+function WLog([string]$m) {
+    # Same file, same line format as the UI's CLog (logging.ps1) - the watchdog proves
+    # two processes writing companion.log is fine; two threads in one process likewise.
+    # Size rotation is checked here too so the file still rotates when only the worker logs.
+    try {
+        if (($script:wdLogCount = ($script:wdLogCount + 1)) % 20 -eq 0) {
+            try {
+                if ((Test-Path $LogFile) -and ((Get-Item $LogFile).Length -gt 5MB)) {
+                    $l3 = "$LogFile.3"; $l2 = "$LogFile.2"; $l1 = "$LogFile.1"
+                    if (Test-Path $l3) { Remove-Item $l3 -Force -ErrorAction SilentlyContinue }
+                    if (Test-Path $l2) { Move-Item $l2 $l3 -Force }
+                    if (Test-Path $l1) { Move-Item $l1 $l2 -Force }
+                    Move-Item $LogFile $l1 -Force
+                }
+            } catch {}
+        }
+        ("[{0}] worker: {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) | Add-Content -Path $LogFile -Encoding UTF8
+    } catch {}
+}
+function Log-Throttled([string]$tag, [string]$msg) {
+    $now = Get-Date
+    if (($now - $script:wdLastErr).TotalSeconds -gt 60) { $script:wdLastErr = $now; WLog "$tag : $msg" }
+}
+
+# ---------- shared logic, dot-sourced into THIS (worker) scope ----------
+# analytics.ps1 and process-tree.ps1 carry no load-time side effects that matter here:
+# analytics defines $AnalyticsDir from $Dir (set above) and Write-AnalyticsSample, which
+# reads $script:mode / $script:statusOk / $script:status / $script:gapToday - all of them
+# exist in this scope below. process-tree provides Get-ServeRoots / Get-LauncherRoots
+# (their Stop-*/Start-* halves are never called from this runspace).
+$script:mode       = [string]$Cfg.Mode
+$script:statusOk   = $false
+$script:status     = $null
+$script:gapToday   = 0
+. "$ModulesDir\analytics.ps1"
+. "$ModulesDir\process-tree.ps1"
+WLog "worker started (pid $PID, own runspace, mode=$($script:mode))"
+
+# ---------- sampling / telemetry state (worker-owned) ----------
+$script:samples   = New-Object System.Collections.Generic.List[object]
+$script:liveRate  = $null
+$script:lastDone  = $null
+$script:expertHit = $null
+$script:memCache  = $null
+$script:ramToday  = 0
+$script:gapEvents = New-Object System.Collections.Generic.List[datetime]
+$script:ramEvents = New-Object System.Collections.Generic.List[datetime]
+$script:logDate   = Get-Date -Format 'yyyyMMdd'
+$script:logOffsets = @{}
+$script:engineLog  = $null
+$script:engineScan = [datetime]::MinValue
+$script:lastErrLog = [datetime]::MinValue
+$script:lastGapCause = $null
+$script:lastGapMs    = $null
+$script:burstFired   = $false
+$script:dailyAgg     = $null
+$script:dailyAt      = [datetime]::MinValue
+$script:seq          = 0
+
+# ---------- RAM/VRAM/GPU from the OS (only when the status JSON lacks the machine block) ----------
+function Get-MemFallback {
+    $now = Get-Date
+    if ($script:memCache -and $script:memCache.val -and (($now - $script:memCache.ts).TotalSeconds -lt 10)) {
+        return $script:memCache.val
+    }
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem
+        $row = (& nvidia-smi --query-gpu=memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits | Select-Object -First 1)
+        $f = ($row -split ',')
+        $val = @{
+            ramUsed      = [double]$os.TotalVisibleMemorySize / 1MB - [double]$os.FreePhysicalMemory / 1MB
+            ramTotal     = [double]$os.TotalVisibleMemorySize / 1MB
+            vramGiB      = [double]$f[0].Trim() / 1024.0
+            vramTotalGiB = [double]$f[1].Trim() / 1024.0
+            gpuPct       = [double]$f[2].Trim()
+        }
+        $script:memCache = @{ ts = $now; val = $val }
+        return $val
+    } catch { return $null }
+}
+
+function Test-Status {
+    try {
+        $s = Invoke-RestMethod $StatusUrl -TimeoutSec 2
+        $script:status = $s; $script:statusOk = $true
+        return $true
+    } catch {
+        $script:statusOk = $false
+        if (((Get-Date) - $script:lastErrLog).TotalSeconds -gt 120) {
+            $script:lastErrLog = Get-Date
+            WLog "status unreachable: $($_.Exception.Message)"
+        }
+        return $false
+    }
+}
+
+# ---------- log tailing (identical rules to the pre-split status.ps1) ----------
+function Read-NewLines([string]$path, [hashtable]$store) {
+    if (-not (Test-Path $path)) { return @() }
+    $item = Get-Item $path
+    $rec = $store[$path]
+    if (-not $rec -or $item.Length -lt $rec.offset) { $rec = @{ offset = 0 }; $store[$path] = $rec }
+    if ($item.Length -eq $rec.offset) { return @() }
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        $cap = [math]::Min($item.Length - $rec.offset, 2MB)
+        $fs.Seek($item.Length - $cap, 'Begin') | Out-Null
+        $buf = New-Object byte[] $cap
+        $read = $fs.Read($buf, 0, $cap)
+        $rec.offset = $item.Length - $cap + $read
+        $text = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
+        return @($text -split "`r?`n")
+    } catch { return @() } finally { if ($fs) { $fs.Dispose() } }
+}
+function Parse-EngineTs([string]$line) {
+    if ($line -match '^(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) ') {
+        try {
+            $dt = Get-Date -Year (Get-Date).Year -Month ([int]$Matches[1]) -Day ([int]$Matches[2]) -Hour ([int]$Matches[3]) -Minute ([int]$Matches[4]) -Second ([int]$Matches[5])
+            if ($dt -gt (Get-Date).AddDays(1)) { $dt = $dt.AddYears(-1) }
+            return $dt
+        } catch { return $null }
+    }
+    return $null
+}
+function Tail-Logs {
+    $today = Get-Date -Format 'yyyyMMdd'
+    if ($today -ne $script:logDate) {
+        $script:logDate = $today; $script:gapToday = 0; $script:ramToday = 0
+        $script:gapEvents.Clear(); $script:ramEvents.Clear()
+        $script:burstFired = $false
+        WLog 'new day - counters reset'
+    }
+    # launcher run-log (today's file) - Basalt mode only (mode-gated exactly as before:
+    # re-reading it in Strata mode poisoned samples with stale Basalt rates)
+    if ($script:mode -eq 'basalt') {
+        $runLog = Join-Path $RunLogDir ("run-$today.log")
+        foreach ($line in (Read-NewLines $runLog $script:logOffsets)) {
+            if ($line -match 'live \| s\d+ tg=\d+/\d+ ([\d.]+)t/s \| total (\d+)t/s') {
+                $script:liveRate = [double]$Matches[1]
+            }
+            elseif ($line -match 's\d+ done\s+pp=(\d+)/(\d+)c\s+([\d.]+)s(?:\s+(\d+)t/s)?\s+tg=(\d+)\s+([\d.]+)t/s\s+acc=(\d+)%\s+dl=([\d.]+)\s+ttft=([\d.]+)s\s+end=(\S+)\s+hit=([\d.]+)%') {
+                $ppRate = $null; if ($Matches[4]) { $ppRate = [double]$Matches[4] }
+                $script:lastDone = @{ tg = [double]$Matches[5]; acc = [double]$Matches[7]; hit = [double]$Matches[11]; ppRate = $ppRate }
+            }
+            # no gap counting here - the run-log is a tee of the engine's own output
+            # (counting it here too double-counted every event; engine.log-only since 2026-12)
+        }
+    }
+    # newest engine.log under the cache (rescan every 60 s), NOT mode-gated: the day's
+    # gap/RAM history is recounted from the log on attach even in Strata mode.
+    if ((Get-Date) -gt $script:engineScan -or -not $script:engineLog -or -not (Test-Path $script:engineLog)) {
+        $script:engineScan = (Get-Date).AddSeconds(60)
+        $cand = Get-ChildItem "$env:USERPROFILE\.cache\basalt" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $el = Join-Path $_.FullName 'engine.log'; if (Test-Path $el) { Get-Item $el }
+        } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($cand -and $cand.FullName -ne $script:engineLog) {
+            $script:engineLog = $cand.FullName
+            $script:logOffsets[$script:engineLog] = @{ offset = 0 }   # read the whole file; date filter below
+            WLog "engine log now: $($script:engineLog)"
+        }
+    }
+    if ($script:engineLog -and (Test-Path $script:engineLog)) {
+        foreach ($line in (Read-NewLines $script:engineLog $script:logOffsets)) {
+            $isToday = $true
+            $ts = Parse-EngineTs $line
+            if ($ts) { $isToday = ($ts.ToString('yyyyMMdd') -eq $today) }
+            if ($line -match 'basalt gap: warning: slot=\d+') {
+                if ($isToday) {
+                    $script:gapToday++
+                    if ($ts) { $script:gapEvents.Add($ts) }
+                    # NB: separate -match statements - in `A -and B` both match but
+                    # $Matches only holds B's groups (this shipped once and printed
+                    # "cause 75.9", the gap_ms value, instead of the cause name).
+                    if ($line -match 'cause=(\S+)') { $script:lastGapCause = $Matches[1] }
+                    if ($line -match 'gap_ms=([\d.]+)') { $script:lastGapMs = [double]$Matches[1] }
+                }
+            }
+            if ($line -match 'RAM low|RAM critical|left VRAM dropped') {
+                if ($isToday) { $script:ramToday++; if ($ts) { $script:ramEvents.Add($ts) } }
+            }
+            if ($script:mode -eq 'basalt' -and $line -match 'decode expert cache hit rate: ([\d.]+)%') { $script:expertHit = [double]$Matches[1] }
+        }
+    }
+    # Strata mode: the handoff instance's own engine log carries the serve lines
+    if ($script:mode -eq 'strata' -and (Test-Path $HoEngineLog)) {
+        foreach ($line in (Read-NewLines $HoEngineLog $script:logOffsets)) {
+            if ($line -match 'strata serve: prompt .* in [\d.]+ ms \(([\d.]+) tok/s\), (\d+) generated in [\d.]+ ms \(([\d.]+) tok/s\), drafts accepted (\d+) of (\d+)') {
+                $script:lastDone = @{ tg = [double]$Matches[3]; acc = (100.0 * [double]$Matches[5] / [double]$Matches[6]); ppRate = [double]$Matches[1]; hit = $null }
+            }
+            elseif ($line -match 'strata serve: decode expert cache hit rate: ([\d.]+)%') {
+                $script:expertHit = [double]$Matches[1]
+            }
+        }
+    }
+}
+
+# ---------- sampling ----------
+function Add-Sample {
+    $decode = $null; $prefill = $null; $acc = $null; $hit = $null; $ram = $null; $vram = $null; $gpu = $null
+    $ramTotal = $null; $vramTotal = $null
+    if ($script:statusOk -and $script:status) {
+        $s = $script:status
+        $inFlight = 0
+        if ($s.activity -and $s.activity.PSObject.Properties['in_flight']) { $inFlight = [int]$s.activity.in_flight }
+        if ($inFlight -gt 0) {
+            if ($script:liveRate) { $decode = $script:liveRate }
+            elseif ($script:lastDone -and $script:lastDone.tg) { $decode = $script:lastDone.tg }
+        }
+        elseif ($s.last_timings) {
+            if ($s.last_timings.predicted_per_second) { $decode = [double]$s.last_timings.predicted_per_second }
+            if ($s.last_timings.prompt_per_second)    { $prefill = [double]$s.last_timings.prompt_per_second }
+            if ($s.last_timings.draft_n -gt 0)        { $acc = 100.0 * [double]$s.last_timings.draft_n_accepted / [double]$s.last_timings.draft_n }
+        }
+        if ($script:lastDone) {
+            if ($null -ne $script:lastDone.hit)    { $hit = $script:lastDone.hit }
+            if ($null -ne $script:lastDone.acc)    { $acc = $script:lastDone.acc }
+            if ($null -ne $script:lastDone.ppRate) { $prefill = $script:lastDone.ppRate }
+        }
+        if ($null -eq $hit -and $script:mode -eq 'strata' -and $null -ne $script:expertHit) { $hit = $script:expertHit }
+        if ($s.machine) {
+            if ($s.machine.ram) { $ram = [double]$s.machine.ram.used_gib; if ($s.machine.ram.PSObject.Properties['total_gib']) { $ramTotal = [double]$s.machine.ram.total_gib } }
+            if ($s.machine.gpu) { $vram = [double]$s.machine.gpu.used_mib / 1024.0; $gpu = [double]$s.machine.gpu.util_pct; if ($s.machine.gpu.PSObject.Properties['total_mib']) { $vramTotal = [double]$s.machine.gpu.total_mib / 1024.0 } }
+        }
+    }
+    if ($null -eq $ram -or $null -eq $vram) {
+        $fb = Get-MemFallback
+        if ($fb) {
+            if ($null -eq $ram)  { $ram  = $fb.ramUsed }
+            if ($null -eq $vram) { $vram = $fb.vramGiB }
+            if ($null -eq $gpu)  { $gpu  = $fb.gpuPct }
+            if ($null -eq $ramTotal)  { $ramTotal  = $fb.ramTotal }
+            if ($null -eq $vramTotal) { $vramTotal = $fb.vramTotalGiB }
+        }
+    }
+    $now = Get-Date
+    # tsE = precomputed unix seconds. The WebView2 push runs inside compiled event/timer
+    # handlers where the ::new constructor binder throws "Argument types do not match"
+    # (PS7 LINQ-expression call-site bug; [DateTimeOffset]::FromUnixTimeSeconds works
+    # there). The worker scope is plain, so the epoch is computed once HERE instead.
+    $sample = [PSCustomObject]@{ ts = $now; tsE = [DateTimeOffset]::new($now).ToUnixTimeSeconds(); decode = $decode; prefill = $prefill; acc = $acc; hit = $hit; ram = $ram; vram = $vram; gpu = $gpu; ramTotal = $ramTotal; vramTotal = $vramTotal }
+    $script:samples.Add($sample)
+    while ($script:samples.Count -gt 400) { $script:samples.RemoveAt(0) }
+    Write-AnalyticsSample $sample
+    return $sample
+}
+
+# ---------- health (recency-weighted, with reasons) ----------
+# REDESIGN 2026-12-13: the old rule ("any gap TODAY -> yellow until midnight") made the
+# chip uninformative. Now: gaps count for the last 10 minutes only; every trigger carries
+# a human reason the UI shows in the chip tooltip / header. gapToday/ramToday stay for
+# DISPLAY (timeline, menu, web dashboard), they no longer drive the colour by themselves.
+function Get-HealthNew {
+    $why = New-Object System.Collections.Generic.List[string]
+    if (-not $script:statusOk) { return @{ level = 'red'; why = @('server not responding on 8081') } }
+    $s = $script:status
+    if ($s.loading) { $why.Add('model loading') }
+    $freeGiB = $null
+    if ($s.machine -and $s.machine.ram) { $freeGiB = [double]$s.machine.ram.total_gib - [double]$s.machine.ram.used_gib }
+    else { $fb = Get-MemFallback; if ($fb) { $freeGiB = $fb.ramTotal - $fb.ramUsed } }
+    $queued = 0
+    if ($s.concurrency -and $s.concurrency.PSObject.Properties['queued']) { $queued = [int]$s.concurrency.queued }
+    if ($null -ne $freeGiB -and $freeGiB -lt 6) { $why.Add(('free RAM {0:0.0} GiB < 6' -f $freeGiB)) }
+    if ($queued -gt 0) { $why.Add("requests queued: $queued") }
+    $cut = (Get-Date).AddMinutes(-10)
+    $gaps10 = 0; if ($script:mode -eq 'basalt') { foreach ($ev in $script:gapEvents) { if ($ev -gt $cut) { $gaps10++ } } }
+    if ($gaps10 -gt 0) {
+        $tail = ''; if ($script:lastGapMs) { $tail = (' (last {0:0} ms, cause {1})' -f $script:lastGapMs, $script:lastGapCause) }
+        $why.Add("engine gaps: $gaps10 in last 10 min$tail")
+    }
+    foreach ($ev in $script:ramEvents) { if ($ev -gt $cut) { $why.Add('RAM warning in last 10 min'); break } }
+    if ($why.Count -gt 0) { return @{ level = 'yellow'; why = @($why) } }
+    return @{ level = 'green'; why = @() }
+}
+
+# ---------- burst alert (throttled to one per episode) ----------
+# 5+ gaps inside 10 min is a real episode (the 2026-12-13 incident: 284 gaps, no alert
+# ever). The worker emits the message ONCE per episode; the UI toasts it. The episode
+# ends when the last-10-min count falls to <= 1.
+function Get-BurstMessage {
+    if ($script:mode -ne 'basalt') { $script:burstFired = $false; return $null }
+    $cut = (Get-Date).AddMinutes(-10)
+    $gaps10 = 0; foreach ($ev in $script:gapEvents) { if ($ev -gt $cut) { $gaps10++ } }
+    if ($gaps10 -ge 5 -and -not $script:burstFired) {
+        $script:burstFired = $true
+        $tail = ''; if ($script:lastGapMs) { $tail = ('; last gap {0:0} ms, cause {1}' -f $script:lastGapMs, $script:lastGapCause) }
+        return "Decode stalls: $gaps10 gaps over 50 ms in the last 10 min$tail. The chat will feel stuttery while the expert cache settles; check the timeline in the dashboard."
+    }
+    if ($gaps10 -le 1) { $script:burstFired = $false }
+    return $null
+}
+
+# ---------- daily analytics aggregates (for the web sparklines) ----------
+# One row per retained daily CSV, newest first: gaps = the last gap_today cell (the
+# counter is monotone within a day), decodeAvg = mean of the non-empty decode_tps cells.
+# Streamed line-by-line; recomputed at most every 30 min (worker thread only).
+function Get-DailyAgg {
+    try {
+        $out = @()
+        $files = @(Get-ChildItem $AnalyticsDir -Filter 'basalt-samples-*.csv' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 7)
+        foreach ($f in $files) {
+            $gaps = $null; $decSum = 0.0; $decN = 0
+            $lines = [System.IO.File]::ReadAllLines($f.FullName)
+            foreach ($ln in $lines) {
+                if ($ln -like 'ts,*') { continue }   # header row - not data
+                $c = $ln.Split(',')
+                if ($c.Length -lt 13) { continue }
+                if ($c[3]) { $decSum += [double]$c[3]; $decN++ }
+                if ($c[12] -ne '') { $gaps = [int]$c[12] }
+            }
+            $d = $f.BaseName -replace '^basalt-samples-', ''
+            $out += @{
+                date      = ('{0}-{1}-{2}' -f $d.Substring(0,4), $d.Substring(4,2), $d.Substring(6,2))
+                gaps      = $gaps
+                decodeAvg = $(if ($decN -gt 0) { [math]::Round($decSum / $decN, 1) } else { $null })
+            }
+        }
+        return $out
+    } catch { Log-Throttled 'daily-agg' $_.Exception.Message; return $script:dailyAgg }
+}
+
+# ---------- main loop ----------
+function Get-Ctl($k) {
+    # ConcurrentDictionary's indexer THROWS KeyNotFoundException on a missing key (unlike
+    # a hashtable's $null), so every control read goes through TryGetValue.
+    $v = $null; if ($Ctl.TryGetValue($k, [ref]$v)) { $v }
+}
+$script:wdLogCount = 0
+WLog 'worker loop starting'
+while ($true) {
+    try {
+        if ([bool](Get-Ctl 'cancel')) { break }
+
+        $ok = Test-Status
+        $modeDetected = $null
+        if ($ok -and $script:status -and $script:status.PSObject.Properties['service'] -and [string]$script:status.service -eq 'strata') { $modeDetected = 'strata' }
+        elseif ($ok) { $modeDetected = 'basalt' }
+        # keep the run-log/serve-line gating in sync with whatever the UI committed
+        try { $script:mode = [string](Get-Ctl 'mode') } catch {}
+
+        Tail-Logs
+        Add-Sample | Out-Null
+
+        $health = Get-HealthNew
+        $burst  = Get-BurstMessage
+
+        $serveCount = 0; $launchCount = 0
+        try { $serveCount = @(Get-ServeRoots).Count } catch { Log-Throttled 'serve-count' $_.Exception.Message }
+        try { $launchCount = @(Get-LauncherRoots).Count } catch { Log-Throttled 'launcher-count' $_.Exception.Message }
+
+        if ((Get-Date) -gt $script:dailyAt.AddMinutes(30) -or $null -eq $script:dailyAgg) {
+            $script:dailyAgg = Get-DailyAgg; $script:dailyAt = Get-Date
+        }
+
+        $machineFb = $null
+        if (-not ($script:statusOk -and $script:status -and $script:status.machine -and $script:status.machine.ram -and $script:status.machine.gpu)) {
+            $machineFb = Get-MemFallback
+        }
+
+        $statusRaw = $null
+        if ($script:status) { try { $statusRaw = ConvertTo-Json $script:status -Compress -Depth 10 } catch { Log-Throttled 'status-json' $_.Exception.Message } }
+
+        $epoch = { param($l) $o = New-Object System.Collections.Generic.List[long]; foreach ($e in $l) { $o.Add([DateTimeOffset]::new($e).ToUnixTimeSeconds()) }; $o.ToArray() }
+
+        $script:seq++
+        $snap = @{
+            type = 'snap'; seq = $script:seq; ts = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+            statusOk = [bool]$script:statusOk; statusRaw = $statusRaw; modeDetected = $modeDetected
+            samples  = @($script:samples.ToArray())
+            gapToday = [int]$script:gapToday; ramToday = [int]$script:ramToday
+            gapEvents = & $epoch $script:gapEvents; ramEvents = & $epoch $script:ramEvents
+            health = [string]$health.level; healthWhy = (@($health.why) -join ' - ')
+            burst = $burst
+            serveTreeCount = [int]$serveCount; launcherCount = [int]$launchCount
+            liveRate = $script:liveRate; lastDone = $script:lastDone; expertHit = $script:expertHit
+            machineFb = $machineFb; engineLog = $script:engineLog; daily = @($script:dailyAgg)
+        }
+        if ($Queue.Count -gt 40) { $Queue.Clear() }   # UI stopped draining - never grow unbounded
+        $Queue.Enqueue($snap)
+    } catch {
+        # a broken tick must never kill the loop; the UI respawns the pipeline if it ever ends
+        Log-Throttled 'worker tick' $_.Exception.Message
+    }
+
+    # sleep to the next cadence target, wake-able by 'cancel' / 'pollNow'
+    $targetMs = 10000; try { if ([bool](Get-Ctl 'op')) { $targetMs = 2000 } } catch {}
+    $t0 = Get-Date
+    while ($true) {
+        if ([bool](Get-Ctl 'cancel')) { break }
+        $rm = $null
+        if ($Ctl.ContainsKey('pollNow') -and $Ctl.TryRemove('pollNow', [ref]$rm)) { break }
+        if (((Get-Date) - $t0).TotalMilliseconds -ge $targetMs) { break }
+        Start-Sleep -Milliseconds 120
+    }
+    if ([bool](Get-Ctl 'cancel')) { break }
+}
+WLog 'worker loop ended (cancel)'
