@@ -97,6 +97,9 @@ function Show-Wv2Dashboard {
         $f.ClientSize = New-Object System.Drawing.Size(1100, 680)
         $f.StartPosition = 'CenterScreen'
         $f.MinimumSize = New-Object System.Drawing.Size(430, 400)
+        # final feature: remember size+place across restarts (state.json dashboardGeom)
+        Restore-DashboardGeom 'wv2' $f
+        Register-DashboardGeomSave 'wv2' $f
         $f.Add_FormClosing({ param($s, $e) if (-not $script:reallyExit) { $e.Cancel = $true; $s.Hide() } })
         $wv = [Microsoft.Web.WebView2.WinForms.WebView2]::new()
         $wv.Dock = [System.Windows.Forms.DockStyle]::Fill

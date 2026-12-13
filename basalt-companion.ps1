@@ -31,6 +31,10 @@
 #                               per line to events.jsonl - handoff episodes share a corr
 #                               GUID; health transitions/bursts, model switches,
 #                               disk-guard decisions and config rejections too
+#   modules\dashboard-geom.ps1  dashboard window size+place preservation (final feature,
+#                               2026-12-13): state.json's dashboardGeom record per window;
+#                               debounced LocationChanged/SizeChanged save, window
+#                               creation restores
 #   modules\status.ps1          UI-side projection ONLY since the 2026-12-13 UI-thread
 #                               split: Update-FromSnapshot applies the worker's snapshot
 #                               to the display state; plus Set-Mode + the formatters.
@@ -129,6 +133,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\process-tree.ps1"
 . "$PSScriptRoot\modules\disk.ps1"
 . "$PSScriptRoot\modules\events.ps1"
+. "$PSScriptRoot\modules\dashboard-geom.ps1"
 . "$PSScriptRoot\modules\status.ps1"
 . "$PSScriptRoot\modules\updates.ps1"
 . "$PSScriptRoot\modules\worker-host.ps1"

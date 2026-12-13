@@ -62,6 +62,9 @@ function Migrate-State($st) {
     if (-not $st.PSObject.Properties['lastActiveModel'])   { Set-StateField $st 'lastActiveModel' '' }
     # M3 (2026-12-13 wave 5): the ntfy escalation topic. '' = local-only alerts.
     if (-not $st.PSObject.Properties['alertNtfyTopic'])    { Set-StateField $st 'alertNtfyTopic' '' }
+    # final feature (2026-12-13): dashboard window geometry preservation - one
+    # {x,y,w,h} record per window ('wv2'/'classic'), $null until first save
+    if (-not $st.PSObject.Properties['dashboardGeom'])     { Set-StateField $st 'dashboardGeom' $null }
     # v1 -> v2 (M4): the explicit schema marker. Missing or unparseable values migrate
     # up; future shape changes add a branch here + bump $script:StateSchemaVersion.
     $sv = 0
@@ -77,6 +80,9 @@ function Test-StateSchema($st) {
     if ($st.PSObject.Properties['modeSince'] -and $null -ne $st.modeSince -and $st.modeSince -isnot [string]) { $issues.Add('modeSince must be a string or null') }
     foreach ($opt in @('strataProfile', 'basaltAliasHolder', 'lastActiveModel', 'alertNtfyTopic')) {
         if ($st.PSObject.Properties[$opt] -and $null -ne $st.$opt -and $st.$opt -isnot [string]) { $issues.Add("$opt must be a string or null") }
+    }
+    if ($st.PSObject.Properties['dashboardGeom'] -and $null -ne $st.dashboardGeom -and $st.dashboardGeom -isnot [System.Management.Automation.PSCustomObject]) {
+        $issues.Add('dashboardGeom must be a JSON object or null')
     }
     if ($st.PSObject.Properties['schemaVersion']) {
         try { $null = [int]$st.schemaVersion } catch { $issues.Add('schemaVersion must be an integer') }
@@ -124,6 +130,12 @@ function Load-State {
             'Qwen4-35B-A3B-NVFP4.basalt'   = [PSCustomObject]@{ repo = 'jesdga/Qwen4-35B-A3B-Basalt';     local = '09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0'; published = $null; notified = $null }
             'Qwen3.8-FN-UD-IQ3_XXS.basalt' = [PSCustomObject]@{ repo = 'jesdga/Qwen3.8-Flash-Next-Basalt'; local = $fnLocal;                                                        published = $null; notified = $null }
         }
+        # the optional fields Migrate-State adds to older files - the reseed is
+        # already current-schema, so it carries them too (PSCustomObject property
+        # assignment throws on a missing property; production writers assign these)
+        strataProfile = 'iq3_s-256k'; basaltAliasHolder = ''; lastActiveModel = ''
+        alertNtfyTopic = ''
+        dashboardGeom = $null
     }
 }
 function Save-State {

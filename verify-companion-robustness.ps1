@@ -17,6 +17,8 @@
 #         degrades to a pass
 #   (viii) M5 (2026-12-13 wave 4): structured event log - every events.jsonl line
 #         parses; the (vi) rejections and (vii) guard decisions were recorded
+#   (ix)  dashboard geometry preservation (final feature): dashboardGeom migration
+#         + schema rules; Get/Set/Restore-DashboardGeom validity + round-trip
 # Run:  pwsh -NoProfile -STA -File C:\Users\<user>\AppData\Local\Temp\opencode\verify-companion-robustness.ps1
 # Exit: 0 = all green, 1 = at least one failure (test artifacts kept for inspection).
 
@@ -67,6 +69,7 @@ $KvIndexerBytes   = 1280
 . "$ModDir\kv.ps1"
 . "$ModDir\disk.ps1"
 . "$ModDir\events.ps1"
+. "$ModDir\dashboard-geom.ps1"
 
 # ---------- tiny test framework ----------
 $script:pass = 0; $script:fail = 0
@@ -286,6 +289,66 @@ Check (@($rej | Where-Object { ($_.detail.problems | Out-String) -match 'unknown
 $dg = @($evs | Where-Object { [string]$_.event -eq 'disk.guard' })
 Check (@($dg | Where-Object { $_.detail.decision -eq 'override' }).Count -ge 1) 'disk.guard records the override decision'
 Check (@($dg | Where-Object { $_.detail.decision -eq 'cancel' }).Count -ge 1) 'disk.guard records the cancel decision'
+Write-Host ''
+
+# ---------- (ix) dashboard geometry preservation ----------
+Write-Host 'Test (ix): dashboard window geometry preservation'
+# migration: an older state object gets the dashboardGeom default
+$legacy = [PSCustomObject]@{ mode = 'basalt'; modeSince = $null }
+Migrate-State $legacy
+Check ($legacy.PSObject.Properties['dashboardGeom'] -and $null -eq $legacy.dashboardGeom) 'Migrate-State adds dashboardGeom=$null'
+# schema rules
+$sOk = [PSCustomObject]@{ mode = 'basalt'; dashboardGeom = [PSCustomObject]@{ wv2 = $null; classic = $null } }
+Check ((@(Test-StateSchema $sOk)).Count -eq 0) 'dashboardGeom as an object passes schema'
+$sBad = [PSCustomObject]@{ mode = 'basalt'; dashboardGeom = 'not-an-object' }
+Check ((@(Test-StateSchema $sBad)).Count -eq 1) 'dashboardGeom as a string is rejected'
+$sNull = [PSCustomObject]@{ mode = 'basalt'; dashboardGeom = $null }
+Check ((@(Test-StateSchema $sNull)).Count -eq 0) 'dashboardGeom=$null passes schema'
+# Get-DashboardGeom validity rules
+$script:state.dashboardGeom = $null
+Check ($null -eq (Get-DashboardGeom 'classic')) 'no record -> no geometry'
+$script:state.dashboardGeom = [PSCustomObject]@{ wv2 = $null; classic = [PSCustomObject]@{ x = 120; y = 90; w = 980; h = 620 } }
+$g1 = Get-DashboardGeom 'classic'
+Check (($null -ne $g1) -and ($g1.x -eq 120) -and ($g1.w -eq 980)) 'a valid record returns integer geometry'
+$script:state.dashboardGeom = [PSCustomObject]@{ classic = [PSCustomObject]@{ x = 'abc'; y = 1; w = 2; h = 3 } }
+Check ($null -eq (Get-DashboardGeom 'classic')) 'non-numeric fields -> no geometry'
+$script:state.dashboardGeom = [PSCustomObject]@{ classic = [PSCustomObject]@{ x = 10; y = 10; w = 50; h = 3 } }
+Check ($null -eq (Get-DashboardGeom 'classic')) 'below the size floor -> no geometry'
+# Set-DashboardGeom round-trip (form bounds -> state -> file -> back)
+$tf = New-Object System.Windows.Forms.Form
+$null = $tf.Handle
+$script:state.dashboardGeom = $null
+$tf.Location = New-Object System.Drawing.Point(140, 110)
+$tf.Size = New-Object System.Drawing.Size(860, 540)
+Set-DashboardGeom 'classic' $tf
+$g2 = Get-DashboardGeom 'classic'
+Check (($null -ne $g2) -and ($g2.x -eq 140) -and ($g2.y -eq 110) -and ($g2.w -eq 860) -and ($g2.h -eq 540)) 'Set-DashboardGeom captures the form bounds'
+$rt = Get-Content $StateFile -Raw | ConvertFrom-Json
+Check ($null -ne $rt.dashboardGeom.classic -and [int]$rt.dashboardGeom.classic.x -eq 140) 'the record round-trips through state.json'
+# Restore-DashboardGeom: valid record applies; off-screen record is ignored
+$script:state.dashboardGeom = [PSCustomObject]@{ classic = [PSCustomObject]@{ x = 200; y = 150; w = 900; h = 560 } }
+$rf = New-Object System.Windows.Forms.Form
+Restore-DashboardGeom 'classic' $rf
+Check (($rf.StartPosition -eq [System.Windows.Forms.FormStartPosition]::Manual) -and ($rf.Location.X -eq 200) -and ($rf.Size.Width -eq 900)) 'a valid record restores position+size'
+$script:state.dashboardGeom = [PSCustomObject]@{ classic = [PSCustomObject]@{ x = 99999; y = 99999; w = 900; h = 560 } }
+$rf2 = New-Object System.Windows.Forms.Form
+Restore-DashboardGeom 'classic' $rf2
+Check ($rf2.StartPosition -eq [System.Windows.Forms.FormStartPosition]::WindowsDefaultLocation) 'an off-screen record is ignored (the default placement stands)'
+# the debounced save fires through the message loop (Register-DashboardGeomSave)
+$script:state.dashboardGeom = $null
+$df = New-Object System.Windows.Forms.Form
+$null = $df.Handle
+Register-DashboardGeomSave 'classic' $df
+$df.Show()
+$df.Location = New-Object System.Drawing.Point(260, 170)
+$df.Size = New-Object System.Drawing.Size(820, 520)
+for ($i = 0; $i -lt 25 -and $null -eq (Get-DashboardGeom 'classic'); $i++) {
+    [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100
+}
+$g3 = Get-DashboardGeom 'classic'
+Check (($null -ne $g3) -and ($g3.x -eq 260) -and ($g3.w -eq 820)) 'the debounced save fires through the message loop'
+$tf.Dispose(); $rf.Dispose(); $rf2.Dispose(); $df.Close(); $df.Dispose()
+$script:state.dashboardGeom = $null
 Write-Host ''
 
 # ---------- summary ----------

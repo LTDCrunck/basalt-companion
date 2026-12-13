@@ -87,7 +87,7 @@ catch { Write-Host "  note: SetHighDpiMode failed: $($_.Exception.Message)" }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 Write-Host "== 3. dot-source modules (entry order, timers skipped) =="
-foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'disk', 'events', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'tray')) {
+foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'disk', 'events', 'dashboard-geom', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'tray')) {
     try { . (Join-Path $RepoRoot "modules\$m.ps1"); Write-Host "  sourced: $m" }
     catch { Assert $false "dot-source $m`: $($_.Exception.Message)" }
 }
@@ -290,6 +290,38 @@ if ($liveStateHashBefore) {
     $liveStateHashAfter = (Get-FileHash "$Dir\state.json" -ErrorAction SilentlyContinue).Hash
     Assert ($liveStateHashAfter -eq $liveStateHashBefore) 'live state.json byte-identical (the live companion may also have written - check note if it fails)'
 }
+
+Write-Host "== 12b. dashboard geometry preservation (final feature) =="
+try {
+    $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    # a valid record inside the virtual screen restores on window creation
+    $script:state.dashboardGeom = [PSCustomObject]@{ wv2 = $null; classic = [PSCustomObject]@{ x = ($vs.X + 40); y = ($vs.Y + 40); w = 900; h = 560 } }
+    $gf = New-Dashboard
+    Assert (($gf.Location.X -eq ($vs.X + 40)) -and ($gf.Location.Y -eq ($vs.Y + 40)) -and ($gf.Size.Width -eq 900) -and ($gf.Size.Height -eq 560)) 'saved geometry restores on New-Dashboard'
+    Assert ($gf.StartPosition -eq [System.Windows.Forms.FormStartPosition]::Manual) 'restored geometry switches StartPosition to Manual'
+    $gf.Dispose()
+    # an off-screen record is ignored - CenterScreen stands
+    $script:state.dashboardGeom = [PSCustomObject]@{ wv2 = $null; classic = [PSCustomObject]@{ x = 99999; y = 99999; w = 900; h = 560 } }
+    $gf2 = New-Dashboard
+    Assert ($gf2.StartPosition -eq [System.Windows.Forms.FormStartPosition]::CenterScreen) 'off-screen geometry ignored - the window centers'
+    $gf2.Dispose()
+    # garbage geometry is ignored too
+    $script:state.dashboardGeom = [PSCustomObject]@{ wv2 = $null; classic = [PSCustomObject]@{ x = 'abc'; y = 1; w = 2; h = 3 } }
+    $gf3 = New-Dashboard
+    Assert ($gf3.StartPosition -eq [System.Windows.Forms.FormStartPosition]::CenterScreen) 'garbage geometry ignored'
+    $gf3.Dispose()
+    # Set-DashboardGeom captures a moved/resized form (temp state.json; live file already hash-checked)
+    $script:state.dashboardGeom = $null
+    $sf = New-Dashboard
+    $null = $sf.Handle
+    $sf.Location = New-Object System.Drawing.Point(($vs.X + 120), ($vs.Y + 90))
+    $sf.Size = New-Object System.Drawing.Size(800, 500)
+    Set-DashboardGeom 'classic' $sf
+    $rt = Get-DashboardGeom 'classic'
+    Assert (($null -ne $rt) -and ($rt.x -eq ($vs.X + 120)) -and ($rt.y -eq ($vs.Y + 90)) -and ($rt.w -eq 800)) 'Set-DashboardGeom captures the form bounds'
+    $sf.Dispose()
+    $script:state.dashboardGeom = $null
+} catch { Assert $false "geometry preservation: $($_.Exception.Message)" }
 
 Write-Host "== 13. cleanup =="
 try { $script:dashboard.Close(); $script:dashboard.Dispose() } catch { }

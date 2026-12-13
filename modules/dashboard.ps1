@@ -550,6 +550,9 @@ function New-Dashboard {
     $f.ClientSize = New-Object System.Drawing.Size(980, 590)
     $f.StartPosition = 'CenterScreen'
     $f.MinimumSize = New-Object System.Drawing.Size(430, 400)
+    # final feature: remember size+place across restarts (state.json dashboardGeom)
+    Restore-DashboardGeom 'classic' $f
+    Register-DashboardGeomSave 'classic' $f
     $f.Add_Shown({ $script:dashboard.Activate() })
     $f.Add_FormClosing({ param($s, $e) if (-not $script:reallyExit) { $e.Cancel = $true; $s.Hide() } })
 
