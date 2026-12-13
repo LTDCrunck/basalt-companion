@@ -32,6 +32,7 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   "opInfo": { "kind": "handoff | restart | stop", "direction": "ToStrata", "lastLine": "...", "sinceAgo": "3m" },
   "rates": { "decode": 239.8, "prefill": 450.2, "acc": 66.5, "hit": 93.4, "expertHit": 93.4 },
   "mem":   { "ramUsed": 41.0, "ramTotal": 63.8, "vramUsed": 14.2, "vramTotal": 15.9, "gpuPct": 0 },
+  "thermal": { "gpuTempC": 67.0, "gpuPowerW": 210.5 },
   "act":   { "requests": 2774, "serving": 4, "queued": 0, "inFlight": 0, "lastRequestAgo": "4m ago" },
   "counts": { "gapToday": 284, "ramToday": 0 },
   "kv":     { "backend": "basalt", "modelLabel": "Qwen4-35B-A3B abliterated (NVFP4, uncensored)", "kv": "int8", "ctx": "1048576", "resident": "auto" },
@@ -47,6 +48,10 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
 
 - `samples`: full in-memory window (newest last, <=400 entries, 10 s idle cadence).
   `ts` is unix epoch seconds (local timezone machine). Nulls = unavailable at sample time.
+  Samples carry `gpuTempC`/`gpuPowerW` since M10 (2026-12-13, null on GPU-less hosts).
+- `thermal`: GPU temperature (C) + power draw (W) from the worker's nvidia-smi probe
+  (M10); absent/null when the host has no GPU. The page appends "GPU 67 C / 210 W" to
+  the meta line when present.
 - `gapEvents` / `ramEvents`: unix epoch seconds of today's engine gap / RAM-warning
   events (gap threshold is 50 ms decode stall; RAM = low/critical/conversation dropped).
 - `daily`: newest-first daily aggregates from `analytics\basalt-samples-YYYYMMDD.csv`

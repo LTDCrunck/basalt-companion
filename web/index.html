@@ -441,6 +441,8 @@ function renderHead(S){
   var l1='decode '+fN(r.decode)+' t/s  -  prefill '+fN(r.prefill)+' t/s  -  acc '+fN(r.acc)+'%  -  cache hit '+fN(r.hit)+'%  -  '+
     'RAM '+fN(m.ramUsed)+'/'+fN(m.ramTotal)+' GiB  -  VRAM '+fN(m.vramUsed)+'/'+fN(m.vramTotal)+' GiB';
   if(r.expertHit!=null) l1+='  -  expert cache '+fN(r.expertHit)+'%';
+  var th=S.thermal||null;   // M10: GPU temp/power (null on GPU-less hosts)
+  if(th){ if(th.gpuTempC!=null) l1+='  -  GPU '+fN(th.gpuTempC)+' C'; if(th.gpuPowerW!=null) l1+=' / '+fN(th.gpuPowerW)+' W'; }
   L1.textContent=l1;
   L2.textContent='requests '+(a.requests!=null?a.requests:'-')+'  -  last request '+(a.lastRequestAgo||'-')+
     '  -  serving '+(a.serving!=null?a.serving:'-')+', queued '+(a.queued!=null?a.queued:'-')+
@@ -536,6 +538,7 @@ function mockState(){
     loaded:true, loading:false, op:null, opInfo:null,
     rates:{decode:lastS.decode, prefill:450.2, acc:lastS.acc, hit:lastS.hit, expertHit:lastS.hit},
     mem:{ramUsed:lastS.ram, ramTotal:63.8, vramUsed:lastS.vram, vramTotal:15.9, gpu:0},
+    thermal:{gpuTempC:66.4, gpuPowerW:214.7},
     act:{requests:2774, serving:4, queued:0, inFlight:0, lastRequestAgo:'4m ago'},
     counts:{gapToday:gap.length, ramToday:ramEv.length},
     kv:{backend:'basalt',modelLabel:'Qwen4-35B-A3B abliterated (NVFP4, uncensored)',kv:'int8',ctx:'1048576',resident:'auto'},

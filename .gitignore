@@ -11,3 +11,5 @@ analytics/
 .exited
 state.json.bad-*
 state.json.daily-*
+# structured event log (M5) + its rotations
+events.jsonl*

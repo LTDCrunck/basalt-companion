@@ -67,6 +67,7 @@ function Update-BasaltLastActive {
         $script:state.lastActiveModel = $le.file; Save-State
         Set-BasaltDefaultOrder
         Mark-ModelSwitch
+        Write-Event 'ui' 'model.switch' @{ via = 'last-active'; to = $le.file } ''   # M5
         CLog "last-active Basalt model -> $($le.file) (moved to models[0]; next start preloads it)"
     } catch { CLog "last-active tracking: $($_.Exception.Message)" }
 }
@@ -224,6 +225,7 @@ function Select-BasaltModel($m) {
     if ($script:mode -eq 'strata') {
         if ($isQ4 -and -not $m.exists) { Toast 'Basalt' "The pack file is not on disk yet ($($m.name))." 'Warning'; return }
         if ($isQ4 -and [string]$script:state.basaltAliasHolder -ne $want) {
+            Write-Event 'ui' 'model.switch' @{ via = 'menu-strata-return'; to = $m.file; holderTo = $want } ''   # M5
             Set-BasaltQwen4Alias $want
             $script:state.basaltAliasHolder = $want
         }
@@ -259,11 +261,13 @@ function Select-BasaltModel($m) {
         Toast 'Basalt' "Switch to $pretty cancelled - the config is untouched." 'Info'
         return
     }
+    $holderFrom = [string]$script:state.basaltAliasHolder
     Set-BasaltQwen4Alias $want
     $script:state.basaltAliasHolder = $want
     $script:state.lastActiveModel = $m.file
     Save-State
     Mark-ModelSwitch
+    Write-Event 'ui' 'model.switch' @{ via = 'menu'; to = $m.file; holderFrom = $holderFrom; holderTo = $want; restart = $true } ''   # M5
     Restart-BasaltForConfig "$PinnedChatId now answers as $what."
 }
 function Select-StrataModel($s) {

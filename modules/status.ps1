@@ -9,12 +9,15 @@
 function Get-MemTxt {
     # One RAM/VRAM/GPU phrase for the dashboard head and the tray tooltip, either mode.
     $s = $script:status
+    # M10: GPU temperature rides the same phrase when the worker reported it.
+    $th = ''
+    if ($script:thermal -and $null -ne $script:thermal.gpuTempC) { $th = "  -  GPU $([math]::Round([double]$script:thermal.gpuTempC)) C" }
     if ($s -and $s.machine -and $s.machine.ram -and $s.machine.gpu) {
-        return "RAM $([math]::Round([double]$s.machine.ram.used_gib,1))/$($s.machine.ram.total_gib) GiB  -  VRAM $([math]::Round([double]$s.machine.gpu.used_mib/1024.0,1))/$([math]::Round([double]$s.machine.gpu.total_mib/1024.0,1)) GiB  -  GPU $($s.machine.gpu.util_pct)%"
+        return "RAM $([math]::Round([double]$s.machine.ram.used_gib,1))/$($s.machine.ram.total_gib) GiB  -  VRAM $([math]::Round([double]$s.machine.gpu.used_mib/1024.0,1))/$([math]::Round([double]$s.machine.gpu.total_mib/1024.0,1)) GiB  -  GPU $($s.machine.gpu.util_pct)%$th"
     }
     $fb = $script:memFb
     if ($fb) {
-        return "RAM $([math]::Round($fb.ramUsed,1))/$([math]::Round($fb.ramTotal,1)) GiB  -  VRAM $([math]::Round($fb.vramGiB,1))/$([math]::Round($fb.vramTotalGiB,1)) GiB  -  GPU $([math]::Round($fb.gpuPct))%"
+        return "RAM $([math]::Round($fb.ramUsed,1))/$([math]::Round($fb.ramTotal,1)) GiB  -  VRAM $([math]::Round($fb.vramGiB,1))/$([math]::Round($fb.vramTotalGiB,1)) GiB  -  GPU $([math]::Round($fb.gpuPct))%$th"
     }
     return ''
 }
@@ -81,6 +84,7 @@ function Update-FromSnapshot($snap) {
         $script:lastDone = $snap.lastDone
         $script:expertHit = $snap.expertHit
         $script:memFb = $snap.machineFb
+        $script:thermal = $snap.thermal   # M10: GPU temp/power (null on GPU-less hosts)
         $script:serveTreeCount = [int]$snap.serveTreeCount
         $script:launcherCount = [int]$snap.launcherCount
         if ($snap.engineLog) { $script:engineLog = [string]$snap.engineLog }

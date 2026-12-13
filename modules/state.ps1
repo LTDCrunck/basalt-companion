@@ -148,6 +148,7 @@ $script:state = Load-State
 # ---------- runtime model ----------
 $script:mode        = 'basalt'   # basalt | strata - which backend owns port 8081
 $script:hoDirection = ''         # direction of the handoff currently running
+$script:hoCorr = ''              # M5: correlation GUID of the handoff episode in flight
 if ($script:state.mode -eq 'strata') {
     # Logon policy (decided 2026-12-08): always Basalt at logon. A persisted Strata mode
     # is never auto-resurrected - Strata only comes back through the tray menu.
@@ -164,6 +165,9 @@ $script:status     = $null
 $script:statusOk   = $false
 # RAM/VRAM fallback from the worker's OS sample (null = status.machine covered telemetry)
 $script:memFb      = $null
+# GPU thermal/power (M10, 2026-12-13): the worker probes nvidia-smi on a 10 s cache
+# (the engine's status block does not report thermal); the UI projects it from snapshots
+$script:thermal    = $null
 $script:health     = 'red'
 $script:healthWhy  = ''          # human reason for yellow/red (chip tooltip, head line 3)
 $script:samples    = New-Object System.Collections.Generic.List[object]

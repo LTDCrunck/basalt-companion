@@ -39,9 +39,11 @@ function Confirm-DiskSpace([string]$what) {
     CLog "disk guard: $freeR GiB free on $qual (threshold $($script:DiskGuardMinGiB) GiB) - $what"
     if (Confirm-DiskPrompt "Only $freeR GiB free on $qual - below the $($script:DiskGuardMinGiB) GiB headroom the engine wants for logs, KV spill and caches.`n`n$what may fail or crash-loop until space is freed.`n`nProceed anyway?") {
         CLog "disk guard: override - proceeding with $what at $freeR GiB free"
+        Write-Event 'ui' 'disk.guard' @{ what = $what; freeGiB = $freeR; decision = 'override' } ''   # M5
         return $true
     }
     CLog "disk guard: $what cancelled at the disk prompt ($freeR GiB free)"
+    Write-Event 'ui' 'disk.guard' @{ what = $what; freeGiB = $freeR; decision = 'cancel' } ''   # M5
     try { Toast 'Disk' "Cancelled - $what needs more than $([math]::Round($script:DiskGuardMinGiB)) GiB free (currently $freeR GiB)." 'Warning' } catch { }
     return $false
 }

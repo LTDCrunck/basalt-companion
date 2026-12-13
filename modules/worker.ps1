@@ -22,10 +22,12 @@
 # and never mutated after publishing, so crossing the runspace boundary is safe):
 #   seq, ts(string), statusOk(bool), statusRaw(JSON string|$null), modeDetected(string),
 #   samples(PSCustomObject[] with DateTime ts + decode/prefill/acc/hit/ram/vram/gpu/
-#           ramTotal/vramTotal), gapToday, ramToday(int), gapEvents/ramEvents(long[] unix
-#           epochs local), health('green|yellow|red'), healthWhy(string), burst(string|$null),
+#           ramTotal/vramTotal/gpuTempC/gpuPowerW), gapToday, ramToday(int),
+#           gapEvents/ramEvents(long[] unix epochs local), health('green|yellow|red'),
+#           healthWhy(string), burst(string|$null),
 #   serveTreeCount, launcherCount(int), liveRate($null|double), lastDone($null|hashtable),
-#   expertHit($null|double), machineFb($null|hashtable), engineLog(string), daily(array)
+#   expertHit($null|double), machineFb($null|hashtable), thermal($null|hashtable),
+#   engineLog(string), daily(array)
 
 param([object]$Ctl, [object]$Queue, [hashtable]$Cfg)
 $ErrorActionPreference = 'Continue'
@@ -69,17 +71,19 @@ function Log-Throttled([string]$tag, [string]$msg) {
 }
 
 # ---------- shared logic, dot-sourced into THIS (worker) scope ----------
-# analytics.ps1 and process-tree.ps1 carry no load-time side effects that matter here:
-# analytics defines $AnalyticsDir from $Dir (set above) and Write-AnalyticsSample, which
-# reads $script:mode / $script:statusOk / $script:status / $script:gapToday - all of them
-# exist in this scope below. process-tree provides Get-ServeRoots / Get-LauncherRoots
-# (their Stop-*/Start-* halves are never called from this runspace).
+# analytics.ps1, process-tree.ps1 and events.ps1 carry no load-time side effects that
+# matter here: analytics defines $AnalyticsDir from $Dir (set above) and
+# Write-AnalyticsSample, which reads $script:mode / $script:statusOk / $script:status /
+# $script:gapToday - all of them exist in this scope below. process-tree provides
+# Get-ServeRoots / Get-LauncherRoots (their Stop-*/Start-* halves are never called from
+# this runspace). events.ps1 (M5) provides Write-Event -> events.jsonl.
 $script:mode       = [string]$Cfg.Mode
 $script:statusOk   = $false
 $script:status     = $null
 $script:gapToday   = 0
 . "$ModulesDir\analytics.ps1"
 . "$ModulesDir\process-tree.ps1"
+. "$ModulesDir\events.ps1"
 WLog "worker started (pid $PID, own runspace, mode=$($script:mode))"
 
 # ---------- sampling / telemetry state (worker-owned) ----------
@@ -88,6 +92,9 @@ $script:liveRate  = $null
 $script:lastDone  = $null
 $script:expertHit = $null
 $script:memCache  = $null
+$script:thermalCache    = $null   # M10: GPU temperature/power, 10 s cache (failures cached too)
+$script:thermal         = $null   # the current thermal reading (null = unavailable)
+$script:lastHealthLevel = $null   # M5: previous health level - drives transition events
 $script:ramToday  = 0
 $script:gapEvents = New-Object System.Collections.Generic.List[datetime]
 $script:ramEvents = New-Object System.Collections.Generic.List[datetime]
@@ -123,6 +130,25 @@ function Get-MemFallback {
         $script:memCache = @{ ts = $now; val = $val }
         return $val
     } catch { return $null }
+}
+
+function Get-GpuThermal {
+    # M10 (2026-12-13 wave 4): GPU temperature + power draw. The engine's /v1/status
+    # machine block does NOT report thermal - nvidia-smi does - so this probe runs
+    # REGARDLESS of the status path, on the same 10 s cache discipline as the mem
+    # fallback. Failures are cached too: a GPU-less host (CI) must not spawn-storm.
+    $now = Get-Date
+    if ($script:thermalCache -and (($now - $script:thermalCache.ts).TotalSeconds -lt 10)) { return $script:thermalCache.val }
+    $val = $null
+    try {
+        $row = (& nvidia-smi --query-gpu=temperature.gpu,power.draw --format=csv,noheader,nounits | Select-Object -First 1)
+        $f = ($row -split ',')
+        $temp = $null; try { $temp = [double]$f[0].Trim() } catch { }
+        $power = $null; try { $power = [double]$f[1].Trim() } catch { }   # 'N/A' on some drivers
+        if ($null -ne $temp -or $null -ne $power) { $val = @{ gpuTempC = $temp; gpuPowerW = $power } }
+    } catch { }
+    $script:thermalCache = @{ ts = $now; val = $val }
+    return $val
 }
 
 function Test-Status {
@@ -223,7 +249,13 @@ function Tail-Logs {
                 }
             }
             if ($line -match 'RAM low|RAM critical|left VRAM dropped') {
-                if ($isToday) { $script:ramToday++; if ($ts) { $script:ramEvents.Add($ts) } }
+                if ($isToday) {
+                    $script:ramToday++
+                    # M10: engine RAM lines carry NO timestamp - without this the event
+                    # never landed in ramEvents and the "RAM warning in last 10 min"
+                    # health trigger was inert (M1 fixtures found it; wave 2 flagged it).
+                    if ($ts) { $script:ramEvents.Add($ts) } else { $script:ramEvents.Add((Get-Date)) }
+                }
             }
             if ($script:mode -eq 'basalt' -and $line -match 'decode expert cache hit rate: ([\d.]+)%') { $script:expertHit = [double]$Matches[1] }
         }
@@ -292,7 +324,11 @@ function Add-Sample {
     # handlers where the ::new constructor binder throws "Argument types do not match"
     # (PS7 LINQ-expression call-site bug; [DateTimeOffset]::FromUnixTimeSeconds works
     # there). The worker scope is plain, so the epoch is computed once HERE instead.
-    $sample = [PSCustomObject]@{ ts = $now; tsE = [DateTimeOffset]::new($now).ToUnixTimeSeconds(); decode = $decode; prefill = $prefill; acc = $acc; hit = $hit; ram = $ram; vram = $vram; gpu = $gpu; ramTotal = $ramTotal; vramTotal = $vramTotal }
+    # M10: thermal rides along on every sample (null on GPU-less hosts) - the CSV, the
+    # web dashboard and post-hoc RCA all read the same window.
+    $gpuTempC = $null; $gpuPowerW = $null
+    if ($script:thermal) { $gpuTempC = $script:thermal.gpuTempC; $gpuPowerW = $script:thermal.gpuPowerW }
+    $sample = [PSCustomObject]@{ ts = $now; tsE = [DateTimeOffset]::new($now).ToUnixTimeSeconds(); decode = $decode; prefill = $prefill; acc = $acc; hit = $hit; ram = $ram; vram = $vram; gpu = $gpu; ramTotal = $ramTotal; vramTotal = $vramTotal; gpuTempC = $gpuTempC; gpuPowerW = $gpuPowerW }
     $script:samples.Add($sample)
     while ($script:samples.Count -gt 400) { $script:samples.RemoveAt(0) }
     Write-AnalyticsSample $sample
@@ -304,9 +340,19 @@ function Add-Sample {
 # chip uninformative. Now: gaps count for the last 10 minutes only; every trigger carries
 # a human reason the UI shows in the chip tooltip / header. gapToday/ramToday stay for
 # DISPLAY (timeline, menu, web dashboard), they no longer drive the colour by themselves.
+# M5 (2026-12-13 wave 4): New-HealthResult emits a transition event whenever the level
+# CHANGES - the worker is the only evaluator (the UI projects snapshots and never
+# re-evaluates), so every transition lands in events.jsonl exactly once.
+function New-HealthResult([string]$level, [string[]]$whyList) {
+    if ($null -ne $script:lastHealthLevel -and $script:lastHealthLevel -ne $level) {
+        Write-Event 'worker' 'health.transition' @{ from = $script:lastHealthLevel; to = $level; why = (@($whyList) -join ' - ') } ''
+    }
+    $script:lastHealthLevel = $level
+    return @{ level = $level; why = $whyList }
+}
 function Get-HealthNew {
     $why = New-Object System.Collections.Generic.List[string]
-    if (-not $script:statusOk) { return @{ level = 'red'; why = @('server not responding on 8081') } }
+    if (-not $script:statusOk) { return New-HealthResult 'red' @('server not responding on 8081') }
     $s = $script:status
     if ($s.loading) { $why.Add('model loading') }
     $freeGiB = $null
@@ -323,8 +369,13 @@ function Get-HealthNew {
         $why.Add("engine gaps: $gaps10 in last 10 min$tail")
     }
     foreach ($ev in $script:ramEvents) { if ($ev -gt $cut) { $why.Add('RAM warning in last 10 min'); break } }
-    if ($why.Count -gt 0) { return @{ level = 'yellow'; why = @($why) } }
-    return @{ level = 'green'; why = @() }
+    # M10: the thermal ceiling - the 5070 Ti throttles around 88-90 C; at/above it the
+    # machine is the problem. Below that, thermal is display-only (sample + web page).
+    if ($script:thermal -and $null -ne $script:thermal.gpuTempC -and $script:thermal.gpuTempC -ge 88) {
+        $why.Add(('GPU {0:0} C at the thermal ceiling' -f $script:thermal.gpuTempC))
+    }
+    if ($why.Count -gt 0) { return New-HealthResult 'yellow' @($why) }
+    return New-HealthResult 'green' @()
 }
 
 # ---------- burst alert (throttled to one per episode) ----------
@@ -338,7 +389,10 @@ function Get-BurstMessage {
     if ($gaps10 -ge 5 -and -not $script:burstFired) {
         $script:burstFired = $true
         $tail = ''; if ($script:lastGapMs) { $tail = ('; last gap {0:0} ms, cause {1}' -f $script:lastGapMs, $script:lastGapCause) }
-        return "Decode stalls: $gaps10 gaps over 50 ms in the last 10 min$tail. The chat will feel stuttery while the expert cache settles; check the timeline in the dashboard."
+        $msg = "Decode stalls: $gaps10 gaps over 50 ms in the last 10 min$tail. The chat will feel stuttery while the expert cache settles; check the timeline in the dashboard."
+        # M5: the episode edge is the event (the UI toasts the returned message once)
+        Write-Event 'worker' 'health.burst' @{ gaps10 = $gaps10; lastGapMs = $script:lastGapMs; cause = [string]$script:lastGapCause; message = $msg } ''
+        return $msg
     }
     if ($gaps10 -le 1) { $script:burstFired = $false }
     return $null
@@ -381,6 +435,7 @@ function Get-Ctl($k) {
 }
 $script:wdLogCount = 0
 WLog 'worker loop starting'
+Write-Event 'worker' 'worker.start' @{ pid = $PID; mode = [string]$script:mode } ''
 while ($true) {
     try {
         if ([bool](Get-Ctl 'cancel')) { break }
@@ -393,6 +448,7 @@ while ($true) {
         try { $script:mode = [string](Get-Ctl 'mode') } catch {}
 
         Tail-Logs
+        $script:thermal = Get-GpuThermal   # M10: thermal probe on the 10 s cache
         Add-Sample | Out-Null
 
         $health = Get-HealthNew
@@ -427,7 +483,7 @@ while ($true) {
             burst = $burst
             serveTreeCount = [int]$serveCount; launcherCount = [int]$launchCount
             liveRate = $script:liveRate; lastDone = $script:lastDone; expertHit = $script:expertHit
-            machineFb = $machineFb; engineLog = $script:engineLog; daily = @($script:dailyAgg)
+            machineFb = $machineFb; thermal = $script:thermal; engineLog = $script:engineLog; daily = @($script:dailyAgg)
         }
         if ($Queue.Count -gt 40) { $Queue.Clear() }   # UI stopped draining - never grow unbounded
         $Queue.Enqueue($snap)
@@ -448,4 +504,5 @@ while ($true) {
     }
     if ([bool](Get-Ctl 'cancel')) { break }
 }
+Write-Event 'worker' 'worker.stop' @{ pid = $PID } ''
 WLog 'worker loop ended (cancel)'

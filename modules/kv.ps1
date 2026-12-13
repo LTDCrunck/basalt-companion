@@ -71,7 +71,10 @@ function Test-KvPresetInputs([string]$kv, [int]$resident, [int]$ctx) {
     if (-not $KvBytesPerToken.ContainsKey($kv)) { $problems.Add("KV preset '$kv' unknown (known: $($KvBytesPerToken.Keys -join ', '))") }
     if ($ctx -gt 0 -and ($ctx -lt 32768 -or $ctx -gt 1048576)) { $problems.Add("max-context $ctx out of range 32768..1048576 (0 = keep)") }
     if ($resident -gt 1048576) { $problems.Add("resident-KV $resident out of range 0..1048576 (-1 = keep, 0 = auto)") }
-    if ($problems.Count) { throw ($problems -join '; ') }
+    if ($problems.Count) {
+        Write-Event 'ui' 'config.reject' @{ validator = 'Test-KvPresetInputs'; problems = @($problems) } ''   # M5
+        throw ($problems -join '; ')
+    }
 }
 function Assert-BasaltConfigShape($j) {
     $problems = New-Object System.Collections.Generic.List[string]
@@ -91,7 +94,10 @@ function Assert-BasaltConfigShape($j) {
             }
         }
     }
-    if ($problems.Count) { throw "basalt_config validation failed: $($problems -join '; ')" }
+    if ($problems.Count) {
+        Write-Event 'ui' 'config.reject' @{ validator = 'Assert-BasaltConfigShape'; problems = @($problems) } ''   # M5
+        throw "basalt_config validation failed: $($problems -join '; ')"
+    }
 }
 function Assert-StrataConfigShape($j) {
     # The launch config's args drive the engine; validate the KV/ctx/resident pairs.
@@ -110,7 +116,10 @@ function Assert-StrataConfigShape($j) {
             }
         }
     }
-    if ($problems.Count) { throw "strata config validation failed: $($problems -join '; ')" }
+    if ($problems.Count) {
+        Write-Event 'ui' 'config.reject' @{ validator = 'Assert-StrataConfigShape'; problems = @($problems) } ''   # M5
+        throw "strata config validation failed: $($problems -join '; ')"
+    }
 }
 function Set-StrataKv([string]$cfgPath, [string]$kv, [int]$resident, [int]$ctx) {
     Test-KvPresetInputs $kv $resident $ctx   # M12 (wave 3): fail loudly BEFORE touching the file

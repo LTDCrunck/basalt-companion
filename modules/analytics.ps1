@@ -6,7 +6,9 @@
 # Store format - one CSV row per sample (~10 s cadence), UTF-8, invariant-culture numbers,
 # header line on the first row of each file:
 #   ts,mode,model,decode_tps,prefill_tps,acc_pct,hit_pct,
-#   ram_used_gib,ram_total_gib,vram_used_gib,vram_total_gib,gpu_pct,gap_today
+#   ram_used_gib,ram_total_gib,vram_used_gib,vram_total_gib,gpu_pct,gap_today,
+#   gpu_temp_c,gpu_power_w      (the last two added by M10, 2026-12-13 - appended
+#                               AFTER gap_today so index-based readers keep working)
 #   Empty metric cells = not available at sample time (e.g. server down, no telemetry).
 # Retention   - roll to a new dated file basalt-samples-YYYYMMDD.csv when the day changes;
 #               keep the last $Script:AnalyticsKeepFiles daily files (14 = two weeks) and
@@ -25,7 +27,7 @@ function Write-AnalyticsSample($sample) {
         if (-not (Test-Path $AnalyticsDir)) { New-Item -ItemType Directory -Path $AnalyticsDir -Force | Out-Null }
         $day  = (Get-Date).ToString('yyyyMMdd')
         $file = Join-Path $AnalyticsDir "basalt-samples-$day.csv"
-        $hdr  = 'ts,mode,model,decode_tps,prefill_tps,acc_pct,hit_pct,ram_used_gib,ram_total_gib,vram_used_gib,vram_total_gib,gpu_pct,gap_today'
+        $hdr  = 'ts,mode,model,decode_tps,prefill_tps,acc_pct,hit_pct,ram_used_gib,ram_total_gib,vram_used_gib,vram_total_gib,gpu_pct,gap_today,gpu_temp_c,gpu_power_w'
         $isNew = -not (Test-Path $file)
         $model = if ($script:statusOk -and $script:status -and $script:status.PSObject.Properties['model']) { [string]$script:status.model } else { '' }
         $row = @(
@@ -41,7 +43,9 @@ function Write-AnalyticsSample($sample) {
             (Format-AnalyticsCell $sample.vram),
             (Format-AnalyticsCell $sample.vramTotal),
             (Format-AnalyticsCell $sample.gpu),
-            (Format-AnalyticsCell $script:gapToday)
+            (Format-AnalyticsCell $script:gapToday),
+            (Format-AnalyticsCell $sample.gpuTempC),
+            (Format-AnalyticsCell $sample.gpuPowerW)
         ) -join ','
         if ($isNew) {
             # retention: keep only the newest N dated files, then write the fresh one with header

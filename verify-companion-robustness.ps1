@@ -15,6 +15,8 @@
 #   (vii) M7 (2026-12-13 wave 3): disk-space guard - volume measurement, silent pass
 #         above the threshold, stubbed prompt below it, unreadable measurement
 #         degrades to a pass
+#   (viii) M5 (2026-12-13 wave 4): structured event log - every events.jsonl line
+#         parses; the (vi) rejections and (vii) guard decisions were recorded
 # Run:  pwsh -NoProfile -STA -File C:\Users\<user>\AppData\Local\Temp\opencode\verify-companion-robustness.ps1
 # Exit: 0 = all green, 1 = at least one failure (test artifacts kept for inspection).
 
@@ -64,6 +66,7 @@ $KvIndexerBytes   = 1280
 . "$ModDir\models.ps1"
 . "$ModDir\kv.ps1"
 . "$ModDir\disk.ps1"
+. "$ModDir\events.ps1"
 
 # ---------- tiny test framework ----------
 $script:pass = 0; $script:fail = 0
@@ -266,6 +269,23 @@ $savedDir = $Dir; $Dir = 'not-a-rooted-path'
 Check (Confirm-DiskSpace 'test-unreadable') 'unreadable measurement degrades to a pass'
 $Dir = $savedDir
 $script:DiskGuardMinGiB = 10.0
+Write-Host ''
+
+# ---------- (viii) M5 structured event log ----------
+Write-Host 'Test (viii): structured event log (M5)'
+$evFile = Join-Path $Dir 'events.jsonl'
+Check (Test-Path $evFile) 'events.jsonl written'
+$evs = @(); $evOk = $true
+foreach ($ln in @(Get-Content $evFile)) { if ($ln) { try { $evs += ($ln | ConvertFrom-Json) } catch { $evOk = $false } } }
+Check $evOk 'every line parses as JSON'
+$names = @($evs | ForEach-Object { [string]$_.event })
+Check (($names -contains 'config.reject')) 'config.reject events present (from test vi)'
+Check (($names -contains 'disk.guard')) 'disk.guard events present (from test vii)'
+$rej = @($evs | Where-Object { [string]$_.event -eq 'config.reject' })
+Check (@($rej | Where-Object { ($_.detail.problems | Out-String) -match 'unknown|duplicate|no model name' }).Count -ge 2) 'reject events carry the problem lists'
+$dg = @($evs | Where-Object { [string]$_.event -eq 'disk.guard' })
+Check (@($dg | Where-Object { $_.detail.decision -eq 'override' }).Count -ge 1) 'disk.guard records the override decision'
+Check (@($dg | Where-Object { $_.detail.decision -eq 'cancel' }).Count -ge 1) 'disk.guard records the cancel decision'
 Write-Host ''
 
 # ---------- summary ----------

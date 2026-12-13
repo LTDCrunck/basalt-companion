@@ -1,7 +1,7 @@
-# verify-companion-worker.ps1 - headless harness for the worker's parsing + health
-# contracts (M1 + M6, 2026-12-13 MoSCoW wave 2). Dot-sources the REAL modules\worker.ps1
-# into this scope with 'cancel' pre-set (the main loop exits at its first check), then
-# exercises:
+# verify-companion-worker.ps1 - headless harness for the worker's parsing + health +
+# event contracts (M1 + M6 wave 2; M5 + M10 goldens wave 4). Dot-sources the REAL
+# modules\worker.ps1 into this scope with 'cancel' pre-set (the main loop exits at its
+# first check), then exercises:
 #   A) parser contracts (M1): Tail-Logs over golden fixtures recorded from engine
 #      0.7.3 on 2026-12-13 - run-log live/done lines, engine.log gap/RAM/expert-hit
 #      lines (incl. the no-timestamp RAM quirk + a yesterday-dated gap line that must
@@ -10,11 +10,14 @@
 #   B) health-model goldens (M6): Get-HealthNew against recorded scenarios - red on
 #      unreachable, green baseline, loading / low-RAM / queued / recent-gap / recent-
 #      RAM triggers, the 10-min recency rule (the sticky-until-midnight bug), the
-#      multi-reason join order, and the mode=strata gap gate.
+#      multi-reason join order, the mode=strata gap gate, and the M10 thermal-ceiling
+#      trigger (B11/B12).
 #   C) burst-alert goldens: one-message-per-episode, exact copy, reset at <=1 gap,
 #      mode gate.
 #   D) Add-Sample derivation: last_timings vs lastDone precedence, in-flight liveRate,
 #      machine-block fallback (NOTE, not a failure, on GPU-less hosts), CSV persistence.
+#   E) structured event log (M5): every events.jsonl line parses; worker.start/stop,
+#      health transitions and burst episodes recorded.
 # Fixtures are verbatim recordings; the __TODAY__/__YESTERDAY__ tokens are the only
 # non-verbatim part (dates are re-based at runtime so the harness stays green on any
 # day). If an engine update changes a log format, the matching check fails HERE first.
@@ -100,7 +103,7 @@ Check ($script:gapEvents.Count -eq 3) 'gapEvents holds one timestamp per today g
 Check ($script:lastGapCause -eq 'cpu_offload') 'lastGapCause = the LAST today gap cause (yesterday line cannot overwrite)'
 Check ($script:lastGapMs -eq 103.9) 'lastGapMs = the last today gap_ms (999.9 from yesterday ignored)'
 Check ($script:ramToday -eq 2) 'RAM low + RAM critical both count'
-Check ($script:ramEvents.Count -eq 0) 'RAM lines carry NO timestamp: counted for display but no event (the recency trigger cannot fire from them - pinned, flagged for M10)'
+Check ($script:ramEvents.Count -eq 2) 'RAM lines carry NO timestamp - M10 fix: they now land in ramEvents at observation time (the recency trigger was inert before)'
 Check ($script:liveRate -eq 209.3) 'liveRate = the last live-line rate'
 Check ($script:lastDone.tg -eq 8011 -and $script:lastDone.acc -eq 63 -and $script:lastDone.hit -eq 92.1) 'done line: tg/acc/hit parsed'
 Check ($script:lastDone.ppRate -eq 11322) 'done line: optional pp-rate group parsed'
@@ -157,6 +160,7 @@ function Reset-HealthState {
     $script:gapEvents.Clear(); $script:ramEvents.Clear()
     $script:lastGapMs = $null; $script:lastGapCause = $null
     $script:mode = 'basalt'; $script:burstFired = $false
+    $script:thermal = $null; $script:lastHealthLevel = $null   # M10/M5 determinism
 }
 # B1: server unreachable -> red, exact reason
 Reset-HealthState
@@ -214,6 +218,14 @@ $script:mode = 'strata'
 $script:gapEvents.Add((Get-Date).AddMinutes(-3))
 $h = Get-HealthNew
 Check ($h.level -eq 'green') 'mode=strata: engine-gap events are not counted (basalt-only gate)'
+# B11/B12 (M10): the thermal ceiling trigger
+Reset-HealthState
+$script:thermal = @{ gpuTempC = 75.0; gpuPowerW = 210.0 }
+$h = Get-HealthNew
+Check ($h.level -eq 'green') 'GPU 75 C: below the ceiling, no trigger (display-only)'
+$script:thermal = @{ gpuTempC = 88.0; gpuPowerW = 260.0 }
+$h = Get-HealthNew
+Check ($h.level -eq 'yellow' -and (@($h.why) -contains 'GPU 88 C at the thermal ceiling')) 'GPU 88 C -> yellow at the thermal ceiling'
 
 # ============================================================================
 Write-Host ''
@@ -253,17 +265,19 @@ Write-Host 'Section D: Add-Sample derivation + CSV persistence'
 Reset-HealthState
 $script:lastDone = @{ tg = 412.5; acc = 66.7; hit = 71.3; ppRate = 9999.0 }
 $script:liveRate = 418.2
+$script:thermal = @{ gpuTempC = 67.0; gpuPowerW = 210.5 }   # M10: deterministic on any host
 $s1 = Add-Sample
 Check ($s1.decode -eq 412.5) 'idle: decode from last_timings.predicted_per_second'
 Check ($s1.prefill -eq 9999.0) 'idle: lastDone.ppRate OVERRIDES last_timings.prompt_per_second'
 Check ($s1.acc -eq 66.7 -and $s1.hit -eq 71.3) 'idle: lastDone acc/hit override the draft-ratio values'
 Check ($s1.ram -eq 34.2 -and $s1.ramTotal -eq 62.5) 'idle: RAM from the machine block'
 Check ([math]::Abs($s1.vram - 9800 / 1024.0) -lt 1e-12 -and $s1.vramTotal -eq 16.0 -and $s1.gpu -eq 23) 'idle: VRAM/GPU from the machine block (MiB->GiB)'
+Check ($s1.gpuTempC -eq 67.0 -and $s1.gpuPowerW -eq 210.5) 'the sample carries the thermal fields (M10)'
 Check ($s1.tsE -is [long] -and $s1.tsE -gt 0) 'tsE precomputed as unix seconds (the compiled-handler binder workaround)'
 $csv = Join-Path $AnalyticsDir ("basalt-samples-" + (Get-Date).ToString('yyyyMMdd') + '.csv')
 Check (Test-Path $csv) 'the analytics CSV was written by the Add-Sample hook'
 $csvLines = @(Get-Content $csv)
-Check ($csvLines[0] -eq 'ts,mode,model,decode_tps,prefill_tps,acc_pct,hit_pct,ram_used_gib,ram_total_gib,vram_used_gib,vram_total_gib,gpu_pct,gap_today') 'CSV header pinned'
+Check ($csvLines[0] -eq 'ts,mode,model,decode_tps,prefill_tps,acc_pct,hit_pct,ram_used_gib,ram_total_gib,vram_used_gib,vram_total_gib,gpu_pct,gap_today,gpu_temp_c,gpu_power_w') 'CSV header pinned (M10 appended gpu_temp_c,gpu_power_w AFTER gap_today - index readers keep working)'
 Check ($csvLines.Count -ge 2 -and $csvLines[1] -match ',basalt,') 'CSV row appended (mode cell = basalt)'
 # D2: in-flight request -> liveRate wins as decode
 $script:status.activity.in_flight = 1
@@ -280,6 +294,24 @@ if ($fb) {
 } else {
     Write-Host '  NOTE: no machine telemetry on this host (GPU-less CI?) - fallback path untested here'
 }
+
+# ============================================================================
+Write-Host ''
+Write-Host 'Section E: structured event log (M5)'
+$evFile = Join-Path $Dir 'events.jsonl'
+Check (Test-Path $evFile) 'events.jsonl written by the worker'
+$evs = @(); $evOk = $true
+foreach ($ln in @(Get-Content $evFile)) { if ($ln) { try { $evs += ($ln | ConvertFrom-Json) } catch { $evOk = $false } } }
+Check $evOk 'every line parses as JSON'
+$names = @($evs | ForEach-Object { [string]$_.event })
+Check (($names -contains 'worker.start')) 'worker.start recorded'
+Check (($names -contains 'worker.stop')) 'worker.stop recorded (the dot-sourced loop exited via cancel)'
+Check (($names -contains 'health.transition')) 'health transitions recorded (section B changed levels)'
+Check (($names -contains 'health.burst')) 'burst episodes recorded (section C)'
+$tr = @($evs | Where-Object { [string]$_.event -eq 'health.transition' })
+Check (@($tr | Where-Object { $_.detail.from -and $_.detail.to }).Count -ge 1) 'transition events carry from/to'
+$bu = @($evs | Where-Object { [string]$_.event -eq 'health.burst' })
+Check (@($bu | Where-Object { $_.detail.gaps10 -ge 5 }).Count -ge 1) 'burst events carry the gap count'
 
 # ============================================================================
 Write-Host ''

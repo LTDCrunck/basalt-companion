@@ -54,11 +54,15 @@ $script:pollTimer.Add_Tick({
                             $script:state.strataProfile = [string]$res.base; Save-State
                         }
                         if ($res.ok) { Toast 'Handoff' "$($res.message)" 'Info' } else { Toast 'Handoff' "$($res.message)" 'Error' }
+                        # M5: close the episode - same corr as handoff.start
+                        Write-Event 'ui' 'handoff.result' @{ ok = [bool]$res.ok; mode = [string]$res.mode; rolledBack = [bool]$res.rolledBack; message = [string]$res.message; direction = [string]$script:hoDirection } ([string]$script:hoCorr)
                     } catch { Toast 'Handoff' "Result unreadable: $($_.Exception.Message) - check handoff.log" 'Error' }
-                    $script:op = $null; $script:hoDirection = ''
+                    $script:op = $null; $script:hoDirection = ''; $script:hoCorr = ''
                 } elseif ($elapsed -gt 2700) {
                     Toast 'Handoff' 'No result after 45 min - the runner may be stuck; check handoff.log.' 'Error'
-                    $script:op = $null; $script:hoDirection = ''
+                    # M5: the stuck episode carries the same corr as its start
+                    Write-Event 'ui' 'handoff.stuck' @{ elapsedMin = 45; direction = [string]$script:hoDirection } ([string]$script:hoCorr)
+                    $script:op = $null; $script:hoDirection = ''; $script:hoCorr = ''
                 } elseif ($script:miHeader) {
                     $script:miHeader.Text = "handoff: $(Get-HoLastLine)"
                 }

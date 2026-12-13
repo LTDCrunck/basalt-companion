@@ -280,6 +280,13 @@ function Get-Wv2State {
         $machineMem = @{ ramUsed = [math]::Round($fb.ramUsed, 2); ramTotal = $fb.ramTotal; vramUsed = [math]::Round($fb.vramGiB, 2); vramTotal = $fb.vramTotalGiB; gpuPct = $fb.gpuPct }
     }
 
+    # M10 (2026-12-13 wave 4): GPU thermal/power from the worker's nvidia-smi probe
+    # (null on GPU-less hosts). The page appends "GPU 67 C / 210 W" to the meta line.
+    $thermal = $null
+    if ($script:thermal -and ($null -ne $script:thermal.gpuTempC -or $null -ne $script:thermal.gpuPowerW)) {
+        $thermal = @{ gpuTempC = $script:thermal.gpuTempC; gpuPowerW = $script:thermal.gpuPowerW }
+    }
+
     $act = $null
     if (-not $down -and $s.activity) {
         $srv = $null; $q = $null; $fl = $null
@@ -313,6 +320,7 @@ function Get-Wv2State {
         opInfo    = $opInfo
         rates     = @{ decode = $dec; prefill = $pre; acc = $acc; hit = $hit; expertHit = $script:expertHit }
         mem       = $machineMem
+        thermal   = $thermal
         act       = $act
         counts    = @{ gapToday = [int]$script:gapToday; ramToday = [int]$script:ramToday }
         kv        = $kv

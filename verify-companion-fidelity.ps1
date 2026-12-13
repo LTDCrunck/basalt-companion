@@ -87,7 +87,7 @@ catch { Write-Host "  note: SetHighDpiMode failed: $($_.Exception.Message)" }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 Write-Host "== 3. dot-source modules (entry order, timers skipped) =="
-foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'disk', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'tray')) {
+foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'disk', 'events', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'tray')) {
     try { . (Join-Path $RepoRoot "modules\$m.ps1"); Write-Host "  sourced: $m" }
     catch { Assert $false "dot-source $m`: $($_.Exception.Message)" }
 }

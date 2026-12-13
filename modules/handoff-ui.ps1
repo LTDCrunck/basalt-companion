@@ -15,6 +15,10 @@ function Start-Handoff([string]$direction, [switch]$leaveDown, [string]$baseConf
     if ($script:op) { Toast 'Companion' 'Another operation is already running.' 'Warning'; return }
     if (-not (Test-Path $HandoffPs1)) { Toast 'Companion' "handoff runner missing: $HandoffPs1" 'Error'; return }
     if (-not (Confirm-DiskSpace "the $direction handoff")) { return }   # M7 disk guard (wave 3)
+    # M5: one correlation GUID per handoff episode - handoff.result / handoff.stuck
+    # (timers.ps1 op-watch) carry the SAME corr, so the episode is traceable.
+    $script:hoCorr = (New-Guid).ToString('N')
+    Write-Event 'ui' 'handoff.start' @{ direction = $direction; baseConfig = [string]$baseConfig; fromProfile = [string]$fromProfile; leaveDown = [bool]$leaveDown } $script:hoCorr
     if (Test-Path $HoResultFile) { Remove-Item $HoResultFile -Force -ErrorAction SilentlyContinue }
     if ($direction -eq 'ToBasalt') { Set-BasaltDefaultOrder }   # handoff.ps1 launches run-basalt.ps1: default model must be models[0]
     $hoArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HandoffPs1, '-Direction', $direction)
