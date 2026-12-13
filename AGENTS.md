@@ -51,7 +51,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        Get-HealthNew + one-toast-per-episode Get-BurstMessage, serve/
                        launcher counts, daily CSV aggregates; publishes FULL-STATE
                        snapshots (seq'd, queue cleared if the UI stops draining >40)
-                       through a ConcurrentQueue; Ctl keys: mode/op/cancel/pollNow
+                       through a ConcurrentQueue; Ctl keys: mode/op/cancel/pollNow.
+                       Engine-log cache root is a $Cfg seam since M1 (EngineCacheRoot,
+                       defaults to ~/.cache/basalt) so the contract harness can stub
+                       discovery; strata serve-line acc = accepted/of (the pre-M1 code
+                       read a 6th nonexistent $Matches group -> Infinity)
   dashboard.ps1        classic WinForms dashboard window: cached-bitmap charts
                        (Catmull-Rom splines, gradient fills, gridlines, hover callouts;
                        palette-cached pens/brushes/fonts - callers must NOT dispose
@@ -97,15 +101,18 @@ lib\webview2\          vendored Microsoft.Web.WebView2 managed DLLs + WebView2Lo
 register-watchdog.ps1  idempotent registration of the 'Basalt Companion Watchdog'
                        scheduled task (5-min repetition, watchdog -Once) (49)
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
-verify-companion-binder.ps1
-                       the three verification harnesses (40 + 34 + 7 checks);
+verify-companion-binder.ps1 / verify-companion-worker.ps1
+                       the four verification harnesses (40 + 34 + 7 + 49 checks);
                        $PSScriptRoot-based paths with a fixed-path fallback (run
                        from any checkout or a loose copy - both directions
                        verified); fidelity renders PNGs into %TEMP%\opencode. The
                        binder harness (M11) pins the compiled-handler workaround
-                       patterns - see Pitfalls; run it after any pwsh update.
+                       patterns - see Pitfalls; run it after any pwsh update. The
+                       worker harness (M1+M6) dot-sources the real worker.ps1
+                       (cancel pre-set) and pins the log-parsing contracts + health/
+                       burst goldens against fixtures recorded from engine 0.7.3.
 .github\workflows\verify.yml
-                       CI gate (M2): all three harnesses on every push/PR
+                       CI gate (M2): all four harnesses on every push/PR
                        (windows-latest). DORMANT until the repo gets a GitHub
                        remote; until then run them by hand (commands in the file)
 start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File
@@ -283,6 +290,13 @@ stalls while the status HTTP call timed out) drove a rework in two tiers:
   pins this class (hard checks on the working patterns under a compiled handler, soft
   notes on the current regression status) - also note: a bare `$pass++` inside a
   function creates a LOCAL copy; `$script:`-qualify harness counters.
+- **Member access does NOT expand inside double-quoted strings.** `"$Cfg.HoEngineLog"`
+  interpolates `$Cfg` (its ToString) + the literal text `.HoEngineLog` - it wrote a file
+  literally named `System.Collections.Hashtable.HoEngineLog` in the CWD before the
+  worker harness caught it (2026-12-13). Use `"$($Cfg.HoEngineLog)"` or pass the
+  variable / hashtable lookup directly. Related: assigning a NOT-yet-existing property
+  on a PSCustomObject throws - build the object with all properties up front or use
+  Add-Member.
 - **New-Object generic type names MUST be quoted**: `New-Object
   'System.Collections.Concurrent.ConcurrentDictionary[string,object]'` - unquoted, the
   comma inside the generic argument list parses as an argument separator (the resulting
@@ -329,8 +343,15 @@ The 2026-12-13 MoSCoW wave 1 (reference plan: `C:\Users\<user>\.opencode\plan\
 basalt-companion-moscow-2026-12-13.md`) landed as `ba46671` (M4 state schema
 versioning + daily snapshots), `e81fef0` (M11 binder guard harness) and `b11ef9e`
 (M2 CI workflow + portable harness paths); all three harnesses green on it (40+34+7).
-The CI workflow activates when the repo gets a GitHub remote. Next: wave 2 - M1
-engine-log parser contract tests + M6 health-model golden tests.
+The CI workflow activates when the repo gets a GitHub remote. The wave 2 pair landed
+as `46dfbf3` (M1+M6): verify-companion-worker.ps1 (49 checks) pins the worker's
+parser + health/burst/sample-derivation contracts against engine-0.7.3 fixtures and
+FOUND + FIXED a real bug - the Strata serve-line acc read a 6th nonexistent
+$Matches group (Infinity); it is now accepted/of. Findings flagged for wave 3/4:
+engine RAM-warning lines carry NO timestamp, so ramEvents stays empty and the
+"RAM warning in last 10 min" trigger can never fire (the free-RAM trigger covers
+RAM pressure today). Harness suite now 40+34+7+49; CI runs all four. Next: wave 3 -
+M12 pre-write config validation + M7 disk-space guard.
 
 ## Related
 
