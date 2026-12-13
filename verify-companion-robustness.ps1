@@ -7,6 +7,8 @@
 #   (iii) atomic config writes (Set-BasaltQwen4Alias / Set-BasaltKv /
 #         Set-BasaltDefaultOrder): no-BOM UTF-8, parse back, correct content
 #   (iv)  CLog rotation at >5 MB (bonus, verifies the logging.ps1 change)
+#   (v)   state schema versioning (M4, 2026-12-13): v1->v2 migration, schema
+#         validation routes through .bad + reseed, daily snapshot rotation
 # Run:  pwsh -NoProfile -STA -File C:\Users\<user>\AppData\Local\Temp\opencode\verify-companion-robustness.ps1
 # Exit: 0 = all green, 1 = at least one failure (test artifacts kept for inspection).
 
@@ -158,6 +160,40 @@ Check (Test-Path "$LogFile.1") 'companion.log.1 created by rotation'
 Check ((Get-Item $LogFile).Length -lt 4096) 'fresh companion.log is small again'
 Check ((Get-Content $LogFile -Raw) -match 'rotated') 'rotation logged via CLog'
 Check ((Get-Content $LogFile -Raw) -match 'rotation probe line') 'the triggering line landed in the fresh log'
+Write-Host ''
+
+# ---------- (v) state schema versioning + migration + daily snapshots (M4) ----------
+Write-Host 'Test (v): state schema versioning, migration, validation, daily snapshots'
+# (a) v1 file (valid JSON, no schemaVersion) migrates up on load
+@{ mode = 'basalt'; modeSince = $null; strataProfile = 'iq3_s-256k'; basaltAliasHolder = ''; lastActiveModel = '' } |
+    ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile
+$stV1 = Load-State
+Check ($stV1.schemaVersion -eq 2) 'v1 file (no schemaVersion) migrates to schemaVersion 2'
+Check ($stV1.mode -eq 'basalt' -and $stV1.strataProfile -eq 'iq3_s-256k') 'migration preserves existing values'
+Check ((Test-StateSchema $stV1).Count -eq 0) 'migrated v1 state passes schema validation'
+# (b) structurally valid but schema-invalid JSON -> .bad copy + reseed (same path as corrupt)
+'{"mode": 42, "engine": "not-an-object"}' | Set-Content -Path $StateFile -NoNewline
+$stBad = Load-State
+Check ($stBad.mode -eq 'basalt') 'schema-invalid state (mode=42) reseeds with mode=basalt'
+Check ($stBad.schemaVersion -eq 2) 'reseed carries schemaVersion 2'
+$badV = @(Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue)
+Check (($badV | Where-Object { (Get-Content $_.FullName -Raw) -match '"mode": 42' }).Count -ge 1) 'the schema-invalid content was kept as a .bad copy'
+# (c) Save-State keeps ONE daily snapshot per day (state.json.daily-<yyyyMMdd>), 7 newest kept
+$today = Get-Date -Format 'yyyyMMdd'
+$dailyPath = "$StateFile.daily-$today"
+if (Test-Path $dailyPath) { Remove-Item $dailyPath -Force }   # test (i)'s save may have created one
+foreach ($d in @('20260101','20260102','20260103','20260104','20260105','20260106','20260107','20260108','20260109')) {
+    Set-Content -Path "$StateFile.daily-$d" -Value 'old snapshot' -NoNewline
+}
+Save-State
+Check (Test-Path $dailyPath) 'daily snapshot created on first save of the day'
+$dailies = @(Get-ChildItem "$StateFile.daily-*" -ErrorAction SilentlyContinue)
+Check ($dailies.Count -eq 7) 'daily snapshots pruned to the 7 newest'
+Check (-not ($dailies | Where-Object { $_.Name -match '2026010[123]$' })) 'oldest daily snapshots pruned'
+# a second Save-State the same day must not re-snapshot (count stays 7)
+Save-State
+$dailies2 = @(Get-ChildItem "$StateFile.daily-*" -ErrorAction SilentlyContinue)
+Check ($dailies2.Count -eq 7) 'second save same day: snapshot count unchanged'
 Write-Host ''
 
 # ---------- summary ----------

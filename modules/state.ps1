@@ -33,24 +33,73 @@ $Col = @{
 }
 
 # ---------- state ----------
+# Schema versioning (M4, 2026-12-13 MoSCoW wave 1): bump $script:StateSchemaVersion
+# whenever the shape of state.json changes. Load-State migrates older files up to it
+# (the per-property defaults are the v0->v1 history; the schemaVersion marker itself
+# is v1->v2) and Test-StateSchema rejects JSON that parses but breaks the types
+# production dereferences - both route through the .bad + reseed path below.
+# Save-State additionally keeps ONE daily snapshot (state.json.daily-<yyyyMMdd>,
+# 7 newest kept) so a valid-but-wrong commit is recoverable too: the .bad copies
+# only fire on files that stopped parsing.
+$script:StateSchemaVersion = 2
+
+function Set-StateField($st, [string]$name, $value) {
+    # Assign-or-add (Add-Member -Force). Named Set-StateField to stay distinct from
+    # the robustness harness's own Set-StateProp helper (dot-sourcing shares scope).
+    if ($st.PSObject.Properties[$name]) { $st.$name = $value }
+    else { $st | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force }
+}
+function Migrate-State($st) {
+    # v0 -> v1: older state.json files have no mode / model-selector properties.
+    if (-not $st.PSObject.Properties['mode'])          { Set-StateField $st 'mode' 'basalt' }
+    if (-not $st.PSObject.Properties['modeSince'])     { Set-StateField $st 'modeSince' $null }
+    # model selector: which Strata base profile the last handoff served, and which
+    # Basalt entry answers as the pinned chat ID ('' = the official pack's internal name)
+    if (-not $st.PSObject.Properties['strataProfile'])     { Set-StateField $st 'strataProfile' 'iq3_s-256k' }
+    if (-not $st.PSObject.Properties['basaltAliasHolder']) { Set-StateField $st 'basaltAliasHolder' '' }
+    # default model (issue #5, 2026-12-09): the last-active Basalt entry, tracked from the
+    # poll tick + the Models menu. '' = fall back to the alias holder (the chat's pinned pack).
+    if (-not $st.PSObject.Properties['lastActiveModel'])   { Set-StateField $st 'lastActiveModel' '' }
+    # v1 -> v2 (M4): the explicit schema marker. Missing or unparseable values migrate
+    # up; future shape changes add a branch here + bump $script:StateSchemaVersion.
+    $sv = 0
+    if ($st.PSObject.Properties['schemaVersion']) { try { $sv = [int]$st.schemaVersion } catch { $sv = 0 } }
+    if ($sv -lt $script:StateSchemaVersion) { Set-StateField $st 'schemaVersion' $script:StateSchemaVersion }
+}
+function Test-StateSchema($st) {
+    # Returns a list of human-readable problems (empty = schema-valid). Deliberately
+    # LENIENT about optional blocks (engine/packs may be absent on a fresh file) and
+    # strict about the types production code dereferences.
+    $issues = New-Object System.Collections.Generic.List[string]
+    if (-not $st.PSObject.Properties['mode'] -or $st.mode -isnot [string]) { $issues.Add('mode must be a string') }
+    if ($st.PSObject.Properties['modeSince'] -and $null -ne $st.modeSince -and $st.modeSince -isnot [string]) { $issues.Add('modeSince must be a string or null') }
+    foreach ($opt in @('strataProfile', 'basaltAliasHolder', 'lastActiveModel')) {
+        if ($st.PSObject.Properties[$opt] -and $null -ne $st.$opt -and $st.$opt -isnot [string]) { $issues.Add("$opt must be a string or null") }
+    }
+    if ($st.PSObject.Properties['schemaVersion']) {
+        try { $null = [int]$st.schemaVersion } catch { $issues.Add('schemaVersion must be an integer') }
+    }
+    foreach ($obj in @('engine', 'packs')) {
+        if ($st.PSObject.Properties[$obj] -and $null -ne $st.$obj -and $st.$obj -isnot [System.Management.Automation.PSCustomObject]) {
+            $issues.Add("$obj must be a JSON object")
+        }
+    }
+    return $issues
+}
 function Load-State {
     if (Test-Path $StateFile) {
         try {
             $st = Get-Content $StateFile -Raw | ConvertFrom-Json
-            # migration-safe: older state.json files have no mode
-            if (-not $st.PSObject.Properties['mode'])      { $st | Add-Member -NotePropertyName mode      -NotePropertyValue 'basalt' }
-            if (-not $st.PSObject.Properties['modeSince']) { $st | Add-Member -NotePropertyName modeSince -NotePropertyValue $null }
-            # model selector: which Strata base profile the last handoff served, and which
-            # Basalt entry answers as the pinned chat ID ('' = the official pack's internal name)
-            if (-not $st.PSObject.Properties['strataProfile'])     { $st | Add-Member -NotePropertyName strataProfile     -NotePropertyValue 'iq3_s-256k' }
-            if (-not $st.PSObject.Properties['basaltAliasHolder']) { $st | Add-Member -NotePropertyName basaltAliasHolder -NotePropertyValue '' }
-            # default model (issue #5, 2026-12-09): the last-active Basalt entry, tracked from the
-            # poll tick + the Models menu. '' = fall back to the alias holder (the chat's pinned pack).
-            if (-not $st.PSObject.Properties['lastActiveModel']) { $st | Add-Member -NotePropertyName lastActiveModel -NotePropertyValue '' }
+            if ($null -eq $st) { throw 'state.json root is null' }
+            if ($st -isnot [System.Management.Automation.PSCustomObject]) { throw "state.json root is not a JSON object ($($st.GetType().Name))" }
+            Migrate-State $st
+            $issues = Test-StateSchema $st
+            if ($issues.Count -gt 0) { throw "state.json schema invalid: $($issues -join '; ')" }
             return $st
         } catch {
-            # Corrupt file: keep a timestamped .bad copy BEFORE reseeding (only the 3
-            # newest .bad files survive), so a bad engine write is never lost.
+            # Corrupt OR schema-invalid file: keep a timestamped .bad copy BEFORE
+            # reseeding (only the 3 newest .bad files survive), so a bad engine write
+            # is never lost.
             $errMsg = $_.Exception.Message
             try {
                 $bad = "$StateFile.bad-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
@@ -66,6 +115,7 @@ function Load-State {
     $fnLocal = $null
     if (Test-Path $FnSeedFile) { $fnLocal = (Get-Content $FnSeedFile -Raw).Trim() }
     [PSCustomObject]@{
+        schemaVersion = $script:StateSchemaVersion
         mode = 'basalt'; modeSince = $null
         engine = [PSCustomObject]@{ installed = $null; latest = $null; notified = $null; url = $null }
         packs  = [PSCustomObject]@{
@@ -76,6 +126,15 @@ function Load-State {
 }
 function Save-State {
     try {
+        # Daily snapshot BEFORE the overwrite (M4): at most one per calendar day,
+        # 7 newest kept. See the schema-versioning note above.
+        $daily = "$StateFile.daily-$(Get-Date -Format 'yyyyMMdd')"
+        if (-not (Test-Path $daily) -and (Test-Path $StateFile)) {
+            Copy-Item -Path $StateFile -Destination $daily -Force
+            Get-ChildItem "$StateFile.daily-*" -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending | Select-Object -Skip 7 |
+                ForEach-Object { Remove-Item $_.FullName -Force }
+        }
         $json = $script:state | ConvertTo-Json -Depth 8
         # Atomic write: tmp file + Move-Item (a same-volume rename), so a crash or a
         # power loss mid-write can never leave a half-written state.json. Written

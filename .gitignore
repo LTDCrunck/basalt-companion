@@ -10,3 +10,4 @@ analytics/
 # watchdog / state hardening runtime artifacts
 .exited
 state.json.bad-*
+state.json.daily-*
