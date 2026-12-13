@@ -28,7 +28,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        (companion.log.1/.2/.3) (29)
   state.ps1            palette (fidelity-refined, additive chip/border keys), atomic
                        state.json load/save (.bad copies on corrupt, pruned to 3),
-                       all $script: runtime vars (128)
+                       schema versioning (M4: schemaVersion=2 - Migrate-State +
+                       Test-StateSchema; JSON that parses but breaks the schema
+                       routes through .bad + reseed) + daily snapshots
+                       (state.json.daily-<yyyyMMdd>, 7 kept), all $script: runtime
+                       vars (128)
   analytics.ps1        CSV sample persistence: daily analytics\ files, 14-day
                        retention; hooks Add-Sample (57)
   process-tree.ps1     serve-tree/launcher process discovery + stop/start (60)
@@ -92,13 +96,24 @@ lib\webview2\          vendored Microsoft.Web.WebView2 managed DLLs + WebView2Lo
                        prepended by dashboard-wv2.ps1 - DllImport probes PATH)
 register-watchdog.ps1  idempotent registration of the 'Basalt Companion Watchdog'
                        scheduled task (5-min repetition, watchdog -Once) (49)
-verify-companion-robustness.ps1 / verify-companion-fidelity.ps1
-                       the two verification harnesses (30 + 34 checks); absolute
-                       paths inside, render PNGs into %TEMP%\opencode
+verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
+verify-companion-binder.ps1
+                       the three verification harnesses (40 + 34 + 7 checks);
+                       $PSScriptRoot-based paths with a fixed-path fallback (run
+                       from any checkout or a loose copy - both directions
+                       verified); fidelity renders PNGs into %TEMP%\opencode. The
+                       binder harness (M11) pins the compiled-handler workaround
+                       patterns - see Pitfalls; run it after any pwsh update.
+.github\workflows\verify.yml
+                       CI gate (M2): all three harnesses on every push/PR
+                       (windows-latest). DORMANT until the repo gets a GitHub
+                       remote; until then run them by hand (commands in the file)
 start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File
-state.json             committed state: mode, modeSince, engine installed/latest/notified,
-                       pack SHAs (local/published/notified), strataProfile,
-                       basaltAliasHolder, lastActiveModel
+state.json             committed state: schemaVersion, mode, modeSince, engine
+                       installed/latest/notified, pack SHAs (local/published/
+                       notified), strataProfile, basaltAliasHolder,
+                       lastActiveModel (plus .bad-*/daily-* runtime copies,
+                       gitignored)
 companion.log          companion's own log (append-only)
 handoff.log            handoff runner progress log
 handoff-result.json    handoff outcome — the truth (see pitfalls)
@@ -213,7 +228,13 @@ additive and a failed write only degrades to a Log-Throttled line. Tray menu:
   companion down until the next start clears the marker.
 - Atomic writes: state.json, basalt_config.json and the Strata launch configs are written
   tmp + Move-Item (same-volume rename, UTF-8 no BOM). A corrupt state.json is copied to
-  state.json.bad-<yyyyMMdd-HHmmss> (3 newest kept) before reseeding.
+  state.json.bad-<yyyyMMdd-HHmmss> (3 newest kept) before reseeding. Since the M4 pass
+  (2026-12-13) state.json also carries a schemaVersion marker: Migrate-State upgrades
+  older files (v1 -> v2 adds the marker; the per-property defaults are the v0 -> v1
+  history), Test-StateSchema rejects JSON that parses but breaks the types production
+  dereferences (both route through the .bad + reseed path), and Save-State keeps ONE
+  daily snapshot per day (state.json.daily-<yyyyMMdd>, 7 newest) so a valid-but-wrong
+  commit is recoverable too.
 - companion.log rotates at >5 MB. Poll cadence adapts: 2 s while an operation
   (handoff/restart/stop) runs, 10 s idle; status timeout 2 s; nvidia-smi fallback cached
   10 s so fast-poll never spawn-storms.
@@ -258,7 +279,10 @@ stalls while the status HTTP call timed out) drove a rework in two tiers:
   binder regression in PSEnumerableBinder.MaybeDebase - reproduced on this box
   2026-12-13). Enumerate a `List<T>` with `foreach ($x in $list)` or copy it first with
   `$list.ToArray()`; arrays and `@($arrayFromJson)` are fine. This bit the web push path
-  (`@($script:samples)`); the fix pattern is `.ToArray()`.
+  (`@($script:samples)`); the fix pattern is `.ToArray()`. `verify-companion-binder.ps1`
+  pins this class (hard checks on the working patterns under a compiled handler, soft
+  notes on the current regression status) - also note: a bare `$pass++` inside a
+  function creates a LOCAL copy; `$script:`-qualify harness counters.
 - **New-Object generic type names MUST be quoted**: `New-Object
   'System.Collections.Concurrent.ConcurrentDictionary[string,object]'` - unquoted, the
   comma inside the generic argument list parses as an argument separator (the resulting
@@ -283,7 +307,7 @@ stalls while the status HTTP call timed out) drove a rework in two tiers:
 - `companion.log` rotates at >5 MB (kept as .1/.2/.3, pruned); `handoff.log` is still
   append-only and small.
 
-## Current status (2026-12-09)
+## Current status (2026-12-13)
 
 Engine **0.7.3 installed and running** (applied 2026-12-12 ~23:57; pre-update files kept
 as `serve.bak-0.7.2` / `docs.bak-0.7.2` / `tools.bak-0.7.2` / `bin\*.exe.bak-0.7.2`;
@@ -300,6 +324,13 @@ recency-weighted health with a visible `healthWhy`, cached-bitmap charts, WebVie
 classic fallback, today-binned timeline, fire-and-forget toast) is the CURRENT tree:
 both harnesses green on it (30+34) and the live companion shows the web dashboard
 receiving real state pushes (`wv2:` log lines, DEGRADED-chip reason subline).
+
+The 2026-12-13 MoSCoW wave 1 (reference plan: `C:\Users\<user>\.opencode\plan\
+basalt-companion-moscow-2026-12-13.md`) landed as `ba46671` (M4 state schema
+versioning + daily snapshots), `e81fef0` (M11 binder guard harness) and `b11ef9e`
+(M2 CI workflow + portable harness paths); all three harnesses green on it (40+34+7).
+The CI workflow activates when the repo gets a GitHub remote. Next: wave 2 - M1
+engine-log parser contract tests + M6 health-model golden tests.
 
 ## Related
 
