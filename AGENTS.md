@@ -36,6 +36,12 @@ modules\               dot-sourced into the entry script's scope, so the $script
   analytics.ps1        CSV sample persistence: daily analytics\ files, 14-day
                        retention; hooks Add-Sample (57)
   process-tree.ps1     serve-tree/launcher process discovery + stop/start (60)
+  disk.ps1             M7 disk-space guard (2026-12-13 wave 3): Get-FreeDiskGiB +
+                       Confirm-DiskSpace confirm-gate ($script:DiskGuardMinGiB = 10,
+                       overrideable; the prompt is its own stubbable function) in
+                       front of Start-Handoff / Restart-BasaltForConfig / the tray
+                       Start+Restart handlers; the op-watch follow-through
+                       Start-Launcher is deliberately NOT gated (no double dialogs)
   status.ps1           UI-side projection ONLY since the 2026-12-13 UI-thread split:
                        Update-FromSnapshot applies the worker snapshot to the display
                        state (the only writer of it); Set-Mode + formatters (110)
@@ -73,7 +79,10 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        protocol; ?mock=1 previews standalone
   models.ps1           model-selector tables + Basalt/Strata selection logic +
                        60 s model-switch debounce ($ModelSwitchCooldownSec) (305)
-  kv.ps1               KV presets, config writers (atomic), fine-tune window (251)
+  kv.ps1               KV presets, config writers (atomic; M12 pre-write validation:
+                       Test-KvPresetInputs + Assert-BasaltConfigShape /
+                       Assert-StrataConfigShape throw BEFORE the write - the file
+                       stays untouched on rejection), fine-tune window (251)
   handoff-ui.ps1       handoff result tail, Start-Handoff, base-config lookup (45)
   tray.ps1             tray icon (multi-size ICO), toast (WinRT via a hidden 5.1
                        subprocess, FIRE-AND-FORGET since 2026-12-13 - no WaitForExit
@@ -245,6 +254,13 @@ additive and a failed write only degrades to a Log-Throttled line. Tray menu:
 - companion.log rotates at >5 MB. Poll cadence adapts: 2 s while an operation
   (handoff/restart/stop) runs, 10 s idle; status timeout 2 s; nvidia-smi fallback cached
   10 s so fast-poll never spawn-storms.
+- Disk-space guard (M7, 2026-12-13): modules\disk.ps1 measures free space on the
+  volume holding $Dir; below $script:DiskGuardMinGiB (10 GiB) an overrideable
+  confirm gates the server-(re)start ENTRY points (Start-Handoff,
+  Restart-BasaltForConfig, tray Start/Restart). An unreadable measurement degrades
+  to a pass + throttled log line. Pre-write config validation (M12) throws on
+  unknown KV presets / out-of-range context / malformed or duplicate model entries
+  BEFORE any config write.
 
 ## UI-thread split + health model (2026-12-13)
 
@@ -350,8 +366,12 @@ FOUND + FIXED a real bug - the Strata serve-line acc read a 6th nonexistent
 $Matches group (Infinity); it is now accepted/of. Findings flagged for wave 3/4:
 engine RAM-warning lines carry NO timestamp, so ramEvents stays empty and the
 "RAM warning in last 10 min" trigger can never fire (the free-RAM trigger covers
-RAM pressure today). Harness suite now 40+34+7+49; CI runs all four. Next: wave 3 -
-M12 pre-write config validation + M7 disk-space guard.
+RAM pressure today). Harness suite now 40+34+7+49; CI runs all four. The wave 3
+pair landed as `ec69323` (M12+M7): modules\disk.ps1 (the confirm-gate described
+under Resilience) + pre-write validation in every config writer; the robustness
+harness grew test (vi)/(vii). Suite now 55+34+49+7 (145), all green. Next: wave 4 -
+M5 structured JSONL event log + M10 thermal/power signals (including the
+RAM-line-timestamp finding).
 
 ## Related
 
