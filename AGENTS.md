@@ -598,6 +598,15 @@ landed:
   `%LOCALAPPDATA%\Strata`. This is a single-machine tool, not portable.
 - `companion.log` rotates at >5 MB (kept as .1/.2/.3, pruned); `handoff.log` is still
   append-only and small.
+- **Get-Acl's FileSystemAccessRule adapter is BROKEN inside a `[powershell]::Create()`
+  runspace** (the worker's context, worker-host.ps1): `.Access` returns rules with a
+  NULL IdentityReference and blank AccessControlType/FileSystemRights (verified
+  2026-12-14), so an ACL check written against those properties reports a FALSE
+  negative there while working fine in a full `pwsh -File` process (the doctor, the
+  harness). The gateway module's Test-GatewayTokenAcl therefore falls back to
+  `icacls` (native, adapter-independent) when it detects the broken adapter. Any new
+  worker-side ACL code must not trust Get-Acl's rule properties - use icacls, or
+  detect the null IdentityReference first.
 
 ## Current status (2026-12-14)
 
