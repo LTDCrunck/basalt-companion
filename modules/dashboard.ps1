@@ -661,9 +661,46 @@ function Get-GatewayHeadTxt {
     # Wave A (G2): one 'remote: <verdict>' phrase for the dashboard head. The composite
     # verdict is projected by status.ps1 from the worker's probe ($script:gatewayState);
     # $null until the first probe -> 'pending', never throws (the head runs from load).
+    # Wave B (S1+S2): append today's remote-access analytics (remoteToday/localToday/
+    # unauth401/lastRemoteAgo) and the tailnet peer line - $script:gatewayAccess /
+    # $script:gatewayPeers are $null until the worker's first probe (omit, never throw).
+    # Get-SnapField/Get-OptInt (handoff-ui.ps1) are the one tolerant field pattern.
     $g = $script:gatewayState
-    if (-not $g -or -not $g.verdict) { return 'remote: pending' }
-    return "remote: $($g.verdict)"
+    $txt = if (-not $g -or -not $g.verdict) { 'remote: pending' } else { "remote: $($g.verdict)" }
+    $ga = $script:gatewayAccess
+    if ($ga) {
+        $rt = Get-OptInt (Get-SnapField $ga 'remoteToday')
+        $lt = Get-OptInt (Get-SnapField $ga 'localToday')
+        $u4 = Get-OptInt (Get-SnapField $ga 'unauth401')
+        $txt += "  -  remote today $(if ($null -ne $rt) { $rt } else { '-' }), local today $(if ($null -ne $lt) { $lt } else { '-' }), 401s $(if ($null -ne $u4) { $u4 } else { '-' })"
+        $lra = Get-SnapField $ga 'lastRemoteAgo'
+        if ($lra) { $txt += "  -  last remote $lra" }
+    }
+    $gp = $script:gatewayPeers
+    if ($gp) {
+        $pn = New-Object System.Collections.Generic.List[string]
+        foreach ($p in $gp) {
+            if (-not $p) { continue }
+            $dn = [string](Get-SnapField $p 'dnsName')
+            if (-not $dn) { $dn = '?' }
+            $di = $dn.IndexOf('.')
+            if ($di -gt 0) { $dn = $dn.Substring(0, $di) }
+            $pon = Get-SnapField $p 'online'
+            $pn.Add("$dn $(if ($null -ne $pon -and $pon) { 'online' } else { 'offline' })")
+        }
+        if ($pn.Count -gt 0) {
+            # NB: ToArray, NOT @() - the MaybeDebase binder regression (AGENTS.md
+            # Pitfalls) bites @($list) inside compiled handlers, and the head runs
+            # from the poll-tick handler.
+            $arr = $pn.ToArray()
+            $take = [math]::Min(3, $arr.Count)
+            $shown = New-Object System.Collections.Generic.List[string]
+            for ($i = 0; $i -lt $take; $i++) { $shown.Add($arr[$i]) }
+            $moreTxt = if ($arr.Count -gt 3) { ", +$($arr.Count - 3) more" } else { '' }
+            $txt += "  -  peers: $($shown -join ', ')$moreTxt"
+        }
+    }
+    return $txt
 }
 function Update-DashboardHead {
     if (-not $script:dashboard -or -not $script:dashboard.Visible) { return }
@@ -674,7 +711,10 @@ function Update-DashboardHead {
         $script:lblHead1.Text = "Handoff in progress ($script:hoDirection) - the server is switching; this can take several minutes"
         $script:lblHead1.ForeColor = $Col.amber
         $script:lblHead2.Text = (Get-HoLastLine)
-        $script:lblHead3.Text = "Charts keep sampling; they resume when the new backend answers on port 8081.  -  $(Get-GatewayHeadTxt)"
+        # Wave B S6: the remote/local in-flight split rides the head ('' until the
+        # gateway probe lands - the label never changes shape before the data exists).
+        $hoSplit = Get-HoRemoteSplitTxt
+        $script:lblHead3.Text = "Charts keep sampling; they resume when the new backend answers on port 8081.  -  $(Get-GatewayHeadTxt)$(if ($hoSplit) { "  -  $hoSplit" } else { '' })"
         return
     }
     if (-not $script:statusOk) {

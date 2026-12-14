@@ -95,6 +95,12 @@ $script:pollTimer.Add_Tick({
         }
         # keep the worker's cadence in step with operations (2 s while one runs)
         try { if ($script:workerCtl) { $script:workerCtl['op'] = [bool]$script:op } } catch {}
+        # Wave B S4: the worker process carries its OWN $script:GatewayWanted (its
+        # gateway.ps1 load); GC's probe reads $Ctl['gatewayWanted']. The per-tick
+        # mirror keeps the two in step across toggles, worker respawns and companion
+        # restarts - the marker-backed UI copy (tray.ps1) is the source of truth.
+        # A dictionary set every 2 s costs microseconds; it must never throw.
+        try { if ($script:workerCtl) { $script:workerCtl['gatewayWanted'] = $(if ($null -ne $script:GatewayWanted) { [bool]$script:GatewayWanted } else { $true }) } } catch {}
         # Wave A (G4): the gateway-restart runner writes gateway-restart-result.json and
         # exits (fire-and-forget - the STA thread never blocks; the handoff pattern). One
         # correlation GUID from gateway.restart through gateway.restart.result/.stuck.
@@ -119,6 +125,43 @@ $script:pollTimer.Add_Tick({
                 }
             } catch { Log-Throttled 'gateway restart watch' $_.Exception.Message }
         }
+        # Wave B (S3): the token-rotation runner writes gateway-rotate-result.json and
+        # exits (fire-and-forget; the same pattern as the gateway restart above). One
+        # correlation GUID from token.rotate through token.rotated / token.rotate.failed.
+        # On success the NEW token is surfaced: read from the token file (the result
+        # file carries only the fingerprint - secrets stay out of the repo directory),
+        # copied to the clipboard and shown with the client-apiKey reminder
+        # (Show-TokenRotated in tray.ps1 - modal; the tick resumes when it closes).
+        if ($script:gwRotateCorr) {
+            try {
+                $grf2 = Join-Path $Dir 'gateway-rotate-result.json'
+                $grElapsed = ((Get-Date) - $script:gwRotateT0).TotalSeconds
+                if ((Test-Path $grf2) -and ((Get-Item $grf2).LastWriteTime -ge $script:gwRotateT0.AddSeconds(-2))) {
+                    try {
+                        $grot = Get-Content $grf2 -Raw | ConvertFrom-Json
+                        if ($grot.ok) {
+                            Write-Event 'ui' 'token.rotated' @{ fingerprint = [string]$grot.tokenFingerprint; tokenLength = $(if ($null -ne $grot.tokenLength) { [int]$grot.tokenLength } else { 0 }); message = [string]$grot.message } ([string]$script:gwRotateCorr)
+                            $script:gwRotateCorr = ''
+                            try { Remove-Item $grf2 -Force -ErrorAction SilentlyContinue } catch {}
+                            try { Show-TokenRotated } catch { Log-Throttled 'token dialog' $_.Exception.Message }
+                        } else {
+                            Toast 'Gateway' "$($grot.message)" 'Error'
+                            Write-Event 'ui' 'token.rotate.failed' @{ stage = [string]$grot.stage; message = [string]$grot.message } ([string]$script:gwRotateCorr)
+                            $script:gwRotateCorr = ''
+                            try { Remove-Item $grf2 -Force -ErrorAction SilentlyContinue } catch {}
+                        }
+                    } catch {
+                        Toast 'Gateway' "Rotation result unreadable: $($_.Exception.Message) - check C:\Basalt\gateway\basalt-token.txt" 'Error'
+                        Write-Event 'ui' 'token.rotate.failed' @{ message = 'result unreadable' } ([string]$script:gwRotateCorr)
+                        $script:gwRotateCorr = ''
+                    }
+                } elseif ($grElapsed -gt 180) {
+                    Toast 'Gateway' 'No token-rotation result after 3 min - check C:\Basalt\gateway and the tray menu.' 'Error'
+                    Write-Event 'ui' 'token.rotate.failed' @{ elapsedSec = 180 } ([string]$script:gwRotateCorr)
+                    $script:gwRotateCorr = ''
+                }
+            } catch { Log-Throttled 'gateway rotate watch' $_.Exception.Message }
+        }
         # Wave A (G2): one toast per remote-access verdict TRANSITION (the worker emits
         # the gateway.down/up events; this is the surface-side edge - the same one-toast-
         # per-episode pattern as the health/burst toasts). The first observation only
@@ -133,6 +176,24 @@ $script:pollTimer.Add_Tick({
                 $script:gwLastVerdict = $gv
             }
         } catch { Log-Throttled 'gateway verdict edge' $_.Exception.Message }
+        # Wave B (S5): ONE toast per gateway-alert episode. $script:gatewayAlert is
+        # projected by status.ps1 from the worker's snapshot - an INDEPENDENT episode
+        # latch (NOT M3's health engine: gateway-down != health-red, no op-suppression;
+        # the worker fires it when the verdict stays down/degraded past 5 min and
+        # clears it when the verdict recovers). Edge pattern: toast when the message
+        # appears, re-toast only on a NEW message while the episode lasts, and clear
+        # the tracker when it clears so the next episode toasts again. The alert.fire
+        # event + ntfy POST are the worker's (M3 channel); this is the surface-side
+        # toast only - the same one-toast-per-episode pattern as the burst/alert above.
+        try {
+            $gaMsg = if ($script:gatewayAlert) { [string]$script:gatewayAlert } else { $null }
+            if ($gaMsg -and $gaMsg -ne $script:gwAlertLast) {
+                Toast 'Gateway alert' $gaMsg 'Warning'
+                $script:gwAlertLast = $gaMsg
+            } elseif (-not $gaMsg -and $script:gwAlertLast) {
+                $script:gwAlertLast = $null
+            }
+        } catch { Log-Throttled 'gateway alert edge' $_.Exception.Message }
         # Each label pass gets its own catch: a failure degrades that one label, the
         # tick still completes.
         try { Update-MenuLabels } catch { Log-Throttled 'menu labels' $_.Exception.Message }

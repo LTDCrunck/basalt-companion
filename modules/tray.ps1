@@ -234,6 +234,32 @@ function Show-CompanionHealth {
         $gws = 'pending (waiting for the first gateway probe)'
         try { if ($script:gatewayState -and $script:gatewayState.verdict) { $gws = "$($script:gatewayState.verdict)  -  $($script:gatewayState.detail)" } } catch {}
         $lines.Add("gateway          : $gws")
+        # Wave B (S1+S2): the remote-access analytics + tailnet peers ($null until the
+        # worker's first probe -> 'pending', individual fields degrade to '-')
+        try {
+            $ga = $script:gatewayAccess
+            if ($ga) {
+                $rt = Get-OptInt (Get-SnapField $ga 'remoteToday')
+                $lt = Get-OptInt (Get-SnapField $ga 'localToday')
+                $u4 = Get-OptInt (Get-SnapField $ga 'unauth401')
+                $lra = Get-SnapField $ga 'lastRemoteAgo'
+                $lines.Add(("remote traffic  : {0} remote / {1} local today - {2} unauth 401s - last remote {3}" -f $(if ($null -ne $rt) { $rt } else { '-' }), $(if ($null -ne $lt) { $lt } else { '-' }), $(if ($null -ne $u4) { $u4 } else { '-' }), $(if ($lra) { [string]$lra } else { 'never' })))
+            } else { $lines.Add('remote traffic  : pending (waiting for the first gateway probe)') }
+            $gp = $script:gatewayPeers
+            if ($gp) {
+                $pn = New-Object System.Collections.Generic.List[string]
+                foreach ($p in $gp) {
+                    if (-not $p) { continue }
+                    $dn = [string](Get-SnapField $p 'dnsName')
+                    if (-not $dn) { $dn = '?' }
+                    $di = $dn.IndexOf('.')
+                    if ($di -gt 0) { $dn = $dn.Substring(0, $di) }
+                    $pon = Get-SnapField $p 'online'
+                    $pn.Add("$dn $(if ($null -ne $pon -and $pon) { 'online' } else { 'offline' })")
+                }
+                $lines.Add("tailnet peers   : $(if ($pn.Count -gt 0) { $pn -join ', ' } else { 'none reported' })")
+            } else { $lines.Add('tailnet peers   : pending') }
+        } catch { $lines.Add('remote traffic  : - (projection error)') }
         $eng = $script:state.engine
         $lines.Add(("engine version  : installed {0}  latest {1}" -f $(if ($eng.installed) { $eng.installed } else { 'unknown' }), $(if ($eng.latest) { $eng.latest } else { 'unknown' })))
         $lines.Add('')
@@ -245,7 +271,9 @@ function Show-CompanionHealth {
         $f.Text = 'Companion health'
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-        $f.ClientSize = New-Object System.Drawing.Size(420, 300)
+        # 2026-12-14 (Wave B S1+S2): two extra lines (remote traffic + tailnet peers)
+        # - the form grew with them so the button row never overlaps the text.
+        $f.ClientSize = New-Object System.Drawing.Size(420, 332)
         $f.StartPosition = 'CenterScreen'
         $f.ShowInTaskbar = $false
         $lbl = New-Object System.Windows.Forms.Label
@@ -259,7 +287,7 @@ function Show-CompanionHealth {
         $btn = New-Object System.Windows.Forms.Button
         $btn.Text = 'Close'
         $btn.Size = New-Object System.Drawing.Size(84, 26)
-        $btn.Location = New-Object System.Drawing.Point(322, 260)
+        $btn.Location = New-Object System.Drawing.Point(322, 292)
         $btn.Add_Click({ $f.Close() })
         $f.Controls.Add($btn)
         [void]$f.ShowDialog()
@@ -433,6 +461,221 @@ function Start-GatewayRestart([string]$trigger) {
     }
 }
 
+# ---------- gateway token rotation (Wave B S3 - the repo's rotate-token.ps1) ----------
+# rotate-token.ps1 is the ONLY supported rotation path (plan 2026-12-14): it writes
+# the token file, re-grants the user+SYSTEM ACL, restarts caddy via autostart.vbs and
+# verifies the new token with curl. The companion never re-implements it - it spawns
+# it in a HIDDEN runner (the gateway-restart pattern: result file + events; the STA
+# thread never blocks) and surfaces the outcome. The raw token NEVER crosses a
+# result-file boundary (the file lives in $Dir - secrets stay out of this repo,
+# ADR-4): the runner records only a fingerprint; on success the UI reads the token
+# file ITSELF for the clipboard + the dialog.
+$script:gwRotateRunnerPs = @'
+# basalt-companion: the hidden token-rotation runner (spawned by Start-GatewayRotate
+# in modules\tray.ps1). All paths arrive via environment variables; writes ONE result
+# JSON (tmp + Move-Item, UTF-8 no BOM) that the UI poll-tick watches. Exit code is
+# always 0 - the result file carries the truth (the handoff/restart convention).
+# The token VALUE never enters the result file: only its fingerprint + length.
+$ErrorActionPreference = 'Continue'
+$rotatePs   = $env:BASALT_GW_ROTATEPS
+$tokenFile  = $env:BASALT_GW_TOKENFILE
+$resultFile = $env:BASALT_GW_RESULT
+$pwshExe    = $env:BASALT_GW_PWSH
+
+$res = [ordered]@{ ok = $false; stage = 'rotate'; message = ''; tokenFingerprint = ''; tokenLength = 0; at = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') }
+function Write-GwResult($r) {
+    try {
+        $tmp = "$resultFile.tmp"
+        [System.IO.File]::WriteAllText($tmp, ($r | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item $tmp $resultFile -Force
+    } catch { }
+}
+
+if (-not $rotatePs -or -not (Test-Path $rotatePs)) {
+    $res.message = "rotate-token.ps1 not found: $rotatePs (is the gateway repo present?)"
+    Write-GwResult $res; exit 0
+}
+
+# Run the repo's script and capture its output. It prints the verification line
+# ('Gateway restarted and accepts the new token.' = success) and then the new token
+# (the token rides the captured output in THIS process only - never the result file).
+$out = & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $rotatePs 2>&1 | Out-String
+$ok = ($out -match 'accepts the new token')
+
+# fingerprint from the token file (the first-4 + length form - the ONLY token
+# representation allowed past this boundary)
+try {
+    if ($tokenFile -and (Test-Path $tokenFile)) {
+        $tok = ([string](Get-Content $tokenFile -Raw)).Trim()
+        if ($tok) {
+            $res.tokenLength = $tok.Length
+            $res.tokenFingerprint = ('{0}... ({1} chars)' -f $tok.Substring(0, [math]::Min(4, $tok.Length)), $tok.Length)
+        }
+    }
+} catch { }
+
+if ($ok) {
+    $res.ok = $true; $res.stage = 'done'
+    $res.message = 'Token rotated - the gateway restarted and accepts the new token.'
+} else {
+    $tail = (($out -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | ')
+    $res.message = "Token rotation did not verify - the token file may hold a token the gateway does not accept. $tail"
+}
+Write-GwResult $res
+exit 0
+'@
+
+function Start-GatewayRotate([string]$trigger) {
+    if ($script:gwRotateCorr) { Toast 'Gateway' 'A token rotation is already in progress.' 'Info'; return }
+    if ($script:gwRestartCorr) { Toast 'Gateway' 'A gateway restart is in progress - wait for it, then rotate.' 'Warning'; return }
+    # Path constants come from the entry script (the Wave A foundation); the fallbacks
+    # keep this usable when they are absent (harnesses, older trees) - the same pattern
+    # as Start-GatewayRestart.
+    $rotatePs   = if ($GatewayRotatePs)   { $GatewayRotatePs }   else { 'D:\_code\basalt-tailnet-gateway\scripts\rotate-token.ps1' }
+    $tokenFile  = if ($GatewayTokenFile)  { $GatewayTokenFile }  else { 'C:\Basalt\gateway\basalt-token.txt' }
+    $resultFile = Join-Path $Dir 'gateway-rotate-result.json'
+    $corr = [guid]::NewGuid().ToString()
+    $script:gwRotateCorr = $corr
+    $script:gwRotateT0 = Get-Date
+    try { Remove-Item $resultFile -Force -ErrorAction SilentlyContinue } catch {}
+    # M5: the action-point event; token.rotated / token.rotate.failed close the episode
+    # (timers.ps1). Detail carries NO token value - paths/triggers only.
+    Write-Event 'ui' 'token.rotate' @{ trigger = [string]$trigger; tokenFile = [string]$tokenFile } $corr
+    try {
+        $runner = Join-Path $env:TEMP ('basalt-gw-rotate-' + [guid]::NewGuid().ToString('N') + '.ps1')
+        [System.IO.File]::WriteAllText($runner, $script:gwRotateRunnerPs, (New-Object System.Text.UTF8Encoding($false)))
+        $env:BASALT_GW_ROTATEPS  = $rotatePs
+        $env:BASALT_GW_TOKENFILE = $tokenFile
+        $env:BASALT_GW_RESULT    = $resultFile
+        $env:BASALT_GW_PWSH      = $PwshExe
+        # FIRE-AND-FORGET (the toast lesson: never WaitForExit on the UI thread)
+        Start-Process -FilePath $PwshExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner) -WindowStyle Hidden | Out-Null
+        Toast 'Gateway' 'Rotating the token - the repo rotate-token.ps1 writes it, restarts the gateway and verifies (~10 s)...' 'Info'
+    } catch {
+        $script:gwRotateCorr = ''
+        Toast 'Gateway' "Could not start the token rotation: $($_.Exception.Message)" 'Error'
+        Write-Event 'ui' 'token.rotate.failed' @{ message = [string]$_.Exception.Message; stage = 'spawn' } $corr
+    }
+}
+
+function Show-TokenRotated {
+    # Surface the NEW token (S3): the token file is the source - the result file
+    # deliberately carries only the fingerprint (secrets stay out of this repo
+    # directory). Copy-to-clipboard + the client-apiKey reminder. The token string
+    # rides $script: scope for the Copy button's closure (a function-local would
+    # resolve to $null once this function returns - the debounce-timer pitfall).
+    $tokFile = if ($GatewayTokenFile) { $GatewayTokenFile } else { 'C:\Basalt\gateway\basalt-token.txt' }
+    $tok = ''
+    try { if (Test-Path $tokFile) { $tok = ([string](Get-Content $tokFile -Raw -ErrorAction Stop)).Trim() } } catch { }
+    $script:gwShownToken = $tok
+    $copied = $false
+    if ($tok) { try { [System.Windows.Forms.Clipboard]::SetText($tok); $copied = $true } catch { } }
+    try {
+        $f = New-Object System.Windows.Forms.Form
+        $f.Text = 'Gateway token rotated'
+        $f.BackColor = $Col.bg
+        $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+        $f.ClientSize = New-Object System.Drawing.Size(470, 190)
+        $f.StartPosition = 'CenterScreen'
+        $f.ShowInTaskbar = $false
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.AutoSize = $true
+        $lbl.MaximumSize = New-Object System.Drawing.Size(442, 0)
+        $lbl.Font = New-Object System.Drawing.Font('Consolas', 10.5)
+        $lbl.ForeColor = $Col.green
+        $lbl.Location = New-Object System.Drawing.Point(14, 12)
+        $lbl.Text = if ($tok) { $tok } else { '(token file unreadable - check C:\Basalt\gateway\basalt-token.txt)' }
+        $f.Controls.Add($lbl)
+        $rem = New-Object System.Windows.Forms.Label
+        $rem.AutoSize = $true
+        $rem.MaximumSize = New-Object System.Drawing.Size(442, 0)
+        $rem.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+        $rem.ForeColor = $Col.text
+        $rem.Location = New-Object System.Drawing.Point(14, 46)
+        $rem.Text = 'Update every client machine''s apiKey to the new token (e.g. .config/opencode/opencode.json on peer-01).' + $(if ($copied) { ' It is on the clipboard.' } else { ' (Clipboard copy failed - select the token above manually.)' })
+        $f.Controls.Add($rem)
+        $btnCopy = New-Object System.Windows.Forms.Button
+        $btnCopy.Text = 'Copy token'
+        $btnCopy.Size = New-Object System.Drawing.Size(100, 28)
+        $btnCopy.Location = New-Object System.Drawing.Point(14, 130)
+        $btnCopy.Add_Click({ param($s) try { [System.Windows.Forms.Clipboard]::SetText([string]$script:gwShownToken) } catch { } })
+        $f.Controls.Add($btnCopy)
+        $btnClose = New-Object System.Windows.Forms.Button
+        $btnClose.Text = 'Close'
+        $btnClose.Size = New-Object System.Drawing.Size(100, 28)
+        $btnClose.Location = New-Object System.Drawing.Point(356, 130)
+        $btnClose.Add_Click({ param($s) $s.FindForm().Close() })
+        $f.Controls.Add($btnClose)
+        $f.AcceptButton = $btnClose
+        [void]$f.ShowDialog()
+        $f.Dispose()
+    } catch { CLog "token dialog failed: $($_.Exception.Message)" }
+}
+
+# ---------- remote access enable/disable (Wave B S4) ----------
+# AGENTS.md: S4 is runtime state, NOT persisted state - but a companion restart (the
+# watchdog restarts it every 5 min when it dies!) must not silently resurrect 'off'
+# into a mystery 'down'. The intent flag therefore rides a small marker file OUTSIDE
+# the repo (%LOCALAPPDATA%\BasaltCompanion - same home as the wv2 UDF; no .gitignore
+# churn). Read at load, BEFORE the menu is built; Set-GatewayWanted maintains it.
+$script:GwOffMarker = Join-Path $env:LOCALAPPDATA 'BasaltCompanion\gateway-off.marker'
+try {
+    if (Test-Path $script:GwOffMarker) {
+        $script:GatewayWanted = $false
+        CLog 'remote access: gateway-off.marker present - GatewayWanted=false at start (deliberately off)'
+    }
+} catch { }
+
+function Set-GatewayWanted([bool]$wanted, [string]$trigger) {
+    # The intent flag the worker's Get-GatewayStatus reads for the 'off' verdict
+    # (gateway.ps1 initialises it $true in BOTH processes; the worker process has its
+    # OWN copy). Two mirrors keep them in step:
+    #   - the Ctl dictionary ($script:workerCtl['gatewayWanted']) - the worker's probe
+    #     reads it via Get-Ctl (timers.ps1 also re-mirrors every tick, self-healing
+    #     across worker respawns and companion restarts);
+    #   - the marker file (above) - survives a companion restart.
+    # OFF: kill caddy (the autostart Run key only runs at logon, so it stays down).
+    # ON:  the ONLY supported start path is autostart.vbs (it injects
+    # BASALT_GATEWAY_TOKEN - the repo owns its config, depth boundary).
+    $cur = if ($null -ne $script:GatewayWanted) { [bool]$script:GatewayWanted } else { $true }
+    if ($cur -eq $wanted) {
+        Toast 'Gateway' $(if ($wanted) { 'Remote access is already ON.' } else { 'Remote access is already OFF.' }) 'Info'
+        return
+    }
+    $script:GatewayWanted = $wanted
+    try { if ($script:workerCtl) { $script:workerCtl['gatewayWanted'] = $wanted } } catch { Log-Throttled 'gateway wanted ctl' $_.Exception.Message }
+    try {
+        if ($wanted) { Remove-Item $script:GwOffMarker -Force -ErrorAction SilentlyContinue }
+        else {
+            $md = Split-Path -Parent $script:GwOffMarker
+            if (-not (Test-Path $md)) { New-Item -ItemType Directory -Path $md -Force | Out-Null }
+            Set-Content -Path $script:GwOffMarker -Value (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') -NoNewline -ErrorAction Stop
+        }
+    } catch { Log-Throttled 'gateway off marker' $_.Exception.Message }
+    Write-Event 'ui' 'gateway.remote' @{ wanted = $wanted; trigger = [string]$trigger } ''
+    $autostart = if ($GatewayAutostart) { $GatewayAutostart } else { 'D:\_code\basalt-tailnet-gateway\gateway\autostart.vbs' }
+    $caddyUp = [bool](@(Get-Process -Name caddy -ErrorAction SilentlyContinue).Count -gt 0)
+    if (-not $wanted) {
+        if ($caddyUp) {
+            foreach ($p in @(Get-Process -Name caddy -ErrorAction SilentlyContinue)) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { } }
+            $deadline = (Get-Date).AddSeconds(5)
+            while ((Get-Date) -lt $deadline) {
+                if (-not @(Get-Process -Name caddy -ErrorAction SilentlyContinue).Count) { break }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+        Toast 'Gateway' 'Remote access OFF - caddy stopped on purpose. The probe will report OFF (a first-class state, not a mystery outage); the tray menu turns it back on.' 'Info'
+    } else {
+        if (-not $caddyUp) {
+            Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$autostart`"" | Out-Null
+            Toast 'Gateway' 'Remote access ON - starting caddy via autostart.vbs; it re-binds within ~1 s and the next probe confirms.' 'Info'
+        } else {
+            Toast 'Gateway' 'Remote access ON - caddy is already running; nothing to start (the next probe will confirm).' 'Info'
+        }
+    }
+    CLog "remote access wanted -> $wanted (trigger $trigger; caddy was $(if ($caddyUp) { 'up' } else { 'down' }))"
+}
+
 # ---------- tray + menu ----------
 $script:cms = New-Object System.Windows.Forms.ContextMenuStrip
 
@@ -551,6 +794,33 @@ function Rebuild-Menu {
     })
     $script:cms.Items.Add($script:miGwRestart) | Out-Null
 
+    # Wave B (S4): remote access on/off. The toggle sets $script:GatewayWanted (the
+    # worker's Get-GatewayStatus reads it for the 'off' verdict), mirrors it to the
+    # worker's Ctl + a marker file outside the repo, and stops/starts caddy (the only
+    # supported start path stays autostart.vbs). 'off' is a FIRST-CLASS displayed
+    # state (verdict OFF on every surface), never a mystery outage. Deliberately NOT
+    # op-gated: like the gateway restart, it never touches the backend.
+    $script:miGwRemote = New-Object System.Windows.Forms.ToolStripMenuItem('Remote access: on')
+    $script:miGwRemote.Add_Click({
+        try {
+            $cur = if ($null -ne $script:GatewayWanted) { [bool]$script:GatewayWanted } else { $true }
+            Set-GatewayWanted (-not $cur) 'tray'
+        } catch { Toast 'Gateway' "Could not toggle remote access: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($script:miGwRemote) | Out-Null
+
+    # Wave B (S3): token rotation - the repo's scripts\rotate-token.ps1 is the ONLY
+    # supported path (it writes the token, re-grants the user+SYSTEM ACL, restarts the
+    # gateway via autostart.vbs and verifies). Hidden runner + result file (the
+    # restart pattern); on success the new token is copied to the clipboard and shown
+    # with the client-apiKey reminder. events.jsonl carries token.rotate ->
+    # token.rotated/.failed under ONE corr GUID (fingerprint only, never the value).
+    $script:miGwRotate = New-Object System.Windows.Forms.ToolStripMenuItem('Rotate token')
+    $script:miGwRotate.Add_Click({
+        try { Start-GatewayRotate 'tray' } catch { Toast 'Gateway' "Could not start the token rotation: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($script:miGwRotate) | Out-Null
+
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
     $miRb = New-Object System.Windows.Forms.ToolStripMenuItem('Open RUNBOOK.md')
@@ -639,6 +909,21 @@ function Update-MenuLabels {
                 $script:miGateway.ToolTipText = 'waiting for the first gateway probe (worker slow cadence)'
             }
         } catch { Log-Throttled 'gateway menu item' $_.Exception.Message }
+    }
+    # Wave B (S4): the remote-access toggle reflects the intent flag (gateway.ps1
+    # initialises it $true; the marker file outside the repo survives a companion
+    # restart). Never throws when the variable is absent (harnesses).
+    if ($script:miGwRemote) {
+        try {
+            $wanted = if ($null -ne $script:GatewayWanted) { [bool]$script:GatewayWanted } else { $true }
+            if ($wanted) {
+                $script:miGwRemote.Text = 'Remote access: on'
+                $script:miGwRemote.ToolTipText = 'Turn remote access OFF (stops caddy on purpose - the probe then reports OFF)'
+            } else {
+                $script:miGwRemote.Text = 'Remote access: off'
+                $script:miGwRemote.ToolTipText = 'Turn remote access back ON (starts caddy via autostart.vbs)'
+            }
+        } catch { Log-Throttled 'remote toggle item' $_.Exception.Message }
     }
     foreach ($it in @($script:miStart, $script:miRestart, $script:miStop)) { if ($it) { $it.Enabled = -not $script:op } }
 }

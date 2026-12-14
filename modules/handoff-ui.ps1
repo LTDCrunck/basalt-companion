@@ -28,6 +28,52 @@ function Get-HoPhase {
         return $phase
     } catch { return '' }
 }
+# ---------- Wave B tolerant field readers (GC's snapshot projections) ----------
+# The Wave B data layer (GC) publishes $script:gatewayAccess / $script:gatewayPeers /
+# $script:gatewayAlert via status.ps1. They are $null until the worker's first probe,
+# individual fields may be absent or null, and a hashtable read must work whether the
+# value arrived as a hashtable or a PSCustomObject. These two readers are the ONE
+# tolerant pattern every Wave B consumer (tray, timers, dashboard, dashboard-wv2,
+# this file) uses - never throw, degrade to '-'.
+function Get-SnapField($o, [string]$key) {
+    if (-not $o) { return $null }
+    try {
+        if ($o -is [System.Collections.IDictionary]) { if ($o.Contains($key)) { return $o[$key] } return $null }
+        $pr = $o.PSObject.Properties[$key]
+        if ($pr) { return $pr.Value }
+        return $null
+    } catch { return $null }
+}
+function Get-OptInt($v) {
+    # int coercion for the analytics counters: $null for absent/unparseable, never a throw.
+    if ($null -eq $v) { return $null }
+    $s = [string]$v
+    if (-not $s) { return $null }
+    $d = 0.0
+    if ([double]::TryParse($s, [ref]$d)) { return [int]$d }
+    return $null
+}
+
+function Get-HoRemoteSplitTxt {
+    # Wave B S6: the remote/local in-flight split for the op-watch surfaces DURING a
+    # handoff. GC's worker publishes gatewayAccess.remoteInFlight when the engine's
+    # in_flight can be split by origin (access.log recency vs the engine's in_flight);
+    # when the engine cannot distinguish (or the probe has not run yet) the brief's
+    # explicit fallback applies: the TOTAL in_flight + today's remote volume as context.
+    # '' when there is nothing to say (no status, no gateway probe yet).
+    $total = $null
+    try {
+        if ($script:statusOk -and $script:status -and $script:status.activity -and $script:status.activity.PSObject.Properties['in_flight']) { $total = [int]$script:status.activity.in_flight }
+    } catch { }
+    $remote = Get-OptInt (Get-SnapField $script:gatewayAccess 'remoteInFlight')
+    $remoteToday = Get-OptInt (Get-SnapField $script:gatewayAccess 'remoteToday')
+    if ($null -eq $total -and $null -eq $remote -and $null -eq $remoteToday) { return '' }
+    $tTxt = if ($null -ne $total) { "in flight $total" } else { 'in flight -' }
+    if ($null -ne $remote) { return "$tTxt (remote $remote)" }
+    if ($null -ne $remoteToday) { return "$tTxt (remote today $remoteToday)" }
+    return $tTxt
+}
+
 function Get-HoOpInfo {
     # M8: milestone + elapsed + the usual-duration note for the op-watch surfaces
     # (tray tooltip, menu header, web opInfo). Phases come from handoff.log's
@@ -35,6 +81,9 @@ function Get-HoOpInfo {
     # per-direction from the recorded loads (Strata cold ~1008 s recorded
     # 2026-12-08; basalt a few minutes). No new channel - the runner writes,
     # the UI reads the log it already tails.
+    # Wave B S6: the remote/local in-flight split rides the same phrase (Get-
+    # HoRemoteSplitTxt - '' until the gateway probe lands, so the label never changes
+    # shape before the data exists).
     $phase = Get-HoPhase
     if (-not $phase) { $phase = 'starting' }
     $elapsedMin = [math]::Round(((Get-Date) - $script:opT0).TotalMinutes)
@@ -44,6 +93,8 @@ function Get-HoOpInfo {
     } else {
         'usually a few minutes'
     }
+    $split = Get-HoRemoteSplitTxt
+    if ($split) { return "$phase - ${elapsedMin}m elapsed; $usual  -  $split" }
     return "$phase - ${elapsedMin}m elapsed; $usual"
 }
 

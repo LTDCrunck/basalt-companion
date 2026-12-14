@@ -10,9 +10,28 @@
 # slow-cadence probe lands (~60 s); every consumer MUST tolerate $null. The shape is
 # the Get-GatewayStatus hashtable (modules\gateway.ps1): verdict/caddyUp/scopeOk/
 # tokenOk/tailscaleUp/ipDrift/backendOk/detail/ip/port (+ liveIp, tokenFingerprint).
+#
+# Wave B (2026-12-14): three more projections, same discipline (Update-FromSnapshot
+# is the ONLY writer; every consumer MUST tolerate $null):
+#   $script:gatewayAccess - S1/S6: @{ remoteToday; localToday; unauth401;
+#       lastRemoteAgo; remoteInFlight }. localToday and remoteInFlight are
+#       $null when not derivable (engine down / attribution unknown).
+#   $script:gatewayPeers  - S2: @(@{ dnsName; online; lastSeen }); $null until the
+#       worker's first peer probe or on probe failure.
+#   $script:gatewayAlert  - S5: the PERSISTENT gateway-alert message (one per
+#       down/degraded episode sustained past 5 min, growing on each 30-min
+#       re-alert, $null when the verdict recovers). status.ps1 PROJECTS it only -
+#       the TOAST is timers.ps1's (GD reconciliation 2026-12-14: it toasts the
+#       edge with its own change-detection).
 
 # ---------- gateway/tailnet display state (Wave A G1; written ONLY by Update-FromSnapshot) ----------
 $script:gatewayState = $null
+# Wave B (2026-12-14): the S1/S2/S5 projections - same discipline (written ONLY by
+# Update-FromSnapshot; every consumer tolerates $null before the worker's first
+# slow-cadence cycle and on probe failure).
+$script:gatewayAccess = $null   # S1/S6: remoteToday/localToday/unauth401/lastRemoteAgo/remoteInFlight
+$script:gatewayPeers  = $null   # S2: @(@{ dnsName; online; lastSeen })
+$script:gatewayAlert  = $null   # S5: the persistent gateway-alert message ($null = none)
 
 # ---------- RAM/VRAM/GPU phrase (dashboard head + tray tooltip), from snapshot fields ----------
 function Get-MemTxt {
@@ -98,6 +117,14 @@ function Update-FromSnapshot($snap) {
         # key on every snapshot ($null before the worker's first ~60 s probe) - assign
         # unconditionally so a stale verdict can never outlive the worker's own state.
         $script:gatewayState = $snap.gateway
+        # Wave B S1/S2/S5: the same unconditional-assign discipline (a missing key
+        # projects $null - the pre-first-cycle window and the legacy-shape tolerance).
+        $script:gatewayAccess = $snap.gatewayAccess
+        $script:gatewayPeers  = $snap.gatewayPeers
+        # S5: PROJECT ONLY - the toast belongs to timers.ps1 (GD reconciliation
+        # 2026-12-14: timers.ps1 toasts the gatewayAlert edge with its own
+        # change-detection; a toast here double-fired every episode).
+        $script:gatewayAlert = $snap.gatewayAlert
         $script:serveTreeCount = [int]$snap.serveTreeCount
         $script:launcherCount = [int]$snap.launcherCount
         if ($snap.engineLog) { $script:engineLog = [string]$snap.engineLog }

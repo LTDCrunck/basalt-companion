@@ -29,7 +29,8 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   "loaded": true,
   "loading": false,
   "op": null,
-  "opInfo": { "kind": "handoff | restart | stop", "direction": "ToStrata", "lastLine": "...", "phase": "strata engine load", "sinceAgo": "3m" },
+  "opInfo": { "kind": "handoff | restart | stop", "direction": "ToStrata", "lastLine": "...", "phase": "strata engine load", "sinceAgo": "3m",
+              "remoteSplit": { "total": 1, "remote": null, "remoteToday": 36 } },
   "rates": { "decode": 239.8, "prefill": 450.2, "acc": 66.5, "hit": 93.4, "expertHit": 93.4 },
   "mem":   { "ramUsed": 41.0, "ramTotal": 63.8, "vramUsed": 14.2, "vramTotal": 15.9, "gpuPct": 0 },
   "thermal": { "gpuTempC": 67.0, "gpuPowerW": 210.5 },
@@ -42,6 +43,10 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
     "caddyUp": true, "scopeOk": true, "tokenOk": true, "tailscaleUp": true,
     "ipDrift": false, "backendOk": true, "ip": "100.69.92.43", "port": 8443
   },
+  "remoteWanted": true,
+  "gatewayAccess": { "remoteToday": 36, "localToday": 128, "unauth401": 2, "lastRemoteAgo": "12m ago", "remoteInFlight": null },
+  "gatewayPeers": [ { "dnsName": "peer-01.example.ts.net.", "online": true, "lastSeen": null } ],
+  "gatewayAlert": null,
   "samples": [
     { "ts": 1765584600, "decode": 240.3, "prefill": 450.2, "acc": 66.5, "hit": 93.4,
       "ram": 41.0, "ramTotal": 63.8, "vram": 14.2, "vramTotal": 15.9, "gpu": 0 }
@@ -73,6 +78,35 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   Caddyfile's bind address. **`gateway` is null until the first probe** (the companion
   starts before it; also null if the gateway module is absent) - the page must render
   the PENDING state and never throw.
+- `remoteWanted` (Wave B S4): ALWAYS a bool - the companion-side intent flag
+  (`$script:GatewayWanted`; gateway.ps1 initialises it `$true`, the tray/web toggle
+  flips it, and a marker file outside the repo survives a companion restart). It is
+  independent of `gateway`: wanted=false while the verdict still reads `down` (e.g.
+  tailscale also down) is a legitimate combination. The page's toggle button label
+  mirrors it ("Remote access: off" when wanted, "on" when not).
+- `gatewayAccess` (Wave B S1, projected by `status.ps1` from the worker's snapshot):
+  today's remote-access analytics from the gateway access.log - `remoteToday` (today's
+  gateway requests with a non-loopback remote_ip), `localToday` (today's engine-side
+  requests NOT via the gateway, best-effort), `unauth401` (today's 401 responses -
+  token-mismatch / probe signal), `lastRemoteAgo` (human "Xm ago" of the newest remote
+  request, null if none) and `remoteInFlight` (S6: the remote share of the engine's
+  in_flight when derivable - NULL when the engine cannot distinguish remote vs local
+  in-flight, which is the documented fallback case). **Null until the first probe**;
+  individual fields may individually be null - render `-`, never 0.
+- `gatewayPeers` (Wave B S2, projected by `status.ps1`): the tailnet peer list -
+  array of `{ dnsName, online, lastSeen }` (dnsName may carry the trailing dot;
+  lastSeen may be null/"never"). **Null when the peer probe fails or has not run**;
+  an empty array means "no peers reported". Render `-`/`pending`, never throw.
+- `gatewayAlert` (Wave B S5, projected by `status.ps1`): ONE message string when the
+  gateway/tailnet verdict has been down/degraded sustained past 5 min (an INDEPENDENT
+  episode latch - NOT M3's health engine; no op-suppression), null when the verdict
+  recovers. The page shows it as an amber "ALERT: ..." line in the REMOTE ACCESS panel
+  while it is set. (The toast side lives in timers.ps1 - one toast per episode.)
+- `opInfo.remoteSplit` (Wave B S6, handoff only): `{ total, remote, remoteToday }` -
+  the in-flight split during a handoff. `remote` is null when the engine cannot
+  distinguish remote vs local in-flight; the page then renders the TOTAL plus the
+  remoteToday context ("in flight 1 (remote today 36)"). Absent until the gateway
+  probe has run.
 - `seq` monotonically increases; `ts` is host wall time.
 
 ## Page -> host (commands)
@@ -89,6 +123,7 @@ window.chrome.webview.postMessage({ type: 'cmd', cmd: 'openWeb' });
 | `openRunLog`   | open today's launcher run-log in notepad     |
 | `refresh`      | host pushes a fresh state message immediately|
 | `restartGateway`| run the gateway restart recipe (Wave A G4): `caddy validate` -> kill caddy -> `wscript.exe gateway\autostart.vbs` -> the repo's `scripts\verify.ps1`, in a HIDDEN runner (the STA thread never blocks; validate+verify take a few seconds). One correlation GUID through events.jsonl (`gateway.restart` -> `gateway.restart.result`/`.stuck`); the host toasts the outcome. If validate fails the runner does NOT kill caddy. |
+| `toggleRemote` | Wave B S4: flip `$script:GatewayWanted` (the same tray toggle - `Set-GatewayWanted` in tray.ps1). OFF kills caddy (the probe then reports the first-class `off` verdict); ON starts caddy via `gateway\autostart.vbs` (the only supported start path - it injects `BASALT_GATEWAY_TOKEN`). The intent also rides the worker's Ctl dictionary + a marker file outside the repo, so it survives worker respawns and companion restarts. Event: `gateway.remote` (wanted + trigger). |
 
 ## Visual language (must match the classic dashboard palette)
 
@@ -110,6 +145,18 @@ Font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI' fallback.
   the bind address (ip:port), a "Restart gateway" button (cmd `restartGateway`), and the
   worker's `detail` one-liner as the sub-line. Per-component flags (caddy/tailscale/
   token/scope/ip-drift/backend) render as `?` when null.
+- Remote access panel, Wave B additions: a "Remote access: on/off" toggle button (cmd
+  `toggleRemote`; the label mirrors `remoteWanted` - it names the ACTION) next to the
+  restart button, plus a second sub-line (`#gwStats`) with today's remote-access
+  analytics from `gatewayAccess` ("today: remote N - local N - unauth 401s N - last
+  remote Xm ago", `-` per null field, "analytics pending" while null) and the tailnet
+  peer line from `gatewayPeers` ("peers: peer-01 online" - dnsName shortened to its
+  first label; `-`/`none`/`pending` per null/empty). While `gatewayAlert` is set the
+  line turns amber (#fbbf42) and prefixes "ALERT: <message>   |   ".
+- `op != null` (Wave B S6): the op banner's second line appends the in-flight split
+  from `opInfo.remoteSplit` when present - "in flight N (remote M)" when the engine's
+  split is derivable, else "in flight N (remote today R)"; absent line when the field
+  is absent (before the first gateway probe).
 - 6 charts in 2 columns: decode (auto max), prefill (auto max), acceptance % (max 100),
   cache hit % (max 100, titled "expert cache hit" in strata mode), RAM GiB
   (max from samples `ramTotal`), VRAM GiB (max from samples `vramTotal`).

@@ -43,11 +43,15 @@ header{display:flex;justify-content:space-between;align-items:flex-start;gap:16p
 .gchip{padding:2px 10px;border-radius:6px;font-size:10px;font-weight:700;letter-spacing:.5px;
   background:var(--hover);color:var(--muted);cursor:default}
 .rladdr{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
-#gwRestart{margin-left:auto;font:inherit;font-size:11px;color:var(--muted);background:var(--hover);
+#gwToggle,#gwRestart{font:inherit;font-size:11px;color:var(--muted);background:var(--hover);
   border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;transition:background .15s,color .15s}
-#gwRestart:hover{color:var(--text);background:#333850}
-#gwRestart.flash{background:#3d4a70;color:var(--text)}
+#gwToggle{margin-left:auto}
+#gwRestart{margin-left:6px}
+#gwToggle:hover,#gwRestart:hover{color:var(--text);background:#333850}
+#gwToggle.flash,#gwRestart.flash{background:#3d4a70;color:var(--text)}
 .rlsub{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.4;overflow-wrap:anywhere}
+#gwStats:empty{display:none}
+#gwStats.alert{color:var(--amber)}
 
 /* ---------- chart grid ---------- */
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:11px}
@@ -123,9 +127,11 @@ canvas.cv{width:100%;height:72px;display:block;cursor:crosshair}
     <span class="rlt">REMOTE ACCESS</span>
     <span class="gchip" id="gwChip" title="">···</span>
     <span class="rladdr" id="gwAddr"></span>
+    <button id="gwToggle" title="turn remote access on/off">Remote access: off</button>
     <button id="gwRestart" title="validate the Caddyfile, restart caddy via autostart.vbs, then run the repo's verify.ps1">Restart gateway</button>
   </div>
   <div class="rlsub" id="gwSub">waiting for the first gateway probe&hellip;</div>
+  <div class="rlsub" id="gwStats"></div>
 </div>
 
 <div id="grid" class="grid"></div>
@@ -449,6 +455,15 @@ function renderHead(S){
     }
     L1.textContent=info.phase||info.lastLine||'';   // M8: milestone/progress phase wins over the raw last line
     L2.textContent='Charts keep sampling; they resume when the new backend answers on port 8081.';
+    // Wave B S6: remote/local in-flight split during a handoff. GC's worker publishes
+    // remoteSplit.remote when the engine's in_flight can be split by origin; otherwise
+    // the TOTAL + today's remote volume is the context (absent until the first probe).
+    if(info.remoteSplit){
+      var rs=info.remoteSplit, t='in flight '+(rs.total!=null?rs.total:'-');
+      if(rs.remote!=null) t+=' (remote '+rs.remote+')';
+      else if(rs.remoteToday!=null) t+=' (remote today '+rs.remoteToday+')';
+      L2.textContent+='  -  '+t;
+    }
     return;
   }
   if(!ok){
@@ -530,12 +545,54 @@ $('gwRestart').addEventListener('click',function(){
   cmd('restartGateway');
   if(!WV||MOCK){ var b=$('gwRestart'); b.classList.add('flash'); setTimeout(function(){b.classList.remove('flash');},280); }
 });
+$('gwToggle').addEventListener('click',function(){
+  cmd('toggleRemote');
+  if(!WV||MOCK){ var b=$('gwToggle'); b.classList.add('flash'); setTimeout(function(){b.classList.remove('flash');},280); }
+});
+
+/* Wave B (S1+S2+S4+S5): the analytics/peers sub-line, the sustained-alert line and
+   the remote on/off toggle. Runs independently of the verdict chip: gatewayAccess/
+   gatewayPeers/gatewayAlert are null until the worker's first probe, and the toggle
+   label comes from remoteWanted (always a bool). Never throws, renders '-'. */
+function renderGatewayExtras(S){
+  S=S||{};
+  var stats=$('gwStats'), bits=[];
+  var ga=S.gatewayAccess||null;
+  if(ga){
+    var l='today: remote '+(ga.remoteToday!=null?ga.remoteToday:'-')+'  -  local '+(ga.localToday!=null?ga.localToday:'-')+
+      '  -  unauth 401s '+(ga.unauth401!=null?ga.unauth401:'-');
+    if(ga.lastRemoteAgo) l+='  -  last remote '+ga.lastRemoteAgo;
+    bits.push(l);
+    if(ga.remoteInFlight!=null) bits.push('in flight (remote) '+ga.remoteInFlight);
+  } else bits.push('today: - (analytics pending)');
+  var gp=S.gatewayPeers;
+  if(gp&&gp.length){
+    var ps=[];
+    for(var i=0;i<gp.length;i++){ var p=gp[i]||{}; var dn=(''+(p.dnsName||'?')).split('.')[0];
+      ps.push(dn+' '+(p.online?'online':(p.online===false?'offline':'?'))); }
+    bits.push('peers: '+ps.join(', '));
+  } else if(gp) bits.push('peers: none');
+  else bits.push('peers: -');
+  var txt=bits.join('   |   ');
+  var al=S.gatewayAlert||null;
+  if(al){ stats.className='rlsub alert'; stats.textContent='ALERT: '+al+'   |   '+txt; }
+  else { stats.className='rlsub'; stats.textContent=txt; }
+  /* S4: the toggle button mirrors the intent flag (remoteWanted, always a bool) */
+  var tb=$('gwToggle');
+  if(S.remoteWanted===false){
+    tb.textContent='Remote access: on';
+    tb.title='Start caddy via autostart.vbs (the only supported start path)';
+  } else {
+    tb.textContent='Remote access: off';
+    tb.title='Stop caddy on purpose - the gateway probe then reports OFF (a first-class state)';
+  }
+}
 
 /* ============ state plumbing ============ */
 window.__S=null;
 function renderAll(){
   var S=window.__S;
-  renderHead(S); renderCounts(S); renderDaily(S); renderGateway(S);
+  renderHead(S); renderCounts(S); renderDaily(S); renderGateway(S); renderGatewayExtras(S);
   charts.forEach(drawChart);
   drawTimeline();
 }
@@ -604,6 +661,10 @@ function mockState(){
     gateway:{verdict:'working',detail:'caddy up, tailscale up, token ok, bind 100.69.92.43:8443',
       caddyUp:true,scopeOk:true,tokenOk:true,tailscaleUp:true,ipDrift:false,backendOk:true,
       ip:'100.69.92.43',port:8443},
+    gatewayAccess:{remoteToday:36, localToday:128, unauth401:2, lastRemoteAgo:'12m ago', remoteInFlight:null},
+    gatewayPeers:[{dnsName:'peer-01.example.ts.net.', online:true, lastSeen:null}],
+    gatewayAlert:null,
+    remoteWanted:true,
     samples:samples, gapEvents:gap, ramEvents:ramEv, daily:daily};
 }
 function vts(){ return new Date(vnow()*1000).toLocaleString('sv-SE'); }
@@ -636,6 +697,13 @@ if(MOCK){
       phase:'strata engine load', lastLine:'llama_engine: offloading 40/96 expert tensors to CPU (cpu_offload=auto)', sinceAgo:'3m'}; }
   if(QS.get('gw')) { MS.gateway.verdict=QS.get('gw'); MS.gateway.detail='(mock '+QS.get('gw')+' branch)'; }
   if(QS.get('gw')==='pending') MS.gateway=null;
+  // Wave B branch checks: ?gwalert=<text>, ?peers=none|offline, ?nowanted=1, ?ga=pending
+  if(QS.get('gwalert')) MS.gatewayAlert=QS.get('gwalert');
+  if(QS.get('peers')==='none') MS.gatewayPeers=[];
+  if(QS.get('peers')==='offline'&&MS.gatewayPeers.length) MS.gatewayPeers[0].online=false;
+  if(QS.get('nowanted')) MS.remoteWanted=false;
+  if(QS.get('ga')==='pending'){ MS.gatewayAccess=null; MS.gatewayPeers=null; MS.remoteWanted=true; }
+  if(QS.get('op')) { MS.opInfo.remoteSplit={total:1,remote:null,remoteToday:36}; }
   window.__S=MS; renderAll();
   if(QS.get('hx')){ charts[0].mx=+QS.get('hx'); charts[0].my=40; drawChart(charts[0]); }
   if(QS.get('tx')) tlHover(+QS.get('tx'), +(QS.get('ty')||30));
@@ -643,7 +711,7 @@ if(MOCK){
 } else if(!WV){
   // plain browser without mock: graceful idle state
   $('hTitle').textContent='Basalt companion  -  waiting for state…';
-  renderHead({health:'green'}); renderCounts({}); renderGateway({}); charts.forEach(drawChart); drawTimeline();
+  renderHead({health:'green'}); renderCounts({}); renderGateway({}); renderGatewayExtras({}); charts.forEach(drawChart); drawTimeline();
 }
 })();
 </script>

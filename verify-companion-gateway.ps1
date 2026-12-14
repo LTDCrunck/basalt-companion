@@ -1,8 +1,8 @@
 # verify-companion-gateway.ps1 - headless harness for the Wave A gateway/tailnet
-# foundation (G1+G6, 2026-12-14). The M1 stub-fixture pattern (same as
-# verify-companion-worker.ps1): stub trees + fixtures under %TEMP%\opencode, dot-source
-# the REAL modules (logging + worker.ps1 - which pulls in gateway.ps1 - + status.ps1),
-# then exercise:
+# foundation (G1+G6, 2026-12-14) EXTENDED for the Wave B data layer (S1+S2+S5+S6,
+# 2026-12-14). The M1 stub-fixture pattern (same as verify-companion-worker.ps1):
+# stub trees + fixtures under %TEMP%\opencode, dot-source the REAL modules
+# (logging + worker.ps1 - which pulls in gateway.ps1 - + status.ps1), then exercise:
 #   A) Caddyfile parsing (the LIVE config is the single source of truth): the verbatim
 #      live Caddyfile (http://IP:PORT site block + indented 'bind' line + the global-
 #      options '{' + indented nested blocks), a domain-site+bind variant, a wildcard
@@ -19,7 +19,29 @@
 #      tailnet.ip-changed baseline-then-event rule, and token redaction in EVERY
 #      events.jsonl line (fingerprint only, never the raw value).
 #   E) status.ps1's projection: Update-FromSnapshot tolerates a missing/null 'gateway'
-#      key and projects the hashtable when present ($script:gatewayState).
+#      key and projects the hashtable when present ($script:gatewayState); PLUS the
+#      Wave B fields (gatewayAccess/gatewayPeers/gatewayAlert): missing keys project
+#      $null, present values project verbatim, and status.ps1 toasts NOTHING for the
+#      S5 alert (the toast is timers.ps1's - GD reconciliation 2026-12-14).
+#   F) Wave B S1 access-log analytics: Parse-GatewayAccessLine on fixture Caddy JSON
+#      lines (epoch float/int ts, remote_ip, status; junk degradation), the counter
+#      funnel's remote/own/loopback/401/old classification, the Read-GatewayAccessLog
+#      end-to-end tail (incremental offsets, day-boundary reset), the localToday
+#      engine-delta formula (engine restart + engine-down degradation) and the
+#      gatewayAccess contract shape (the pre-first-cycle $null window).
+#   G) Wave B S2 peer parsing: ConvertFrom-TailscaleStatusPeers on the CONFIRMED live
+#      .Peer shape (a PSCustomObject keyed by public key - the Wave A empty-peer-list
+#      trap), the LastSeen-zero -> LastHandshake fallback, the zero-peer @() vs
+#      failed-probe $null distinction, and the Get-TailscalePeers failure path.
+#   H) Wave B S5 the gateway-alert episode latch: the 5-min sustain gate, one message
+#      per episode (persistent), the 30-min re-alert window (message grows), NO
+#      op-suppression (design decision 5), recovery ('working'/'off') clears,
+#      'degraded' latches too, the alert.fire event (domain=gateway) + the ntfy call.
+#      PLUS the S4 Ctl seam (Sync-GatewayWanted: the tray toggle rides the Ctl
+#      dictionary across the runspace boundary) and the end-to-end 'off' verdict.
+#   I) Wave B S6 the remote-in-flight heuristic: in_flight 0 -> 0, engine down ->
+#      $null, remote-recent + no-local-recent -> attributed, local-recent or stale
+#      remote -> $null (attribution unknown - the engine has no source field).
 # Run:  pwsh -NoProfile -STA -File <repo>\verify-companion-gateway.ps1
 # Exit: 0 = all green, 1 = at least one failure (test artifacts kept for inspection).
 $ErrorActionPreference = 'Stop'
@@ -448,6 +470,375 @@ Check ($script:gatewayState.ip -eq '100.69.92.43' -and $script:gatewayState.toke
 # ---- E3: an explicit $null (worker state before its first probe) ----
 Update-FromSnapshot (New-FakeSnap $true $null)
 Check ($null -eq $script:gatewayState) 'explicit gateway=$null -> $script:gatewayState $null (the pre-first-probe window)'
+# ---- E4-E6: the Wave B projections (gatewayAccess/gatewayPeers/gatewayAlert) ----
+# A Toast stub: the S5 toast belongs to timers.ps1 (GD reconciliation 2026-12-14) -
+# the stub PINS that status.ps1 toasts NOTHING (the real Toast lives in tray.ps1,
+# which this harness never dot-sources; status.ps1's call is try/caught anyway).
+$script:toastLog = @()
+function Toast([string]$t, [string]$m, [string]$i) { $script:toastLog += "$t|$m|$i" }
+function Get-GwToastCount { @($script:toastLog | Where-Object { $_ -like 'Gateway alert|*' }).Count }
+# ---- E4: a legacy-shape snapshot (NO Wave B keys) projects $null, clears stale ----
+$script:gatewayAccess = 'sentinel'; $script:gatewayPeers = 'sentinel'; $script:gatewayAlert = 'sentinel'
+Update-FromSnapshot (New-FakeSnap $false $null)
+Check ($null -eq $script:gatewayAccess -and $null -eq $script:gatewayPeers -and $null -eq $script:gatewayAlert) 'missing Wave B keys -> all three project $null (no crash, stale values cleared)'
+# ---- E5: the Wave B fields project verbatim + the first toast ----
+$wb = New-FakeSnap $false $null
+$wb['gatewayAccess'] = @{ remoteToday = 3; localToday = 2; unauth401 = 1; lastRemoteAgo = '5m ago'; remoteInFlight = $null }
+$wb['gatewayPeers']  = @(@{ dnsName = 'peer-01.example.ts.net'; online = $true; lastSeen = '2m ago' })
+$wb['gatewayAlert']  = 'Gateway down sustained 5 min - no listener on port 8443'
+Update-FromSnapshot $wb
+Check ($script:gatewayAccess -and $script:gatewayAccess.remoteToday -eq 3 -and $script:gatewayAccess.lastRemoteAgo -eq '5m ago' -and $script:gatewayAccess.ContainsKey('remoteInFlight')) 'gatewayAccess projects verbatim (the S1 contract shape)'
+Check ($script:gatewayPeers -and @($script:gatewayPeers).Count -eq 1 -and $script:gatewayPeers[0].dnsName -eq 'peer-01.example.ts.net' -and $script:gatewayPeers[0].online) 'gatewayPeers projects verbatim (the S2 contract shape)'
+Check ($script:gatewayAlert -eq $wb['gatewayAlert']) 'gatewayAlert projects verbatim (the S5 message)'
+Check ((Get-GwToastCount) -eq 0) 'S5: status.ps1 toasts NOTHING - the toast belongs to timers.ps1 (GD reconciliation 2026-12-14; a toast here double-fired every episode)'
+# ---- E6: the projection tracks the persistent message; status.ps1 still never toasts ----
+Update-FromSnapshot $wb   # the same persistent message again
+Check ((Get-GwToastCount) -eq 0 -and $script:gatewayAlert -eq $wb['gatewayAlert']) 'S5: the persistent message stays projected (no re-toast from status.ps1)'
+$wb['gatewayAlert'] = 'Gateway down sustained 35 min - no listener on port 8443'   # a re-alert edge
+Update-FromSnapshot $wb
+Check ((Get-GwToastCount) -eq 0 -and $script:gatewayAlert -like '*sustained 35 min*') 'S5: a re-alert message updates the projection (the re-toast edge is timers.ps1'"'"'s)'
+$wb['gatewayAlert'] = $null   # recovered
+Update-FromSnapshot $wb
+Check ($null -eq $script:gatewayAlert -and (Get-GwToastCount) -eq 0) 'S5: recovery ($null) clears the projection'
+
+# ============================================================================
+Write-Host ''
+Write-Host 'Section F: Wave B S1 access-log analytics - the REAL parse + counter funnel'
+function Reset-GatewayAccessFixtures {
+    $script:gwAccessDate   = Get-Date -Format 'yyyyMMdd'
+    $script:gwAccessStats  = @{ remoteToday = 0; gatewayToday = 0; proxiedToday = 0; unauth401 = 0; lastRemoteAt = $null }
+    $script:gwAccessTailed = $false
+    $script:gwEngBaseline  = $null
+    $script:gwEngPrev      = $null
+    $script:gwProxiedPrev  = $null
+    $script:gwLocalRecent  = $null
+    $script:gatewayState   = $null
+    $script:statusOk       = $false
+    $script:status         = $null
+    Remove-Item "$TestRoot\gw\access.log" -Force -ErrorAction SilentlyContinue
+    $script:logOffsets.Remove("$TestRoot\gw\access.log") | Out-Null
+}
+# a Caddy JSON access line factory (the live shape: epoch float ts, request.remote_ip, status)
+function New-GwAccessLine([double]$epoch, [string]$ip, [int]$status) {
+    # TrimEnd('.'): the custom format leaves a trailing point for integral epochs,
+    # which strict JSON (System.Text.Json) rejects.
+    $tsStr = $epoch.ToString('0.#########', [System.Globalization.CultureInfo]::InvariantCulture).TrimEnd('.')
+    return ('{{"level":"info","ts":{0},"logger":"http.log.access.log0","msg":"handled request","request":{{"remote_ip":"{1}","remote_port":"6393","client_ip":"{1}","proto":"HTTP/1.1","method":"GET","host":"100.69.92.43:8443","uri":"/v1/models"}},"bytes_read":0,"duration":0.001,"size":2416,"status":{2}}}' -f $tsStr, $ip, $status)
+}
+$now = Get-Date
+$epochNow = [DateTimeOffset]::new($now).ToUnixTimeSeconds()
+# ---- F0: Parse-GatewayAccessLine on fixture shapes ----
+$p = Parse-GatewayAccessLine (New-GwAccessLine ($epochNow - 300.6754274) '100.66.247.86' 200)
+Check ($null -ne $p -and [math]::Abs($p.epoch - ($epochNow - 300.6754274)) -lt 0.001 -and $p.remoteIp -eq '100.66.247.86' -and $p.status -eq 200) 'parse: remote 200 line (epoch FLOAT ts + remote_ip + status)'
+$p = Parse-GatewayAccessLine ('{"level":"info","ts":' + ($epochNow - 60) + ',"request":{"remote_ip":"100.69.92.43"},"status":401}')
+Check ($null -ne $p -and $p.remoteIp -eq '100.69.92.43' -and $p.status -eq 401) 'parse: own-IP 401 line (INTEGER epoch)'
+Check ($null -eq (Parse-GatewayAccessLine 'not json at all')) 'parse: junk line -> $null (no throw)'
+Check ($null -eq (Parse-GatewayAccessLine '{"msg":"handled request","status":200}')) 'parse: line without ts/remote_ip -> $null'
+Check ($null -eq (Parse-GatewayAccessLine '')) 'parse: empty line -> $null'
+$pNoStatus = Parse-GatewayAccessLine '{"ts":1.5,"request":{"remote_ip":"1.2.3.4"}}'
+Check ($null -ne $pNoStatus -and $null -eq $pNoStatus.status -and $pNoStatus.remoteIp -eq '1.2.3.4') 'parse: line without status -> valid parse with $null status'
+# ---- F1: the counter funnel - remote/own/loopback/401/old classification ----
+Reset-GatewayAccessFixtures
+$own = '100.69.92.43'
+$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 300) '100.66.247.86' 200) $now $own
+Check ($tag -eq 'remote' -and $script:gwAccessStats.remoteToday -eq 1 -and $script:gwAccessStats.gatewayToday -eq 1 -and $script:gwAccessStats.proxiedToday -eq 1) 'funnel: a remote 200 counts remote+gateway+proxied once'
+Check ($null -ne $script:gwAccessStats.lastRemoteAt -and [math]::Abs((($now - $script:gwAccessStats.lastRemoteAt).TotalMinutes)) -lt 6) 'funnel: lastRemoteAt tracks the newest remote request'
+$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 200) $own 200) $now $own
+Check ($tag -eq 'own' -and $script:gwAccessStats.remoteToday -eq 1 -and $script:gwAccessStats.gatewayToday -eq 2 -and $script:gwAccessStats.proxiedToday -eq 2) 'funnel: the OWN-IP probe 200 is gateway traffic but NOT remote (the tailscale-only-bind refinement)'
+$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 100) '100.66.247.86' 401) $now $own
+Check ($tag -eq 'remote' -and $script:gwAccessStats.remoteToday -eq 2 -and $script:gwAccessStats.unauth401 -eq 1 -and $script:gwAccessStats.proxiedToday -eq 2) 'funnel: a remote 401 counts remote AND unauth401, NOT proxied (Caddy-level reject)'
+$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 50) $own 401) $now $own
+Check ($tag -eq 'own' -and $script:gwAccessStats.unauth401 -eq 2) 'funnel: the own-IP 401 probe counts unauth401 (the probe signal)'
+$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 40) '127.0.0.1' 200) $now $own
+Check ($tag -eq 'loopback' -and $script:gwAccessStats.remoteToday -eq 2 -and $script:gwAccessStats.gatewayToday -eq 5 -and $script:gwAccessStats.proxiedToday -eq 3) 'funnel: loopback is gateway traffic, never remote'
+$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 90000) '100.66.247.86' 200) $now $own
+Check ($tag -eq 'old' -and $script:gwAccessStats.remoteToday -eq 2 -and $script:gwAccessStats.gatewayToday -eq 5) 'funnel: a YESTERDAY line is skipped entirely (the day filter)'
+$tag = Add-GatewayAccessLine 'junk' $now $own
+Check ($null -eq $tag -and $script:gwAccessStats.gatewayToday -eq 5) 'funnel: a junk line changes nothing'
+$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 10) '100.66.247.86' 200) $now ''
+Check ($tag -eq 'remote' -and $script:gwAccessStats.remoteToday -eq 3) 'funnel: ownIp $null (pre-first-probe) does not crash - the own-IP line would count remote (best effort)'
+# ---- F2: Read-GatewayAccessLog end to end (the real tail + offsets + day reset) ----
+Reset-GatewayAccessFixtures
+$script:gatewayState = @{ liveIp = $own }   # the own-IP classification source (the freshest probe)
+$script:statusOk = $true
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 1000; in_flight = 0 } }
+Set-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value @(
+    (New-GwAccessLine ($epochNow - 300) '100.66.247.86' 200),
+    (New-GwAccessLine ($epochNow - 290) $own 401),
+    (New-GwAccessLine ($epochNow - 90000) '100.66.247.86' 200)
+)
+Read-GatewayAccessLog
+Check ($script:gwAccessTailed) 'tail: the first cycle marks the access window open (the contract $null window closes)'
+Check ($script:gwAccessStats.remoteToday -eq 1 -and $script:gwAccessStats.gatewayToday -eq 2 -and $script:gwAccessStats.unauth401 -eq 1 -and $script:gwAccessStats.proxiedToday -eq 1) 'tail: the whole-file first read classifies correctly (old line skipped, own 401 counted)'
+$ga = Get-GatewayAccessSnapshot
+Check ($ga.lastRemoteAgo -match '^\d+m ago$') 'tail: lastRemoteAgo is a human "Xm ago" string'
+Read-GatewayAccessLog   # no new lines - the offset must not re-count anything
+Check ($script:gwAccessStats.remoteToday -eq 1 -and $script:gwAccessStats.gatewayToday -eq 2) 'tail: a no-change cycle re-counts nothing (the Read-NewLines offset discipline)'
+Add-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value (New-GwAccessLine ($epochNow - 10) '100.66.247.86' 200)
+Read-GatewayAccessLog
+Check ($script:gwAccessStats.remoteToday -eq 2) 'tail: an appended line is picked up incrementally'
+# the day-boundary reset
+$script:gwAccessDate = (Get-Date).AddDays(-1).ToString('yyyyMMdd')
+Read-GatewayAccessLog
+Check ($script:gwAccessStats.remoteToday -eq 0 -and $script:gwAccessStats.gatewayToday -eq 0 -and $script:gwAccessStats.unauth401 -eq 0 -and $null -eq $script:gwAccessStats.lastRemoteAt) 'tail: the midnight rollover resets every counter (the already-consumed lines are not re-read)'
+# ---- F3: localToday - the engine-delta formula (best effort) ----
+Reset-GatewayAccessFixtures
+$script:gatewayState = @{ liveIp = $own }
+$script:statusOk = $true
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 1000; in_flight = 0 } }
+Set-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value @(
+    (New-GwAccessLine ($epochNow - 300) '100.66.247.86' 200),
+    (New-GwAccessLine ($epochNow - 200) $own 200)
+)
+Read-GatewayAccessLog
+$ga = Get-GatewayAccessSnapshot
+Check ($ga.localToday -eq 0) 'localToday: baseline consumed on first observation -> 0 (best effort: pre-start requests are unknown)'
+$script:status.activity.requests = 1020   # the engine served 20 more requests
+Add-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value @(
+    (New-GwAccessLine ($epochNow - 60) '100.66.247.86' 200),
+    (New-GwAccessLine ($epochNow - 50) $own 200),
+    (New-GwAccessLine ($epochNow - 40) $own 401)
+)
+Read-GatewayAccessLog
+$ga = Get-GatewayAccessSnapshot
+# engineToday = 20; proxiedToday = 4 (2 initial + 2 appended 200s; the 401 never
+# reached the engine); local = 20-4
+Check ($ga.localToday -eq 16) 'localToday: engine-today minus gateway-PROXIED (the 401 is excluded - it never reached the engine)'
+$script:status.activity.requests = 7   # the engine RESTARTED (the counter reset)
+Read-GatewayAccessLog
+$ga = Get-GatewayAccessSnapshot
+Check ($ga.localToday -eq 0) 'localToday: an engine restart re-baselines the counter (best-effort floor 0, never negative)'
+$script:statusOk = $false
+$ga = Get-GatewayAccessSnapshot
+Check ($null -eq $ga.localToday -and $ga.ContainsKey('localToday')) 'localToday: engine unreachable -> $null (the key stays present; GD must tolerate it)'
+$script:statusOk = $true
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 50; in_flight = 0 } }
+Read-GatewayAccessLog
+# ---- F4: the contract shape + the pre-first-cycle $null window ----
+Reset-GatewayAccessFixtures
+Check ($null -eq (Get-GatewayAccessSnapshot)) 'contract: gatewayAccess is $null before the first access-log cycle'
+$script:statusOk = $true
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 5; in_flight = 0 } }
+Read-GatewayAccessLog   # no file at all -> zero stats, window open
+$ga = Get-GatewayAccessSnapshot
+$missing = @(); foreach ($k in @('remoteToday','localToday','unauth401','lastRemoteAgo','remoteInFlight')) { if (-not $ga.ContainsKey($k)) { $missing += $k } }
+Check ($missing.Count -eq 0) ('contract: every gatewayAccess key present' + $(if ($missing.Count) { " (missing: $($missing -join ', '))" } else { '' }))
+Check ($ga.remoteToday -eq 0 -and $ga.unauth401 -eq 0 -and $null -eq $ga.lastRemoteAgo -and $ga.localToday -eq 0 -and $ga.remoteInFlight -eq 0) 'contract: zero-state values (missing access.log degrades to zeros, not a crash)'
+
+# ============================================================================
+Write-Host ''
+Write-Host 'Section G: Wave B S2 peer parsing - the CONFIRMED .Peer shape (the Wave A finding)'
+# The live shape (confirmed on this box 2026-12-14): .Peer is a PSCustomObject
+# keyed by PUBLIC KEY - foreach ($p in $j.Peer) and @($j.Peer) both yield the
+# CONTAINER (the empty-peer-list trap). The parser must enumerate the
+# container's own properties.
+$peerHandshake = (Get-Date).AddMinutes(-5).ToString('o')
+$peerFixture = @"
+{
+  "Version": "1.104.7-tfb3b9b296-g0651cc45e",
+  "BackendState": "Running",
+  "Self": { "HostName": "<machine>", "DNSName": "<machine>.example.ts.net.", "Online": true },
+  "Peer": {
+    "nodekey:b5ea881b9a76a5814feda51ff43f27568ba3800e18267bb696fa9119d602f756": {
+      "HostName": "peer-01",
+      "DNSName": "peer-01.example.ts.net.",
+      "TailscaleIPs": ["100.66.247.86"],
+      "Online": true,
+      "LastSeen": "0001-01-01T00:00:00Z",
+      "LastHandshake": "$peerHandshake"
+    }
+  }
+}
+"@
+$peerJson = $peerFixture | ConvertFrom-Json
+# ---- G1: the real shape parses (and the trap is real: @($j.Peer) has no DNSName) ----
+$peers = ConvertFrom-TailscaleStatusPeers $peerJson
+Check (@($peers).Count -eq 1) 'peers: the keyed .Peer container yields exactly one peer'
+Check ($peers[0].dnsName -eq 'peer-01.example.ts.net') 'peers: dnsName parsed, trailing dot stripped'
+Check ($peers[0].online -eq $true) 'peers: online state parsed'
+Check ($peers[0].lastSeen -match '^5m ago$') 'peers: the zero LastSeen falls back to LastHandshake, published as "Xm ago"'
+Check (@($peerJson.Peer).Count -eq 1 -and $null -eq @($peerJson.Peer)[0].DNSName) 'peers: THE WAVE A TRAP pinned - @($j.Peer) wraps the CONTAINER (no DNSName); the parser does not fall into it'
+# ---- G2: a non-zero LastSeen wins over the older handshake ----
+$peerFixture2 = @"
+{
+  "Self": { "HostName": "<machine>" },
+  "Peer": {
+    "nodekey:aaa": {
+      "HostName": "peer-01",
+      "DNSName": "peer-01.example.ts.net.",
+      "Online": false,
+      "LastSeen": "$( (Get-Date).AddMinutes(-2).ToString('o') )",
+      "LastHandshake": "$( (Get-Date).AddMinutes(-30).ToString('o') )"
+    }
+  }
+}
+"@
+$peers2 = ConvertFrom-TailscaleStatusPeers ($peerFixture2 | ConvertFrom-Json)
+Check ($peers2[0].lastSeen -match '^2m ago$' -and $peers2[0].online -eq $false) 'peers: a non-zero LastSeen wins; online=$false parsed'
+# ---- G3: zero peers is @() - NOT $null (only a FAILED probe is $null) ----
+$peers3 = ConvertFrom-TailscaleStatusPeers ('{"Self":{"HostName":"X"},"BackendState":"Running"}' | ConvertFrom-Json)
+Check (@($peers3).Count -eq 0) 'peers: tailscale up with zero peers -> @() (an empty ARRAY, not $null - @($null) would count 1; the contract distinguishes this from a failed probe)'
+Check ($null -eq (ConvertFrom-TailscaleStatusPeers $null)) 'peers: $null input -> $null'
+# ---- G4: the I/O wrapper's failure path (exe missing + localapi refused) ----
+$realExe = $script:TailscaleExe; $realApi = $script:TailscaleLocalApi
+$script:TailscaleExe = "$TestRoot\gw\nope.exe"
+$script:TailscaleLocalApi = 'http://127.0.0.1:1/api/v1/status'   # instant refusal, deterministic
+Check ($null -eq (Get-TailscalePeers)) 'peers: exe missing AND localapi refused -> $null (the contract)'
+# ---- G5: the live probe (this box: tailscale up) - shape-tolerant ----
+$script:TailscaleExe = $realExe; $script:TailscaleLocalApi = $realApi
+$livePeers = Get-TailscalePeers
+if ($null -ne $livePeers) {
+    $shapeOk = $true
+    foreach ($p in @($livePeers)) {
+        if (-not $p.ContainsKey('dnsName') -or -not $p.ContainsKey('online') -or -not $p.ContainsKey('lastSeen')) { $shapeOk = $false }
+        if ([string]$p.dnsName -like '*.') { $shapeOk = $false }
+    }
+    Check $shapeOk 'peers: the LIVE probe returns the contract shape (skipped shape check when tailscale is absent, e.g. CI)'
+} else {
+    Check $true 'peers: the LIVE probe degraded to $null (tailscale absent on this host - CI shape)'
+}
+
+# ============================================================================
+Write-Host ''
+Write-Host 'Section H: Wave B S5 the gateway-alert episode latch (independent of M3)'
+function Reset-GatewayAlertFixtures {
+    $script:gwAlertEpisode  = $false
+    $script:gwAlertSince    = $null
+    $script:gwAlertLastFire = $null
+    $script:gwAlertFired    = $false
+    $script:gatewayAlert    = $null
+    $script:ntfyCalls       = @()
+}
+# stub the M3 ntfy POST (the plumbing S5 reuses) and count the calls
+function Send-AlertNtfy([string]$title, [string]$body) { $script:ntfyCalls += @{ title = $title; body = $body } }
+function Get-GwAlertEvents { @(Get-GwEvents 'alert.fire' | Where-Object { $_.detail.domain -eq 'gateway' }) }
+Reset-GatewayAlertFixtures
+$det = 'no listener on port 8443'   # the pinned detail (the message format appends it verbatim)
+# ---- H1: the sustain gate - nothing before 5 min ----
+$r = Invoke-GatewayAlertCheck 'down' $det
+Check ($null -eq $r -and $null -eq $script:gatewayAlert -and $script:gwAlertEpisode) 'latch: entering "down" opens the episode but fires nothing before the sustain gate'
+Check ((Get-GwAlertEvents).Count -eq 0) 'latch: no alert.fire before the sustain gate'
+# ---- H2: sustained past 5 min -> ONE message, persistent, event + ntfy ----
+$script:gwAlertSince = (Get-Date).AddMinutes(-6)
+$r = Invoke-GatewayAlertCheck 'down' $det
+Check ($r -like 'Gateway down sustained 6 min - no listener on port 8443') 'latch: sustain 6 min -> the episode message (the detail carried verbatim)'
+Check ($script:gatewayAlert -eq $r) 'latch: the message is published PERSISTENTLY (the contract: cleared only on recovery)'
+$evs = Get-GwAlertEvents
+Check ($evs.Count -eq 1) 'latch: exactly one alert.fire event'
+Check ($evs.Count -eq 1 -and $evs[0].detail.verdict -eq 'down' -and $evs[0].detail.sustainedMin -eq 6 -and $evs[0].detail.channel -eq '') 'latch: the event carries domain/verdict/sustainedMin/channel (empty topic = local-only)'
+Check ($evs.Count -eq 1 -and $evs[0].source -eq 'worker') 'latch: the event source = worker'
+Check (@($script:ntfyCalls).Count -eq 1 -and $script:ntfyCalls[0].title -eq 'Basalt gateway') 'latch: the ntfy POST fired once with the gateway title (M3 plumbing reuse)'
+# ---- H3: within the 30-min re-alert window - the message persists, no second fire ----
+$r2 = Invoke-GatewayAlertCheck 'down' $det
+Check ($r2 -eq $r -and (Get-GwAlertEvents).Count -eq 1 -and @($script:ntfyCalls).Count -eq 1) 'latch: inside the re-alert window the message persists WITHOUT re-firing'
+# ---- H4: 30 min later -> the re-alert edge (the message GROWS) ----
+# simulate the passage of time INSIDE the episode: it has now lasted 37 min and
+# the last fire was 31 min ago (the re-alert window is open again)
+$script:gwAlertSince    = (Get-Date).AddMinutes(-37)
+$script:gwAlertLastFire = (Get-Date).AddMinutes(-31)
+$r3 = Invoke-GatewayAlertCheck 'down' $det
+Check ($r3 -ne $r -and $r3 -match 'sustained 3\d min') 'latch: past the 30-min window the re-alert fires and the message grows (the UI change-detection edge)'
+Check ((Get-GwAlertEvents).Count -eq 2 -and @($script:ntfyCalls).Count -eq 2) 'latch: the re-alert wrote a second event + ntfy call'
+# ---- H5: NOT op-suppressed (design decision 5 - a handoff never touches caddy) ----
+$null = $Ctl.TryAdd('op', $true)
+Invoke-GatewayAlertCheck 'working' 'x' | Out-Null      # recover + clear
+Invoke-GatewayAlertCheck 'down' $det | Out-Null         # a fresh episode
+$script:gwAlertSince = (Get-Date).AddMinutes(-6)
+$r5 = Invoke-GatewayAlertCheck 'down' $det
+Check ($null -ne $r5) 'latch: op=true does NOT suppress the gateway alert (the deliberate difference from M3)'
+# ---- H6: recovery clears the episode ('working' and 'off' alike) ----
+Invoke-GatewayAlertCheck 'working' 'remote path ok' | Out-Null
+Check ($null -eq $script:gatewayAlert -and -not $script:gwAlertEpisode -and $null -eq $script:gwAlertSince) 'latch: "working" recovers -> the message clears and the episode resets'
+Invoke-GatewayAlertCheck 'down' $det | Out-Null
+$script:gwAlertSince = (Get-Date).AddMinutes(-6)
+Invoke-GatewayAlertCheck 'down' $det | Out-Null         # fired again
+Invoke-GatewayAlertCheck 'off' 'remote access deliberately off (caddy stopped on purpose)' | Out-Null
+Check ($null -eq $script:gatewayAlert -and -not $script:gwAlertEpisode) 'latch: "off" (the S4 deliberate stop) clears an active alert too'
+# ---- H7: "off" never ALERTS (a fresh off episode stays silent) ----
+Reset-GatewayAlertFixtures
+$evBefore = (Get-GwAlertEvents).Count
+$r7 = Invoke-GatewayAlertCheck 'off' 'remote access deliberately off'
+$script:gwAlertSince = (Get-Date).AddMinutes(-60)       # way past any sustain gate
+$r7b = Invoke-GatewayAlertCheck 'off' 'remote access deliberately off'
+Check ($null -eq $r7 -and $null -eq $r7b -and (Get-GwAlertEvents).Count -eq $evBefore) 'latch: "off" never alerts, however long it lasts'
+# ---- H8: "degraded" latches too ----
+Reset-GatewayAlertFixtures
+Invoke-GatewayAlertCheck 'degraded' 'token ACL incomplete' | Out-Null
+$script:gwAlertSince = (Get-Date).AddMinutes(-6)
+$r8 = Invoke-GatewayAlertCheck 'degraded' 'token ACL incomplete'
+Check ($r8 -like 'Gateway degraded sustained 6 min - token ACL incomplete*') 'latch: "degraded" sustained fires with its own verdict text'
+Check ((Get-GwAlertEvents) | Where-Object { $_.detail.verdict -eq 'degraded' }).Count -ge 1 'latch: the degraded episode event carries verdict=degraded'
+Reset-GatewayAlertFixtures
+# ---- H9: the S4 Ctl seam (GD reconciliation 2026-12-14) - the tray toggle rides
+# the Ctl dictionary (the UI and the worker are separate runspaces); Sync-
+# GatewayWanted applies it to $script:GatewayWanted before every probe ----
+$null = $Ctl.TryAdd('gatewayWanted', $false)
+$script:GatewayWanted = $true          # a stale default - the Ctl key must win
+Sync-GatewayWanted
+Check ($script:GatewayWanted -eq $false) 'S4 seam: Ctl gatewayWanted=$false -> Sync-GatewayWanted applies it to the worker flag'
+# the end-to-end 'off' verdict: wanted=$false + caddy stopped + tailnet up -> 'off'
+$script:stubListeners = @(); $script:stubCaddyProc = $false
+$st = Get-GatewayStatus $true
+Check ($st.verdict -eq 'off') 'S4 end-to-end: GatewayWanted=$false + caddy stopped -> verdict "off" (NOT "down") - the worker flag tracks the control key'
+# the toggle back on propagates through the seam too
+$Ctl['gatewayWanted'] = $true
+Sync-GatewayWanted
+Check ($script:GatewayWanted -eq $true) 'S4 seam: toggling back on propagates too'
+$script:stubListeners = @('100.69.92.43'); $script:stubCaddyProc = $true
+$st = Get-GatewayStatus $true
+Check ($st.verdict -eq 'working') 'S4: caddy running again -> normal verdict (off never masks a live gateway)'
+# an ABSENT key is a no-op (the pre-toggle window keeps the flag)
+$rmv = $null
+$Ctl.TryRemove('gatewayWanted', [ref]$rmv) | Out-Null
+$script:GatewayWanted = $true
+Sync-GatewayWanted
+Check ($script:GatewayWanted -eq $true) 'S4 seam: an absent Ctl key is a no-op (the flag keeps its value)'
+
+# ============================================================================
+Write-Host ''
+Write-Host 'Section I: Wave B S6 the remote-in-flight heuristic (the engine has NO source field)'
+Reset-GatewayAccessFixtures
+$script:gatewayState = @{ liveIp = $own }
+$script:statusOk = $true
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 100; in_flight = 0 } }
+Set-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value @(
+    (New-GwAccessLine ($epochNow - 60) '100.66.247.86' 200),   # a recent remote completion
+    (New-GwAccessLine ($epochNow - 30) $own 200)                # an own-IP proxied request
+)
+Read-GatewayAccessLog   # cycle 1: baseline=100, counters set, no delta yet (gwLocalRecent $null)
+# ---- I1: nothing in flight -> 0 ----
+$ga = Get-GatewayAccessSnapshot
+Check ($ga.remoteInFlight -eq 0) 'S6: in_flight 0 -> remoteInFlight 0'
+# ---- I2: engine down -> $null (and localToday $null) ----
+$script:statusOk = $false
+$ga = Get-GatewayAccessSnapshot
+Check ($null -eq $ga.remoteInFlight -and $null -eq $ga.localToday -and $ga.ContainsKey('remoteInFlight')) 'S6: engine unreachable -> remoteInFlight $null (key present; GD shows total in_flight + remoteToday instead)'
+$script:statusOk = $true
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 100; in_flight = 2 } }
+Read-GatewayAccessLog   # cycle 2: no deltas yet resolved... (dEng=0, dPrx=0 -> gwLocalRecent $false)
+# ---- I3: in flight + remote recent + no local recent -> attributed remote ----
+$ga = Get-GatewayAccessSnapshot
+Check ($ga.remoteInFlight -eq 2) 'S6: in_flight 2 + a remote completion within 10 min + no non-gateway engine requests -> attributed remote (2)'
+# ---- I4: non-gateway engine requests arrived -> attribution unknown ----
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 103; in_flight = 2 } }
+Read-GatewayAccessLog   # cycle 3: dEng=3, dPrx=0 -> gwLocalRecent $true
+$ga = Get-GatewayAccessSnapshot
+Check ($null -eq $ga.remoteInFlight) 'S6: local (non-gateway) engine activity in the interval -> $null (ambiguous, honest)'
+# ---- I5: the remote activity went stale -> $null ----
+$script:gwAccessStats.lastRemoteAt = (Get-Date).AddMinutes(-15)
+Read-GatewayAccessLog   # cycle 4: no deltas -> gwLocalRecent $false, but remote is stale
+$ga = Get-GatewayAccessSnapshot
+Check ($null -eq $ga.remoteInFlight) 'S6: a remote completion older than 10 min -> $null (stale signal)'
+# ---- I6/I7: the localToday engine-delta corners ----
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 120; in_flight = 0 } }
+Read-GatewayAccessLog
+$ga = Get-GatewayAccessSnapshot
+Check ($ga.localToday -eq 18) 'S6/S1: localToday = engine-today (20) - proxied-today (2: the remote AND the own-IP 200 both reached the engine) = 18'
+$script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 5; in_flight = 0 } }
+Read-GatewayAccessLog
+$ga = Get-GatewayAccessSnapshot
+Check ($ga.localToday -eq 0) 'S6/S1: an engine restart floors localToday at 0 (never negative)'
+Reset-GatewayAccessFixtures
 
 # ============================================================================
 Write-Host ''

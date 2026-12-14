@@ -206,6 +206,15 @@ function Handle-Wv2Message($ev) {
         # runner (Start-GatewayRestart in tray.ps1) - validate -> kill -> autostart.vbs ->
         # verify - so the STA thread never blocks; one corr GUID through the events.
         'restartGateway' { try { Start-GatewayRestart 'web' } catch { Toast 'Gateway' "Could not start the gateway restart: $($_.Exception.Message)" 'Error' } }
+        # Wave B (S4): the page's "turn remote on/off" button - the SAME toggle as the
+        # tray item (Set-GatewayWanted in tray.ps1): intent flag + Ctl mirror + marker
+        # file, then kill caddy / start it via autostart.vbs.
+        'toggleRemote' {
+            try {
+                $cur = if ($null -ne $script:GatewayWanted) { [bool]$script:GatewayWanted } else { $true }
+                Set-GatewayWanted (-not $cur) 'web'
+            } catch { Toast 'Gateway' "Could not toggle remote access: $($_.Exception.Message)" 'Error' }
+        }
     }
 }
 
@@ -272,6 +281,22 @@ function Get-Wv2State {
             phase     = $(if ($script:op -eq 'handoff') { [string](Get-HoPhase) } else { '' })   # M8: milestone/progress phase
             sinceAgo  = ('{0:0.0} min' -f (((Get-Date) - $script:opT0).TotalMinutes))
         }
+        # Wave B S6: the remote/local in-flight split for the op banner. GC's worker
+        # publishes gatewayAccess.remoteInFlight when the engine's in_flight can be
+        # split by origin; otherwise the page falls back to the TOTAL + remoteToday
+        # context (Get-HoRemoteSplitTxt in handoff-ui.ps1 is the same rule for the
+        # classic surfaces). Absent entirely until the worker's first probe.
+        if ($script:op -eq 'handoff') {
+            $rsTotal = $null
+            try {
+                if ($script:statusOk -and $script:status -and $script:status.activity -and $script:status.activity.PSObject.Properties['in_flight']) { $rsTotal = [int]$script:status.activity.in_flight }
+            } catch { }
+            $rsRemote = Get-OptInt (Get-SnapField $script:gatewayAccess 'remoteInFlight')
+            $rsToday = Get-OptInt (Get-SnapField $script:gatewayAccess 'remoteToday')
+            if ($null -ne $rsTotal -or $null -ne $rsRemote -or $null -ne $rsToday) {
+                $opInfo.remoteSplit = @{ total = $rsTotal; remote = $rsRemote; remoteToday = $rsToday }
+            }
+        }
     }
 
     $machineMem = $null
@@ -317,6 +342,42 @@ function Get-Wv2State {
         }
     }
 
+    # Wave B (S1+S2): the remote-access analytics + tailnet peers, projected by
+    # status.ps1 from the worker's snapshot. Same null-until-first-probe contract as
+    # 'gateway' above; every field may individually be null - the page renders '-'.
+    # Get-SnapField/Get-OptInt (handoff-ui.ps1) are the one tolerant field pattern.
+    $ga = $null
+    if ($script:gatewayAccess) {
+        $gao = $script:gatewayAccess
+        $rt = Get-OptInt (Get-SnapField $gao 'remoteToday')
+        $lt = Get-OptInt (Get-SnapField $gao 'localToday')
+        $u4 = Get-OptInt (Get-SnapField $gao 'unauth401')
+        $lra = Get-SnapField $gao 'lastRemoteAgo'
+        $rif = Get-OptInt (Get-SnapField $gao 'remoteInFlight')
+        $ga = @{
+            remoteToday    = $rt
+            localToday     = $lt
+            unauth401      = $u4
+            lastRemoteAgo  = $(if ($lra) { [string]$lra } else { $null })
+            remoteInFlight = $rif
+        }
+    }
+    $gpeers = $null
+    if ($script:gatewayPeers) {
+        $plist = New-Object System.Collections.Generic.List[object]
+        foreach ($p in $script:gatewayPeers) {
+            if (-not $p) { continue }
+            $plist.Add(@{
+                dnsName  = $(if (Get-SnapField $p 'dnsName') { [string](Get-SnapField $p 'dnsName') } else { $null })
+                online   = $(if ($null -ne (Get-SnapField $p 'online')) { [bool](Get-SnapField $p 'online') } else { $null })
+                lastSeen = $(if (Get-SnapField $p 'lastSeen') { [string](Get-SnapField $p 'lastSeen') } else { $null })
+            })
+        }
+        # NB: ToArray, NOT @() - the MaybeDebase binder regression (AGENTS.md
+        # Pitfalls) bites @($list) inside the compiled poll-tick handler.
+        $gpeers = $plist.ToArray()
+    }
+
     $act = $null
     if (-not $down -and $s.activity) {
         $srv = $null; $q = $null; $fl = $null
@@ -355,6 +416,14 @@ function Get-Wv2State {
         counts    = @{ gapToday = [int]$script:gapToday; ramToday = [int]$script:ramToday }
         kv        = $kv
         gateway   = $gw
+        # Wave B (S1/S2/S4/S5): the analytics + peers + alert + intent flag. All four
+        # are null-safe: gatewayAccess/gatewayPeers/gatewayAlert are $null until the
+        # worker's first probe; remoteWanted is ALWAYS a bool (the UI-side intent,
+        # gateway.ps1 initialises it $true; the marker file survives restarts).
+        gatewayAccess = $ga
+        gatewayPeers  = $gpeers
+        gatewayAlert  = $(if ($script:gatewayAlert) { [string]$script:gatewayAlert } else { $null })
+        remoteWanted  = $(if ($null -ne $script:GatewayWanted) { [bool]$script:GatewayWanted } else { $true })
         samples   = @($samples)
         gapEvents = @($script:gapEpoch)
         ramEvents = @($script:ramEpoch)

@@ -1,4 +1,5 @@
-# basalt-companion module: tailnet/gateway awareness (Wave A G1+G6, 2026-12-14)
+# basalt-companion module: tailnet/gateway awareness (Wave A G1+G6 + Wave B S2,
+# 2026-12-14)
 # The companion was blind to the remote-access path: Caddy gateway + Tailscale + the
 # bearer token. This module makes it see it - WITHOUT re-implementing the gateway's
 # config (design decision 1: orchestrate, never re-implement). The repo
@@ -37,6 +38,12 @@ if (-not $script:GatewayAutostart)  { $script:GatewayAutostart  = "$script:Gatew
 if (-not $script:GatewayVerifyPs)   { $script:GatewayVerifyPs   = "$script:GatewayRepoDir\scripts\verify.ps1" }
 if (-not $script:GatewayRotatePs)   { $script:GatewayRotatePs   = "$script:GatewayRepoDir\scripts\rotate-token.ps1" }
 $script:TailscaleExe = 'C:\Program Files\Tailscale\tailscale.exe'
+# Wave B S2 (2026-12-14): the tailscale localapi fallback for Get-TailscalePeers.
+# CONFIRMED REFUSED on this box (no listener on 41112/9002, 2026-12-14) - the
+# `tailscale status --json` exe path is the live one; the fallback stays for
+# robustness and degrades to $null like any failed probe. Script var so the
+# harness can point it at a dead port for a deterministic failure pin.
+$script:TailscaleLocalApi = 'http://100.100.100.100:41112/api/v1/status'
 # Wave B S4 reserve (2026-12-14): $false = remote access deliberately off (caddy
 # stopped on purpose); Get-GatewayStatus then reports 'off' instead of 'down'.
 # Nothing flips it in Wave A - the value + the verdict branch are RESERVED so Wave B
@@ -300,4 +307,95 @@ function Get-GatewayStatus([bool]$backendOk) {
         liveIp           = $liveIp                    # extension: tailscale IPv4 ($null = down)
         tokenFingerprint = $tok.fingerprint           # extension: first-4 + length, never the value
     }
+}
+
+# ---------- Wave B S2: tailnet peer visibility (2026-12-14) ----------
+# The plan's S2 feature (client-box online state), worker-side: the worker calls
+# Get-TailscalePeers on the ~60 s slow cadence and rides the result on every
+# snapshot as 'gatewayPeers' (status.ps1 projects $script:gatewayPeers).
+#
+# THE WAVE A "EMPTY PEER LIST" FINDING - RESOLVED, CONFIRMED ON THIS BOX
+# (2026-12-14): `tailscale status --json` exposes .Peer as a PSCustomObject
+# KEYED BY PUBLIC KEY ("nodekey:..."), NOT an array. Both trap enumerations
+# yield the CONTAINER as a single item whose only property is the public key:
+#   foreach ($p in $j.Peer)  -> $p is the container; $p.DNSName is $null
+#   @($j.Peer)               -> one element (the container); no DNSName either
+# That is where an "empty peer list" comes from. The reliable enumeration is
+# the container's OWN properties - each one is a peer:
+#   $j.Peer.PSObject.Properties | ForEach-Object { $_.Value }
+# (verified live: the tailnet's one peer, peer-01, parses with its DNSName,
+# Online state and handshake timestamps).
+#
+# lastSeen: tailscale's LastSeen is frequently the zero value (0001-01-01);
+# the probe falls back to LastHandshake, then 'never'. The contract publishes
+# it as a human 'Xm ago' string (same voice as Format-Ago in status.ps1).
+function Format-AgoStamp([datetime]$dt) {
+    # Human 'Xm ago' for a past timestamp; 'never' for the zero value.
+    if ($dt.Year -le 1) { return 'never' }
+    $d = (Get-Date) - $dt
+    if ($d.TotalSeconds -lt 0)  { return 'now' }
+    if ($d.TotalSeconds -lt 90) { return "$([math]::Round($d.TotalSeconds))s ago" }
+    if ($d.TotalMinutes -lt 90) { return "$([math]::Round($d.TotalMinutes))m ago" }
+    if ($d.TotalHours -lt 36)   { return "$([math]::Round($d.TotalHours,1))h ago" }
+    return "$([math]::Round($d.TotalDays))d ago"
+}
+function ConvertFrom-TailscaleStatusPeers($statusJson) {
+    # PURE parse (the M1 testable half): a `tailscale status --json` object ->
+    # an ARRAY of @(@{ dnsName; online; lastSeen }) per the Wave B contract.
+    # $null only when the input itself is unusable; a healthy tailnet with zero
+    # peers yields @() - the contract distinguishes that from a FAILED probe.
+    # NB the comma before the return: the function output stream ENUMERATES the
+    # array, so a bare `return $out.ToArray()` delivers the BARE element for one
+    # peer and $null for zero - the same class of trap as the .Peer shape itself.
+    if ($null -eq $statusJson) { return $null }
+    $out = New-Object System.Collections.Generic.List[object]
+    $peerProp = $statusJson.PSObject.Properties['Peer']
+    if ($peerProp -and ($null -ne $peerProp.Value)) {
+        foreach ($prop in $peerProp.Value.PSObject.Properties) {
+            $p = $prop.Value
+            if ($null -eq $p) { continue }
+            $dns = $null
+            if ($p.PSObject.Properties['DNSName'] -and $p.DNSName) { $dns = ([string]$p.DNSName).TrimEnd('.') }
+            if (-not $dns -and $p.PSObject.Properties['HostName']) { $dns = [string]$p.HostName }
+            # lastSeen: the most recent NON-ZERO of LastSeen / LastHandshake
+            $seen = [datetime]::MinValue
+            foreach ($f in @('LastSeen', 'LastHandshake')) {
+                if ($p.PSObject.Properties[$f] -and $p.$f) {
+                    try {
+                        $dt = [datetime]$p.$f
+                        if ($dt.Year -gt 1) { $seen = $dt; break }
+                    } catch { }
+                }
+            }
+            $out.Add(@{
+                dnsName  = $dns
+                online   = [bool]($p.PSObject.Properties['Online'] -and $p.Online)
+                lastSeen = (Format-AgoStamp $seen)
+            })
+        }
+    }
+    return ,$out.ToArray()
+}
+function Get-TailscalePeers {
+    # The Wave B S2 entry point: an ARRAY of @(@{ dnsName; online; lastSeen }) or
+    # $null when the probe fails (the contract). Primary path: `tailscale
+    # status --json` (confirmed live on this box). Fallback: the tailscale
+    # localapi (http://100.100.100.100:41112 - REFUSED on this box, kept for
+    # robustness; $script:TailscaleLocalApi lets the harness force the failure
+    # path). The comma before the return blocks the pipeline enumeration (see
+    # ConvertFrom-TailscaleStatusPeers) - zero peers must arrive as @(), not $null.
+    $json = $null
+    $exe = $script:TailscaleExe
+    if ($exe -and (Test-Path $exe)) {
+        try {
+            $out = ((& $exe status --json 2>$null) | Out-String)
+            if ($out.Trim()) { $json = $out | ConvertFrom-Json -ErrorAction Stop }
+        } catch { $json = $null }
+    }
+    if ($null -eq $json -or -not $json.PSObject.Properties['Self']) {
+        try { $json = Invoke-RestMethod $script:TailscaleLocalApi -TimeoutSec 3 -ErrorAction Stop }
+        catch { return $null }
+    }
+    if ($null -eq $json) { return $null }
+    try { return ,(ConvertFrom-TailscaleStatusPeers $json) } catch { return $null }
 }

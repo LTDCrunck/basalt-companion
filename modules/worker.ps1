@@ -20,7 +20,10 @@
 #           GatewayRepoDir/GatewayCaddyfile/GatewayTokenFile/GatewayAccessLog/
 #           GatewayStartupLog/GatewayAutostart/GatewayVerifyPs/GatewayRotatePs
 #           (Wave A G1; ContainsKey-guarded - absent keys fall back to the defaults
-#           modules\gateway.ps1 sets at load)
+#           modules\gateway.ps1 sets at load), GatewayAlertSustainMin (Wave B S5;
+#           ContainsKey-guarded - default 5 min, M3-consistent per design decision 5;
+#           the S5 re-alert window reuses AlertRealertMin and the ntfy channel
+#           reuses AlertNtfyTopic - deliberate M3 plumbing reuse)
 #
 # Snapshot shape (plain values / hashtables / PSCustomObjects - created once per sample
 # and never mutated after publishing, so crossing the runspace boundary is safe):
@@ -33,7 +36,15 @@
 #   expertHit($null|double), machineFb($null|hashtable), thermal($null|hashtable),
 #   engineLog(string), daily(array),
 #   gateway($null|hashtable - Wave A G1: the Get-GatewayStatus verdict; $null
-#   until the first slow-cadence probe lands, then refreshed every ~60 s)
+#   until the first slow-cadence probe lands, then refreshed every ~60 s),
+#   gatewayAccess($null|hashtable - Wave B S1/S6: @{ remoteToday; localToday;
+#           unauth401; lastRemoteAgo; remoteInFlight }; $null before the first
+#           slow-cadence access-log cycle),
+#   gatewayPeers($null|array - Wave B S2: @(@{ dnsName; online; lastSeen });
+#           $null until the first peer probe or on probe failure),
+#   gatewayAlert(string|$null - Wave B S5: the persistent gateway-alert message;
+#           one message per down/degraded episode sustained past the sustain
+#           gate, re-alerting every AlertRealertMin, cleared on recovery)
 
 param([object]$Ctl, [object]$Queue, [hashtable]$Cfg)
 $ErrorActionPreference = 'Continue'
@@ -67,6 +78,12 @@ $script:AlertYellowOn    = if ($Cfg.ContainsKey('AlertYellowOn'))    { [bool]$Cf
 foreach ($gk in @('GatewayRepoDir','GatewayCaddyfile','GatewayTokenFile','GatewayAccessLog','GatewayStartupLog','GatewayAutostart','GatewayVerifyPs','GatewayRotatePs')) {
     if ($Cfg.ContainsKey($gk) -and $Cfg[$gk]) { Set-Variable -Name $gk -Scope Script -Value ([string]$Cfg[$gk]) }
 }
+# Wave B S5 (2026-12-14): the gateway-alert sustain gate (minutes) - the same
+# ContainsKey-guarded seam. worker-host.ps1 does not forward it (the lead can add
+# it), so production runs the default: 5 min, M3-consistent per design decision 5.
+# The S5 re-alert window reuses $script:AlertRealertMin (30) and the ntfy channel
+# reuses $script:AlertNtfyTopic - both already forwarded by worker-host.
+$script:GatewayAlertSustainMin = if ($Cfg.ContainsKey('GatewayAlertSustainMin')) { [double]$Cfg.GatewayAlertSustainMin } else { 5.0 }
 
 $script:wdLastErr = [datetime]::MinValue   # Log-Throttled's shared throttle clock
 function WLog([string]$m) {
@@ -152,6 +169,24 @@ $script:gatewayProbeAt     = (Get-Date).AddSeconds(15)   # first probe ~15 s in:
                            # first snapshots (2-4 s) paint without waiting on it
 $script:gatewayLastVerdict = $null
 $script:gatewayLastLiveIp  = $null
+# Wave B (2026-12-14): the data-layer fields - S1 access-log analytics, S2 peer
+# visibility, S5 the independent gateway-alert latch, S6 the remote-in-flight
+# heuristic. They ride the snapshots as gatewayAccess/gatewayPeers/gatewayAlert;
+# status.ps1 projects them and every consumer tolerates $null before the first
+# slow-cadence cycle (~15 s in).
+$script:gwAccessDate   = Get-Date -Format 'yyyyMMdd'
+$script:gwAccessStats  = @{ remoteToday = 0; gatewayToday = 0; proxiedToday = 0; unauth401 = 0; lastRemoteAt = $null }
+$script:gwAccessTailed = $false   # $false until the first access-log cycle ran (the contract's $null window)
+$script:gwEngBaseline  = $null    # activity.requests at the day baseline (S1 localToday)
+$script:gwEngPrev      = $null    # previous cycle's engine requests (S6 delta input)
+$script:gwProxiedPrev  = $null    # previous cycle's gateway-proxied count (S6 delta input)
+$script:gwLocalRecent  = $null    # S6: non-gateway engine requests seen in the last cycle interval
+$script:gatewayPeers   = $null    # S2: $null until the first peer probe (and on probe failure)
+$script:gatewayAlert   = $null    # S5: the persistent alert message ($null = none)
+$script:gwAlertEpisode  = $false
+$script:gwAlertSince    = $null
+$script:gwAlertLastFire = $null
+$script:gwAlertFired    = $false
 
 # ---------- RAM/VRAM/GPU from the OS (only when the status JSON lacks the machine block) ----------
 function Get-MemFallback {
@@ -525,6 +560,240 @@ function Invoke-GatewayProbe {
     }
 }
 
+# ---------- Wave B S1: gateway access-log analytics (2026-12-14) ----------
+# The worker tails Caddy's access.log (JSON lines, epoch float `ts`) on the SAME
+# ~60 s slow cadence as the gateway probe, using the repo's existing log-tail
+# pattern: Read-NewLines keyed by full path in $script:logOffsets (so caddy's
+# 10MiB rolls - length shrink - reset the offset cleanly, exactly like engine.log).
+# Classification rules (the contract, with the own-IP refinement):
+#   remote  = non-loopback remote_ip AND NOT this machine's own tailscale IP.
+#             The refinement matters because the gateway binds the Tailscale
+#             interface ONLY: even this box's own probes (the worker's 401/200
+#             gauntlet) arrive with remote_ip = 100.69.92.43 - counting them as
+#             "remote" would drown the real remote traffic (~36 req/hr) in the
+#             probe cadence (~2 req/min). Own-IP identification rides the
+#             freshest probe result (gatewayState.liveIp, fallback .ip).
+#   401     = counted for unauth401 REGARDLESS of source (the contract's
+#             token-mismatch/probe signal), and a 401 never reaches the engine
+#             (Caddy's respond block), so it is excluded from proxiedToday.
+#   local   = engine requests that did NOT pass through the gateway, best
+#             effort: today's cumulative activity.requests delta minus
+#             proxiedToday (see Get-GatewayAccessSnapshot).
+function Parse-GatewayAccessLine([string]$line) {
+    # PURE parse (the M1 testable half): a Caddy JSON access line ->
+    # @{ epoch=[double]; remoteIp=[string]; status=[int]|$null }, $null on junk.
+    if ([string]::IsNullOrWhiteSpace($line)) { return $null }
+    $o = $null
+    try { $o = $line | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
+    if ($null -eq $o) { return $null }
+    $epoch = $null
+    if ($o.PSObject.Properties['ts']) { try { $epoch = [double]$o.ts } catch { $epoch = $null } }
+    $remoteIp = $null
+    if ($o.PSObject.Properties['request'] -and $null -ne $o.request -and $o.request.PSObject.Properties['remote_ip']) {
+        $remoteIp = [string]$o.request.remote_ip
+    }
+    $status = $null
+    if ($o.PSObject.Properties['status']) { try { $status = [int]$o.status } catch { $status = $null } }
+    if ($null -eq $epoch -or -not $remoteIp) { return $null }
+    return @{ epoch = $epoch; remoteIp = $remoteIp; status = $status }
+}
+function Add-GatewayAccessLine([string]$line, [datetime]$now, [string]$ownIp) {
+    # The ONE counter funnel (parse + classify + increment): parses $line, filters
+    # to $now's day, classifies the source and updates $script:gwAccessStats.
+    # Returns the classification tag ('remote'/'own'/'loopback'/'old'/...) or
+    # $null for a junk line - the harness pins the tags AND the counters.
+    $p = Parse-GatewayAccessLine $line
+    if (-not $p) { return $null }
+    $dt = $null
+    try { $dt = [DateTimeOffset]::FromUnixTimeSeconds([long][math]::Floor($p.epoch)).LocalDateTime } catch { return $null }
+    if ($dt.ToString('yyyyMMdd') -ne $now.ToString('yyyyMMdd')) { return 'old' }
+    $script:gwAccessStats.gatewayToday++
+    if ($null -ne $p.status -and $p.status -eq 401) {
+        $script:gwAccessStats.unauth401++     # a 401 is Caddy-level: never proxied
+    } else {
+        $script:gwAccessStats.proxiedToday++  # best effort: anything else reached the engine
+    }
+    $ip = [string]$p.remoteIp
+    if ($ip -like '127.*' -or $ip -eq '::1') { return 'loopback' }
+    if ($ownIp -and ($ip -eq $ownIp)) { return 'own' }
+    $script:gwAccessStats.remoteToday++
+    if ($null -eq $script:gwAccessStats.lastRemoteAt -or $dt -gt $script:gwAccessStats.lastRemoteAt) {
+        $script:gwAccessStats.lastRemoteAt = $dt
+    }
+    return 'remote'
+}
+function Get-EngineRequests {
+    # The engine's cumulative activity.requests ($null when unavailable). It
+    # counts API requests served since engine start (the 2 s /v1/status polls
+    # themselves do NOT count - verified against the live counter).
+    if ($script:statusOk -and $script:status -and $script:status.PSObject.Properties['activity']) {
+        $a = $script:status.activity
+        if ($a.PSObject.Properties['requests']) { try { return [int]$a.requests } catch { return $null } }
+    }
+    return $null
+}
+function Read-GatewayAccessLog {
+    # The slow-cadence I/O wrapper (the main loop calls it right after
+    # Invoke-GatewayProbe): day-boundary reset, the access.log tail, and the
+    # S6 per-cycle engine/proxied deltas. Own-IP classification uses the
+    # freshest probe result (gatewayState.liveIp, fallback .ip = the caddyfile
+    # bind IP, which is this box's tailscale IP on the tailscale-only bind).
+    $today = Get-Date -Format 'yyyyMMdd'
+    if ($today -ne $script:gwAccessDate) {
+        $script:gwAccessDate  = $today
+        $script:gwAccessStats = @{ remoteToday = 0; gatewayToday = 0; proxiedToday = 0; unauth401 = 0; lastRemoteAt = $null }
+        $script:gwEngBaseline = Get-EngineRequests   # re-baseline for the new day
+        $script:gwEngPrev     = $null
+        $script:gwProxiedPrev = $null
+        $script:gwLocalRecent = $null
+        WLog 'gateway access stats: new day - counters reset'
+    }
+    $script:gwAccessTailed = $true
+    $ownIp = $null
+    if ($script:gatewayState -and $script:gatewayState.liveIp) { $ownIp = [string]$script:gatewayState.liveIp }
+    elseif ($script:gatewayState -and $script:gatewayState.ip)  { $ownIp = [string]$script:gatewayState.ip }
+    if ($script:GatewayAccessLog -and (Test-Path $script:GatewayAccessLog)) {
+        $now = Get-Date
+        foreach ($line in (Read-NewLines $script:GatewayAccessLog $script:logOffsets)) {
+            Add-GatewayAccessLine $line $now $ownIp | Out-Null
+        }
+    }
+    # S6 inputs: the engine-vs-gateway request deltas since the last cycle
+    # (localRecent = non-gateway engine requests arrived in the interval)
+    $engNow = Get-EngineRequests
+    if ($null -ne $engNow) {
+        if ($null -eq $script:gwEngBaseline) { $script:gwEngBaseline = $engNow }
+        elseif ($engNow -lt $script:gwEngBaseline) { $script:gwEngBaseline = $engNow }   # engine restart
+        if ($null -ne $script:gwEngPrev) {
+            $dEng = $engNow - $script:gwEngPrev
+            $dPrx = $script:gwAccessStats.proxiedToday - $script:gwProxiedPrev
+            $script:gwLocalRecent = (($dEng - $dPrx) -gt 0)
+        }
+        $script:gwEngPrev     = $engNow
+        $script:gwProxiedPrev = $script:gwAccessStats.proxiedToday
+    }
+}
+function Get-GatewayAccessSnapshot {
+    # Builds the contract hashtable for the snapshot 'gatewayAccess' field:
+    #   @{ remoteToday = int; localToday = int|$null; unauth401 = int;
+    #      lastRemoteAgo = string|$null; remoteInFlight = int|$null }
+    # $null before the first slow-cadence cycle (the contract's pre-probe
+    # window). localToday is $null when the engine is unreachable (best
+    # effort - the contract's int assumes a live engine; GD must tolerate
+    # $null like every other field).
+    if (-not $script:gwAccessTailed) { return $null }
+    $st = $script:gwAccessStats
+    $localToday = $null
+    $er = Get-EngineRequests
+    if ($null -ne $er -and $null -ne $script:gwEngBaseline) {
+        $engineToday = [math]::Max(0, $er - $script:gwEngBaseline)
+        # the 401s never reached the engine, so proxiedToday - not gatewayToday -
+        # is the right subtrahend for "requests that did NOT pass the gateway"
+        $localToday = [math]::Max(0, $engineToday - $st.proxiedToday)
+    }
+    # S6 remote-in-flight heuristic (BEST EFFORT - the engine's activity block
+    # carries NO source field, verified on engine 0.7.3: remote vs local
+    # in-flight is NOT directly distinguishable, and Caddy logs requests only
+    # on completion, so neither side can see the current in-flight's origin):
+    #   in_flight == 0                                        -> 0
+    #   in_flight > 0 AND a remote gateway completion within
+    #     the last 10 min AND no non-gateway engine requests
+    #     in the last cycle interval                          -> in_flight
+    #   otherwise                                             -> $null
+    #     (attribution unknown - GD shows total in_flight +
+    #      remoteToday context instead, per the contract)
+    $remoteInFlight = $null
+    $inFlight = $null
+    if ($script:statusOk -and $script:status -and $script:status.PSObject.Properties['activity'] -and $script:status.activity.PSObject.Properties['in_flight']) {
+        try { $inFlight = [int]$script:status.activity.in_flight } catch { $inFlight = $null }
+    }
+    if ($null -ne $inFlight) {
+        if ($inFlight -le 0) { $remoteInFlight = 0 }
+        else {
+            $remoteRecent = ($st.lastRemoteAt -and (((Get-Date) - $st.lastRemoteAt).TotalMinutes -lt 10))
+            if ($remoteRecent -and ($script:gwLocalRecent -eq $false)) { $remoteInFlight = $inFlight }
+        }
+    }
+    $lastRemoteAgo = $null
+    if ($st.lastRemoteAt) {
+        $d = (Get-Date) - $st.lastRemoteAt
+        if ($d.TotalSeconds -lt 90)     { $lastRemoteAgo = "$([math]::Round($d.TotalSeconds))s ago" }
+        elseif ($d.TotalMinutes -lt 90) { $lastRemoteAgo = "$([math]::Round($d.TotalMinutes))m ago" }
+        else                            { $lastRemoteAgo = "$([math]::Round($d.TotalHours,1))h ago" }
+    }
+    return @{
+        remoteToday    = [int]$st.remoteToday
+        localToday     = $localToday
+        unauth401      = [int]$st.unauth401
+        lastRemoteAgo  = $lastRemoteAgo
+        remoteInFlight = $remoteInFlight
+    }
+}
+
+# ---------- Wave B S5: the gateway-alert episode latch (2026-12-14) ----------
+# Design decision 5 (plan 2026-12-14): the gateway gets its OWN alert trigger -
+# an INDEPENDENT episode latch, NOT M3's health engine (gateway-down is a
+# different failure domain from health-red, and a handoff never touches
+# caddy/tailscale, so there is deliberately NO op-suppression here - the one
+# difference from Invoke-AlertCheck). Semantics (the task contract):
+#   down/degraded sustained >= $script:GatewayAlertSustainMin (default 5,
+#   M3-consistent) -> ONE message per episode, published PERSISTENTLY as
+#   $script:gatewayAlert (the snapshot carries it until the verdict recovers);
+#   re-alert at most once per $script:AlertRealertMin (30 - M3 plumbing reuse:
+#   the same ntfy POST via Send-AlertNtfy, the same ContainsKey-guarded $Cfg
+#   knobs); 'working' or 'off' recovers -> the message clears ('off' is the
+#   deliberate stop, S4 - it never alerts).
+# The message freezes the sustain minutes at the fire edge and GROWS on each
+# re-alert, so the UI's change-detection (status.ps1 toasts on message change)
+# re-toasts exactly on the fire + re-alert edges and never mid-episode.
+# M3 overlap note: a backend-down (8081 dark) degrades the gateway verdict too,
+# so M3's alert and the gateway alert can both fire for it - by design (two
+# independent failure-domain latches; the plan pins gateway-down != health-red).
+function Invoke-GatewayAlertCheck([string]$verdict, [string]$detail) {
+    # Returns the current published message ($null = none) after applying one
+    # latch step; the main loop ignores the return (it reads
+    # $script:gatewayAlert for the snapshot), the harness pins both.
+    $now = Get-Date
+    $bad = ($verdict -eq 'down' -or $verdict -eq 'degraded')
+    if (-not $bad) {
+        # recovered (or deliberately off): clear the episode + the published message
+        $script:gwAlertEpisode  = $false
+        $script:gwAlertSince    = $null
+        $script:gwAlertLastFire = $null
+        $script:gwAlertFired    = $false
+        $script:gatewayAlert    = $null
+        return $null
+    }
+    if (-not $script:gwAlertEpisode) {
+        $script:gwAlertEpisode  = $true
+        $script:gwAlertSince    = $now
+        $script:gwAlertLastFire = $null
+        $script:gwAlertFired    = $false
+    }
+    $sustain = ($now - $script:gwAlertSince).TotalMinutes
+    if ($sustain -lt $script:GatewayAlertSustainMin) { return $script:gatewayAlert }
+    if ($script:gwAlertLastFire -and (($now - $script:gwAlertLastFire).TotalMinutes -lt $script:AlertRealertMin)) { return $script:gatewayAlert }
+    $script:gwAlertLastFire = $now
+    $script:gwAlertFired    = $true
+    $mins = [math]::Round($sustain)
+    $msg = "Gateway {0} sustained {1} min - {2}" -f $verdict, $mins, $detail
+    $script:gatewayAlert = $msg
+    Write-Event 'worker' 'alert.fire' @{ domain = 'gateway'; verdict = $verdict; sustainedMin = $mins; why = [string]$detail; channel = [string]$script:AlertNtfyTopic } ''
+    Send-AlertNtfy 'Basalt gateway' "Remote access $verdict on <machine> (sustained $mins min): $detail"
+    return $msg
+}
+# ---------- Wave B S4 seam: the remote enable/disable control key (2026-12-14) ----------
+# GD reconciliation: the S4 tray toggle lives in the UI PROCESS and writes
+# workerCtl['gatewayWanted']; the worker is a SEPARATE runspace, so a UI-side
+# variable assignment alone never propagates. This sync runs before every
+# slow-cadence probe: the Ctl key (when present) drives $script:GatewayWanted -
+# the flag modules\gateway.ps1 reads for the 'off' verdict branch. An ABSENT key
+# (never toggled) is a no-op - the flag keeps its load-time default ($true).
+function Sync-GatewayWanted {
+    $wv = Get-Ctl 'gatewayWanted'
+    if ($null -ne $wv) { $script:GatewayWanted = [bool]$wv }
+}
+
 # ---------- daily analytics aggregates (for the web sparklines) ----------
 # One row per retained daily CSV, newest first: gaps = the last gap_today cell (the
 # counter is monotone within a day), decodeAvg = mean of the non-empty decode_tps cells.
@@ -585,9 +854,23 @@ while ($true) {
         # Wave A: the slow-cadence gateway/tailnet probe (~60 s; the 2 s fast path
         # above never waits on it). First run ~15 s after start so the first
         # snapshots paint without it; $script:gatewayState stays $null until then.
+        # Wave B rides the SAME cadence: S5 the alert latch on the fresh verdict,
+        # S2 the peer probe, S1 the access-log tail (+ the S6 delta inputs).
         if ((Get-Date) -ge $script:gatewayProbeAt) {
             $script:gatewayProbeAt = (Get-Date).AddSeconds(60)
+            Sync-GatewayWanted        # S4 seam: the Ctl toggle drives GatewayWanted BEFORE the probe
             Invoke-GatewayProbe
+            # S5: the independent gateway-alert latch (design decision 5: NOT
+            # op-suppressed - a handoff never touches caddy/tailscale; it is a
+            # different failure domain from M3's health engine).
+            if ($script:gatewayState) {
+                Invoke-GatewayAlertCheck ([string]$script:gatewayState.verdict) ([string]$script:gatewayState.detail) | Out-Null
+            }
+            # S2: tailnet peer visibility - $null on probe failure (the contract;
+            # assigned unconditionally so a stale list can never outlive a failed probe)
+            $script:gatewayPeers = Get-TailscalePeers
+            # S1: the access-log tail + the S6 engine/proxied delta inputs
+            Read-GatewayAccessLog
         }
 
         $serveCount = 0; $launchCount = 0
@@ -622,6 +905,9 @@ while ($true) {
             liveRate = $script:liveRate; lastDone = $script:lastDone; expertHit = $script:expertHit
             machineFb = $machineFb; thermal = $script:thermal; engineLog = $script:engineLog; daily = @($script:dailyAgg)
             gateway = $script:gatewayState   # Wave A G1: $null until the first ~60 s probe
+            gatewayAccess = (Get-GatewayAccessSnapshot)   # Wave B S1/S6: $null before the first cycle
+            gatewayPeers = $script:gatewayPeers           # Wave B S2: $null until the first peer probe
+            gatewayAlert = $script:gatewayAlert           # Wave B S5: persistent message, $null = none
         }
         if ($Queue.Count -gt 40) { $Queue.Clear() }   # UI stopped draining - never grow unbounded
         $Queue.Enqueue($snap)
