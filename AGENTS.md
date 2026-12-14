@@ -13,7 +13,7 @@ install, and the classic GDI+ dashboard remains the full-featured fallback.
 ## Layout
 
 ```
-basalt-companion.ps1   entry point ONLY (180 lines): -ShowDashboard param, -STA
+basalt-companion.ps1   entry point ONLY (232 lines): -ShowDashboard param, -STA
                        self-relaunch, $PSScriptRoot-based path vars, WinForms/W32
                        Add-Type, SetHighDpiMode(PerMonitorV2)+fallback, single-instance
                        mutex (stays here: `exit` inside a dot-sourced file does not stop
@@ -47,8 +47,18 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        >5 MB rotation like companion.log). Written by BOTH the UI
                        process and the worker pipeline. Handoff episodes carry ONE
                        correlation GUID (handoff.start -> handoff.result/stuck);
-                       health.transition/health.burst, model.switch, disk.guard and
-                       config.reject events are recorded too
+                       health.transition/health.burst, model.switch, disk.guard,
+                       config.reject and the Wave A gateway events (gateway.down/
+                       up, tailnet.ip-changed, gateway.restart*) are recorded too
+  gateway.ps1          tailnet/gateway awareness (Wave A G1+G6, 2026-12-14): the
+                       composite remote-access verdict. Get-GatewayStatus([bool]
+                       $backendOk) folds caddy-up (a listener on the Caddyfile's
+                       bind port - parsed LIVE, the repo owns the config), bind
+                       scope, tailscale state + IP-drift, the token file + ACL and
+                       the 401/200 gauntlet into ONE verdict (working/degraded/
+                       down/off) - see the tailnet gateway awareness section. Zero
+                       load-time side effects (the disk.ps1 pattern); the worker
+                       dot-sources it and owns the blocking ~60 s probe
   dashboard-geom.ps1   dashboard window size+place preservation (final feature,
                        2026-12-13): state.json's dashboardGeom record per window
                        (wv2/classic, M4-migrated to $null); Register-DashboardGeomSave
@@ -58,7 +68,9 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        insane record (monitor change) is ignored, the window centers
   status.ps1           UI-side projection ONLY since the 2026-12-13 UI-thread split:
                        Update-FromSnapshot applies the worker snapshot to the display
-                       state (the only writer of it); Set-Mode + formatters (110)
+                       state (the only writer of it, incl. $script:gatewayState from
+                       the snapshot's 'gateway' field - $null until the worker's
+                       first ~60 s probe); Set-Mode + formatters (110)
   updates.ps1          GitHub engine + Hugging Face pack update checks (50)
   worker-host.ps1      Start-Worker / Read-WorkerSnapshots / Test-Worker (respawn
                        with 30 s backoff) / Request-WorkerPoll / Stop-Worker: owns
@@ -84,7 +96,13 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        per the 2026-12-13 user decision - the yellow knob ships off),
                        suppressed while an op runs; alert.fire event + ntfy POST when
                        $Cfg.AlertNtfyTopic is set + the snapshot's alert field carries
-                       the toast message (the burst edge pattern)
+                       the toast message (the burst edge pattern). Wave A (G1+G6):
+                       Invoke-GatewayProbe on a ~60 s slow cadence (first ~15 s in;
+                       the 2 s fast path never waits on it) - the worker dot-sources
+                       gateway.ps1 and rides the result on every snapshot as
+                       'gateway'; gateway.down/up + tailnet.ip-changed events on the
+                       burst edge; the gateway path constants arrive via the $Cfg
+                       seam (ContainsKey-guarded)
   dashboard.ps1        classic WinForms dashboard window: cached-bitmap charts
                        (Catmull-Rom splines, gradient fills, gridlines, hover callouts;
                        palette-cached pens/brushes/fonts - callers must NOT dispose
@@ -94,8 +112,10 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        dashboard, falls back to Show-ClassicDashboard. Init is a 200 ms
                        Forms-timer state machine (never .Wait() the Task chain on the
                        STA thread) with a 30 s timeout -> classic; Push-Wv2State posts
-                       full state JSON (see web\CONTRACT.md); page->host cmd channel:
-                       openWeb/openAnalytics/openEngineLog/openRunLog/refresh
+                       full state JSON incl. the Wave A 'gateway' field (see
+                       web\CONTRACT.md); page->host cmd channel:
+                       openWeb/openAnalytics/openEngineLog/openRunLog/refresh/
+                       restartGateway
   web\                 index.html self-contained web dashboard (served via virtual
                        host app.basalt.local -> this folder; folder-scope only, no
                        host filesystem exposure); CONTRACT.md documents the host<->page
@@ -116,13 +136,21 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        on the UI thread; balloon fallback only if the spawn itself
                        fails), context menu + Companion health item (shows worker +
                        web-dashboard state) + the M9 'Run doctor' item (spawns
-                       doctor.ps1 -NoExit); runs Rebuild-Menu at load, so it must
-                       follow models/kv/updates/handoff-ui
+                       doctor.ps1 -NoExit) + the Wave A 'Gateway: <verdict>' item
+                       and 'Restart gateway' action (Start-GatewayRestart: the
+                       runbook recipe in a hidden runner, fire-and-forget); runs
+                       Rebuild-Menu at load, so it must follow models/kv/updates/
+                       handoff-ui
   timers.ps1           the UI tick: a 2 s pollTimer drains the worker queue (newest
                        snapshot wins), applies it (Update-FromSnapshot), updates tray/
                        head/menus and pushes to the web dashboard; a 1 s draw timer only
-                       runs Fix-Visibility; update/first-check timers unchanged. All
-                       handlers individually try/caught; NO I/O on the UI thread.
+                       runs Fix-Visibility; update/first-check timers unchanged. Wave
+                       A: the poll-tick also watches gateway-restart-result.json (the
+                       G4 hidden runner's output; toast + gateway.restart.result/
+                       .stuck events, 3-min stuck bound - NOT op-gated, a gateway
+                       restart is a different failure domain) and toasts one per
+                       remote-access verdict TRANSITION. All handlers individually
+                       try/caught; NO I/O on the UI thread.
   watchdog.ps1         NOT dot-sourced: standalone restart watchdog (persistent
                        self-spawned loop + -Once for the scheduled task); .exited
                        honoured; BasaltWatchdogMutex single-instance (81)
@@ -139,10 +167,14 @@ doctor.ps1             M9 self-diagnostic (2026-12-13 wave 6): one read-only com
                        bundling engine/port 8081, companion+worker liveness, state
                        schema sanity (M4), config validation (the M12 validators on
                        the real files), disk headroom (M7), analytics CSV consistency,
-                       log sizes and the WebView2 probe (absorbs test-webview2-probe).
+                       log sizes, the Wave A G5 gateway/tailnet checks (bind scope,
+                       401/200 probes, token+ACL, tailscale/IP-drift, startup-log
+                       errors - gateway-down ALONE is DEGRADED/exit 1, never DOWN/
+                       exit 2) and the WebView2 probe (absorbs test-webview2-probe).
                        Exit code = health: 0 healthy / 1 degraded / 2 down. Tray menu
                        'Run doctor' spawns it -NoExit. -Dir/-BasaltDir/-StrataLaunchDir/
-                       -MinDiskGiB params exist for the harness's stub trees.
+                       -MinDiskGiB/-GatewayRepoDir params exist for the harness's
+                       stub trees.
 test-webview2-probe.ps1 standalone check that lib\webview2\ loads + the Edge WebView2
                        runtime registry key is present (run before debugging wv2 issues;
                        doctor.ps1 absorbs these checks)
@@ -161,9 +193,9 @@ watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-write
                        it; committing it keeps a loose checkout whole)
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
-verify-companion-doctor.ps1
-                       the five verification harnesses (62 + 34 + 7 + 67 + 19
-                       checks = 189); $PSScriptRoot-based paths with a fixed-path
+verify-companion-doctor.ps1 / verify-companion-gateway.ps1
+                       the six verification harnesses (75 + 39 + 7 + 67 + 30 + 71
+                       checks = 289); $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
                        %TEMP%\opencode. The binder harness (M11) pins the compiled-
@@ -174,9 +206,13 @@ verify-companion-doctor.ps1
                        engine 0.7.3. The doctor harness (M9) builds stub trees in
                        %TEMP% and runs doctor.ps1 against them (valid tree /
                        duplicate-model config / corrupt state.json), pinning the
-                       exit-code contract + the read-only guarantee.
+                       exit-code contract + the read-only guarantee; Wave A added
+                       the gateway scenarios (gateway-down alone = DEGRADED).
+                       The gateway harness (Wave A) stubs the caddy/tailscale/probe
+                       results and pins the composite-verdict truth table, Caddyfile
+                       bind parsing, IP-drift detection and token redaction.
 .github\workflows\verify.yml
-                       CI gate (M2): all five harnesses on every push/PR
+                       CI gate (M2): all six harnesses on every push/PR
                        (windows-latest). DORMANT until the repo gets a GitHub
                        remote; until then run them by hand (commands in the file)
 start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File
@@ -188,6 +224,9 @@ state.json             committed state: schemaVersion, mode, modeSince, engine
 companion.log          companion's own log (append-only)
 handoff.log            handoff runner progress log
 handoff-result.json    handoff outcome — the truth (see pitfalls)
+gateway-restart-result.json  the Wave A G4 restart runner's outcome (the truth for
+                       a gateway restart; gitignored - same convention as
+                       handoff-result.json)
 fn-local-sha.txt       seed SHA for the Qwen3.8-FN pack (update-check baseline)
 ```
 
@@ -387,6 +426,64 @@ stalls while the status HTTP call timed out) drove a rework in two tiers:
   speaks one JSON state message in, one small cmd channel out (web\CONTRACT.md is the
   source of truth; both Push-Wv2State and index.html must stay in sync).
 
+## Tailnet gateway awareness (Wave A, 2026-12-14)
+
+The companion now SEES the remote-access path (Caddy gateway + Tailscale + token) that
+sits downstream of the port-8081 invariant. The governing boundary: **orchestrate, never
+re-implement** - the repo `D:\_code\basalt-tailnet-gateway` stays the source of truth for
+the Caddyfile / autostart.vbs / verify.ps1 / rotate-token.ps1; the companion parses its
+config, probes its state, and spawns its scripts. (Full suite + the depth ladder:
+`C:\Users\<user>\.opencode\plan\basalt-companion-gateway-2026-12-14.md`.)
+
+- **modules\gateway.ps1** (GA): `Get-GatewayStatus([bool]$backendOk)` folds caddy-up (a
+  listener on the Caddyfile's bind port - parsed LIVE, the single source of truth for
+  ip/port), bind SCOPE (the Tailscale IP only, no 0.0.0.0/::/*), Tailscale state +
+  IP-drift (the Caddyfile's IP vs the live `tailscale ip -4`), the token file +
+  user/SYSTEM ACL, and the 401-without / 200-with gauntlet into ONE **composite
+  verdict**: `working` / `degraded` / `down` / `off`. Never conflate "caddy up" with
+  "remote works" - the verdict is caddy AND tailscale AND token AND backend. `off` is
+  reserved for Wave B S4 (caddy stopped deliberately via `$script:GatewayWanted`); the
+  token never crosses a boundary in clear (fingerprint = first-4 + length only).
+- **Worker probe** (G1): `Invoke-GatewayProbe` runs on a ~60 s slow cadence (first ~15 s
+  in; the 2 s status fast-path never waits on it) - the worker owns the blocking I/O
+  (tailscale.exe, the curl 401/200 gauntlet, Get-NetTCPConnection, the token ACL). The
+  result rides EVERY snapshot as the `gateway` field; status.ps1 projects it to
+  `$script:gatewayState` ($null until the first probe - every consumer must tolerate
+  $null). Transition events on the burst edge: `gateway.down` / `gateway.up`, and
+  `tailnet.ip-changed` on any change of the live Tailscale IPv4 (the first observation
+  seeds the baseline silently).
+- **Status surfaces** (G2): tray "Gateway: <verdict>" item (tooltip = the worker's detail
+  line) + the health panel's gateway line + the classic dashboard head's "remote:
+  <verdict>" + the web dashboard's "REMOTE ACCESS" panel (verdict chip + bind address +
+  the worker's detail). One toast per verdict TRANSITION (timers.ps1).
+- **Restart action** (G4): tray "Restart gateway" + the web page's button (cmd
+  `restartGateway`) run the runbook recipe - `caddy validate` -> (on validate failure:
+  do NOT kill, the running gateway keeps serving) -> kill caddy -> `wscript.exe
+  gateway\autostart.vbs` -> the repo's `scripts\verify.ps1` - in a HIDDEN runner
+  (fire-and-forget; the STA thread never blocks). The runner writes
+  `gateway-restart-result.json` (the truth; exit code always 0 - the handoff
+  convention); timers.ps1 watches it and toasts + emits `gateway.restart.result`/
+  `.stuck` under ONE corr GUID (the `gateway.restart` action event opens the episode).
+  Deliberately NOT op-gated: a gateway restart never touches the backend (a different
+  failure domain), so it stays clickable during a handoff.
+- **Doctor integration** (G5): doctor.ps1's gateway checks (repo files present, Caddyfile
+  bind parse + caddy process, bind scope, Tailscale/IP-drift, token+ACL, 401/200 probes,
+  caddy-startup.log error surfacing) emit PASS/WARN/INFO only - **gateway-down alone is
+  DEGRADED (exit 1), never DOWN (exit 2)**: the backend (port 8081) is independent and
+  owns the DOWN path. `-GatewayRepoDir` stubs the repo for the harness.
+- **Events** (G3): `gateway.down` / `gateway.up` / `tailnet.ip-changed` (worker) and
+  `gateway.restart` / `.result` / `.stuck` / `.error` (UI). Token redacted everywhere.
+- **No state.json changes**: the gateway paths are install constants in the entry script
+  (like `$StrataLaunchDir`), mirrored (guarded) as $Cfg seams for the worker;
+  enable/disable (Wave B S4) is runtime caddy-process presence, not persisted state.
+
+Wave B (unscheduled by design): S1 access-log analytics, S2 tailnet peer visibility,
+S3 token rotation, S4 remote enable/disable (the `off` verdict), S5 the gateway alert
+latch (separate from M3 - gateway-down != health-red, no op-suppression), S6 handoff
+remote-awareness. Built by two parallel ownWork build sessions (GA foundation + GB
+surfaces/ops) against a fixed interface contract, then integrated + verified by the
+lead; `verify-companion-gateway.ps1` (71 checks) pins the probe/verdict/parse logic.
+
 ## Pitfalls
 
 - **WinForms visibility hack is load-bearing.** `Form.Show()` can leave the window
@@ -442,7 +539,7 @@ stalls while the status HTTP call timed out) drove a rework in two tiers:
 - `companion.log` rotates at >5 MB (kept as .1/.2/.3, pruned); `handoff.log` is still
   append-only and small.
 
-## Current status (2026-12-13)
+## Current status (2026-12-14)
 
 Engine **0.7.3 installed and running** (applied 2026-12-12 ~23:57; pre-update files kept
 as `serve.bak-0.7.2` / `docs.bak-0.7.2` / `tools.bak-0.7.2` / `bin\*.exe.bak-0.7.2`;
@@ -508,11 +605,15 @@ terminal window every 5 minutes (Interactive task running pwsh.exe directly,
 Hidden=False); register-watchdog.ps1 now runs wscript.exe against
 watchdog-hidden.vbs instead - zero flash, same pattern as the autostart.
 
+The 2026-12-14 tailnet/gateway awareness Wave A (plan: `C:\Users\<user>\.opencode\plan\basalt-companion-gateway-2026-12-14.md`) landed the MUST tier - see the tailnet gateway awareness section above. modules\gateway.ps1 + the worker's ~60 s gateway probe + the status surfaces + the fire-and-forget gateway-restart action + the doctor gateway checks + the gateway events, built by two parallel ownWork build sessions (GA + GB) against a fixed interface contract and integrated by the lead. Harness suite now 75+39+67+7+30+71 (289), all green on the combined tree; the gateway restart recipe + the web Remote-access panel verified live (caddy bounced, verify.ps1 passed, WORKING + PENDING render). The Should tier (S1-S6) is the next wave, unscheduled by design.
+
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
   IP only (`100.69.92.43:8443`), Bearer-token gated, proxies to loopback 8081.
-  Ops recipes in its `docs\runbook.md`; health gauntlet `scripts\verify.ps1`.
+  Ops recipes in its `docs\runbook.md`; health gauntlet `scripts\verify.ps1`. The
+  companion probes its state + spawns its scripts (Wave A - see the tailnet gateway
+  awareness section); the repo stays the source of truth for its config.
 - Strata (the other backend): `C:\Users\<user>\Strata` launcher (R/P/K flag menu) +
   `%LOCALAPPDATA%\Strata\launch\*.json` run configs.
 - Client side: OpenCode/OpenChamber on `peer-01` reaches this box only through the
