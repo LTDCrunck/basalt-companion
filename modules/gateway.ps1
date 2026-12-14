@@ -115,17 +115,43 @@ function Get-TailscaleIpv4 {
 }
 
 # ---------- token file: exists + ACL + fingerprint (NEVER the value in a detail) ----------
+function Test-GatewayTokenAclViaIcacls([string]$path) {
+    # icacls (native) renders the ACL as text - adapter-independent, identical in
+    # every context. The FALLBACK for when the .NET FileSystemAccessRule adapter is
+    # broken: the worker's [powershell]::Create() runspace (worker-host line 40)
+    # returns NULL IdentityReference / blank AccessControlType (verified 2026-12-14).
+    $r = @{ system = $false; user = $false; ok = $false }
+    try {
+        $out = [string](icacls $path 2>$null | Out-String)
+        if (-not $out) { return $r }
+        if ($out.Contains('NT AUTHORITY\SYSTEM') -or $out.Contains('S-1-5-18')) { $r.system = $true }
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $meName = [string]$me.Name
+        if ($meName -and $out.Contains($meName)) { $r.user = $true }
+        elseif ($env:USERNAME -and $out.Contains("$($env:USERNAME):")) { $r.user = $true }
+        $r.ok = [bool]($r.system -and $r.user)
+    } catch { }
+    return $r
+}
 function Test-GatewayTokenAcl([string]$path) {
     # The token file must allow BOTH the current user AND SYSTEM (the live ACL is
     # user+SYSTEM only - ADR-4: secrets stay out of the repo and off other accounts).
     # Returns @{ system; user; ok }. Stubbable (the harness pins the negative path).
+    # PRIMARY = .NET Get-Acl (works in a full pwsh process - the harness context).
+    # FALLBACK = icacls: the worker's [powershell]::Create() runspace breaks the
+    # FileSystemAccessRule adapter (NULL IdentityReference), which made this report
+    # a FALSE "token ACL incomplete" + degrade the verdict (found 2026-12-14 via the
+    # dashboard). Detect the broken adapter and fall back.
     try {
         $acl = Get-Acl -Path $path -ErrorAction Stop
+        $aces = @($acl.Access)
+        if ($aces.Count -eq 0) { return (Test-GatewayTokenAclViaIcacls $path) }
+        foreach ($ace in $aces) { if ($null -eq $ace.IdentityReference) { return (Test-GatewayTokenAclViaIcacls $path) } }
         $ident = [System.Security.Principal.WindowsIdentity]::GetCurrent()
         $meSid = $ident.User.Value
         $meName = $ident.Name
         $sys = $false; $usr = $false
-        foreach ($ace in $acl.Access) {
+        foreach ($ace in $aces) {
             if ($ace.AccessControlType -ne 'Allow') { continue }
             $id = [string]$ace.IdentityReference.Value
             if ($id -eq 'S-1-5-18' -or $id -eq 'NT AUTHORITY\SYSTEM' -or $id -eq 'SYSTEM') { $sys = $true }
@@ -140,7 +166,7 @@ function Test-GatewayTokenAcl([string]$path) {
             }
         }
         return @{ system = $sys; user = $usr; ok = ($sys -and $usr) }
-    } catch { return @{ system = $false; user = $false; ok = $false } }
+    } catch { return (Test-GatewayTokenAclViaIcacls $path) }
 }
 function Get-GatewayTokenInfo([string]$path) {
     # exists + non-empty + fingerprint (first 4 chars + length - the ONLY token
