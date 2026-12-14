@@ -58,7 +58,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        the 401/200 gauntlet into ONE verdict (working/degraded/
                        down/off) - see the tailnet gateway awareness section. Zero
                        load-time side effects (the disk.ps1 pattern); the worker
-                       dot-sources it and owns the blocking ~60 s probe
+                       dot-sources it and owns the blocking ~60 s probe. Wave B:
+                       Get-TailscalePeers/ConvertFrom-TailscaleStatusPeers (S2 peer
+                       visibility - .Peer is keyed by public key, enumerate
+                       .PSObject.Properties) + $script:GatewayWanted (the S4 toggle
+                       target, initialised $true at load)
   dashboard-geom.ps1   dashboard window size+place preservation (final feature,
                        2026-12-13): state.json's dashboardGeom record per window
                        (wv2/classic, M4-migrated to $null); Register-DashboardGeomSave
@@ -70,7 +74,10 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        Update-FromSnapshot applies the worker snapshot to the display
                        state (the only writer of it, incl. $script:gatewayState from
                        the snapshot's 'gateway' field - $null until the worker's
-                       first ~60 s probe); Set-Mode + formatters (110)
+                       first ~60 s probe; Wave B adds $script:gatewayAccess /
+                       gatewayPeers / gatewayAlert from their snapshot fields -
+                       projection only, the S5 toast lives in timers.ps1);
+                       Set-Mode + formatters (110)
   updates.ps1          GitHub engine + Hugging Face pack update checks (50)
   worker-host.ps1      Start-Worker / Read-WorkerSnapshots / Test-Worker (respawn
                        with 30 s backoff) / Request-WorkerPoll / Stop-Worker: owns
@@ -102,7 +109,14 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        gateway.ps1 and rides the result on every snapshot as
                        'gateway'; gateway.down/up + tailnet.ip-changed events on the
                        burst edge; the gateway path constants arrive via the $Cfg
-                       seam (ContainsKey-guarded)
+                       seam (ContainsKey-guarded). Wave B: the same ~60 s cadence
+                       also tails the gateway access.log (S1 -> snapshot
+                       'gatewayAccess', the remoteInFlight S6 heuristic), probes
+                       tailscale peers (S2 -> 'gatewayPeers'), runs the independent
+                       gateway-alert latch (S5 -> 'gatewayAlert',
+                       GatewayAlertSustainMin default 5.0) and Sync-GatewayWanted
+                       reads $Ctl['gatewayWanted'] before every probe (the S4
+                       UI->worker seam - separate runspaces)
   dashboard.ps1        classic WinForms dashboard window: cached-bitmap charts
                        (Catmull-Rom splines, gradient fills, gridlines, hover callouts;
                        palette-cached pens/brushes/fonts - callers must NOT dispose
@@ -112,10 +126,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        dashboard, falls back to Show-ClassicDashboard. Init is a 200 ms
                        Forms-timer state machine (never .Wait() the Task chain on the
                        STA thread) with a 30 s timeout -> classic; Push-Wv2State posts
-                       full state JSON incl. the Wave A 'gateway' field (see
+                       full state JSON incl. the Wave A 'gateway' field + the Wave B
+                       gatewayAccess/gatewayPeers/gatewayAlert fields (see
                        web\CONTRACT.md); page->host cmd channel:
                        openWeb/openAnalytics/openEngineLog/openRunLog/refresh/
-                       restartGateway
+                       restartGateway (+ the Wave B rotation/remote-toggle cmds)
   web\                 index.html self-contained web dashboard (served via virtual
                        host app.basalt.local -> this folder; folder-scope only, no
                        host filesystem exposure); CONTRACT.md documents the host<->page
@@ -130,7 +145,10 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        Get-HoPhase/Get-HoOpInfo parse handoff.log's tagged MILESTONE/
                        PROGRESS lines (episode boundary = the "=== handoff" header)
                        into phase + elapsed + the usual-duration note for the
-                       op-watch surfaces; Start-Handoff passes -Corr to the runner
+                       op-watch surfaces; Start-Handoff passes -Corr to the runner.
+                       Wave B S6: the op-watch surfaces the remote/local in-flight
+                       split during a handoff (the remoteInFlight heuristic; $null =
+                       unknown -> total in_flight + the remoteToday context)
   tray.ps1             tray icon (multi-size ICO), toast (WinRT via a hidden 5.1
                        subprocess, FIRE-AND-FORGET since 2026-12-13 - no WaitForExit
                        on the UI thread; balloon fallback only if the spawn itself
@@ -138,7 +156,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        web-dashboard state) + the M9 'Run doctor' item (spawns
                        doctor.ps1 -NoExit) + the Wave A 'Gateway: <verdict>' item
                        and 'Restart gateway' action (Start-GatewayRestart: the
-                       runbook recipe in a hidden runner, fire-and-forget); runs
+                       runbook recipe in a hidden runner, fire-and-forget) + the
+                       Wave B 'Rotate token' (runs the repo's rotate-token.ps1 in a
+                       hidden runner -> gateway-rotate-result.json + token.rotated
+                       event) and 'Remote access on/off' actions (the S4 toggle:
+                       sets $Ctl['gatewayWanted'], stops/starts caddy); runs
                        Rebuild-Menu at load, so it must follow models/kv/updates/
                        handoff-ui
   timers.ps1           the UI tick: a 2 s pollTimer drains the worker queue (newest
@@ -149,7 +171,10 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        G4 hidden runner's output; toast + gateway.restart.result/
                        .stuck events, 3-min stuck bound - NOT op-gated, a gateway
                        restart is a different failure domain) and toasts one per
-                       remote-access verdict TRANSITION. All handlers individually
+                       remote-access verdict TRANSITION. Wave B: it also watches
+                       gateway-rotate-result.json (the S3 rotation runner) and is
+                       the ONLY S5 toast site (one per $script:gatewayAlert episode;
+                       status.ps1 projects only). All handlers individually
                        try/caught; NO I/O on the UI thread.
   watchdog.ps1         NOT dot-sourced: standalone restart watchdog (persistent
                        self-spawned loop + -Once for the scheduled task); .exited
@@ -194,8 +219,8 @@ watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-write
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1 / verify-companion-gateway.ps1
-                       the six verification harnesses (75 + 39 + 7 + 67 + 30 + 71
-                       checks = 289); $PSScriptRoot-based paths with a fixed-path
+                       the six verification harnesses (75 + 39 + 7 + 67 + 30 + 146
+                       checks = 364); $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
                        %TEMP%\opencode. The binder harness (M11) pins the compiled-
@@ -208,9 +233,11 @@ verify-companion-doctor.ps1 / verify-companion-gateway.ps1
                        duplicate-model config / corrupt state.json), pinning the
                        exit-code contract + the read-only guarantee; Wave A added
                        the gateway scenarios (gateway-down alone = DEGRADED).
-                       The gateway harness (Wave A) stubs the caddy/tailscale/probe
+                       The gateway harness (Wave A + B) stubs the caddy/tailscale/probe
                        results and pins the composite-verdict truth table, Caddyfile
-                       bind parsing, IP-drift detection and token redaction.
+                       bind parsing, IP-drift detection and token redaction; Wave B
+                       added access-log parsing, peer-status parsing (+ the empty-peer
+                       trap), alert gating and the S4 Ctl->verdict-'off' seam.
 .github\workflows\verify.yml
                        CI gate (M2): all six harnesses on every push/PR
                        (windows-latest). DORMANT until the repo gets a GitHub
@@ -227,6 +254,8 @@ handoff-result.json    handoff outcome — the truth (see pitfalls)
 gateway-restart-result.json  the Wave A G4 restart runner's outcome (the truth for
                        a gateway restart; gitignored - same convention as
                        handoff-result.json)
+gateway-rotate-result.json  the Wave B S3 rotation runner's outcome (the truth for
+                       a token rotation; gitignored - same convention)
 fn-local-sha.txt       seed SHA for the Qwen3.8-FN pack (update-check baseline)
 ```
 
@@ -471,18 +500,49 @@ config, probes its state, and spawns its scripts. (Full suite + the depth ladder
   caddy-startup.log error surfacing) emit PASS/WARN/INFO only - **gateway-down alone is
   DEGRADED (exit 1), never DOWN (exit 2)**: the backend (port 8081) is independent and
   owns the DOWN path. `-GatewayRepoDir` stubs the repo for the harness.
-- **Events** (G3): `gateway.down` / `gateway.up` / `tailnet.ip-changed` (worker) and
-  `gateway.restart` / `.result` / `.stuck` / `.error` (UI). Token redacted everywhere.
+- **Events** (G3 + Wave B): `gateway.down` / `gateway.up` / `tailnet.ip-changed` (worker)
+  and `gateway.restart` / `.result` / `.stuck` / `.error` (UI); Wave B adds
+  `token.rotated` (UI) and the gateway-alert `alert.fire` with `detail.domain='gateway'`
+  (worker). Token redacted everywhere.
 - **No state.json changes**: the gateway paths are install constants in the entry script
   (like `$StrataLaunchDir`), mirrored (guarded) as $Cfg seams for the worker;
   enable/disable (Wave B S4) is runtime caddy-process presence, not persisted state.
 
-Wave B (unscheduled by design): S1 access-log analytics, S2 tailnet peer visibility,
-S3 token rotation, S4 remote enable/disable (the `off` verdict), S5 the gateway alert
-latch (separate from M3 - gateway-down != health-red, no op-suppression), S6 handoff
-remote-awareness. Built by two parallel ownWork build sessions (GA foundation + GB
-surfaces/ops) against a fixed interface contract, then integrated + verified by the
-lead; `verify-companion-gateway.ps1` (71 checks) pins the probe/verdict/parse logic.
+Wave B (Should tier) landed 2026-12-14 - re-split BY LAYER (GC data layer / GD UI-action
+layer) against a fixed snapshot contract, built by two parallel ownWork sessions and
+integrated + verified by the lead. The gateway harness grew 71 -> 146 (suite 364). What
+landed:
+- **S1 access-log analytics**: the worker tails `C:\Basalt\gateway\access.log` (Caddy
+  JSON, epoch `ts`) on the ~60 s cadence -> snapshot `gatewayAccess` (remoteToday /
+  localToday / unauth401 / lastRemoteAgo) -> `$script:gatewayAccess` -> dashboard/web.
+  remoteToday excludes loopback AND the box's own tailscale IP; localToday may be $null
+  when the engine is down (surfaces tolerate).
+- **S2 tailnet peer visibility**: `Get-TailscalePeers` -> snapshot `gatewayPeers`
+  (dnsName/online/lastSeen) -> `$script:gatewayPeers` -> dashboard/web (is the client
+  box peer-01 online?). The Wave A empty-peer trap is RESOLVED: `tailscale status
+  --json` `.Peer` is a PSCustomObject keyed by public key - enumerate
+  `.PSObject.Properties` (foreach/@() over it yields the container); localapi
+  (100.100.100.100) refused on this box, so the exe path is live.
+- **S3 token rotation**: tray "Rotate token" runs the repo's `rotate-token.ps1` in a
+  hidden runner -> `gateway-rotate-result.json` + a `token.rotated` event (fingerprint
+  only) + clipboard; timers.ps1 watches the result.
+- **S4 remote enable/disable**: tray/web toggle sets `$script:GatewayWanted` and the
+  worker's `Sync-GatewayWanted` reads `$Ctl['gatewayWanted']` before every probe (the UI
+  process and the worker are SEPARATE runspaces - a UI-side variable assignment does NOT
+  propagate, hence the Ctl seam); caddy stopped + GatewayWanted false -> the `off`
+  verdict. The marker survives restarts.
+- **S5 gateway alert latch**: an INDEPENDENT episode latch in the worker (not M3) -
+  down/degraded sustained >= `GatewayAlertSustainMin` (default 5.0, a ContainsKey-guarded
+  $Cfg knob worker-host does NOT forward yet) -> `$script:gatewayAlert` (one message,
+  30-min re-alert, NOT op-suppressed, cleared on working/off) + reuses the `alert.fire`
+  event with `detail.domain='gateway'` + the ntfy POST. timers.ps1 toasts ONE per episode
+  (the only toast site - status.ps1 projects only). May overlap M3's alert on
+  backend-down BY DESIGN.
+- **S6 handoff remote-awareness**: `remoteInFlight` in `gatewayAccess` - a documented
+  HEURISTIC (the engine has no per-request source field; attribution only when in_flight
+  > 0 + a remote completion within 10 min + no non-gateway engine request in the
+  interval; otherwise $null = unknown -> the op-watch shows total in_flight + the
+  remoteToday context). Surfaced during a handoff; the drain is unchanged.
 
 ## Pitfalls
 
@@ -605,7 +665,9 @@ terminal window every 5 minutes (Interactive task running pwsh.exe directly,
 Hidden=False); register-watchdog.ps1 now runs wscript.exe against
 watchdog-hidden.vbs instead - zero flash, same pattern as the autostart.
 
-The 2026-12-14 tailnet/gateway awareness Wave A (plan: `C:\Users\<user>\.opencode\plan\basalt-companion-gateway-2026-12-14.md`) landed the MUST tier - see the tailnet gateway awareness section above. modules\gateway.ps1 + the worker's ~60 s gateway probe + the status surfaces + the fire-and-forget gateway-restart action + the doctor gateway checks + the gateway events, built by two parallel ownWork build sessions (GA + GB) against a fixed interface contract and integrated by the lead. Harness suite now 75+39+67+7+30+71 (289), all green on the combined tree; the gateway restart recipe + the web Remote-access panel verified live (caddy bounced, verify.ps1 passed, WORKING + PENDING render). The Should tier (S1-S6) is the next wave, unscheduled by design.
+The 2026-12-14 tailnet/gateway awareness Wave A (plan: `C:\Users\<user>\.opencode\plan\basalt-companion-gateway-2026-12-14.md`) landed the MUST tier - see the tailnet gateway awareness section above. modules\gateway.ps1 + the worker's ~60 s gateway probe + the status surfaces + the fire-and-forget gateway-restart action + the doctor gateway checks + the gateway events, built by two parallel ownWork build sessions (GA + GB) against a fixed interface contract and integrated by the lead. Harness suite now 75+39+67+7+30+71 (289), all green on the combined tree; the gateway restart recipe + the web Remote-access panel verified live (caddy bounced, verify.ps1 passed, WORKING + PENDING render). The Should tier (S1-S6) followed as Wave B.
+
+The 2026-12-14 tailnet/gateway awareness Wave B (Should tier) landed - see the tailnet gateway awareness section above. S1 access-log analytics + S2 tailnet peer visibility (the Wave A empty-peer trap resolved: `.Peer` is public-key-keyed, enumerate `.PSObject.Properties`) + S3 token rotation + S4 remote enable/disable (the `off` verdict, via a worker Ctl seam) + S5 the independent gateway-alert latch + S6 the handoff remote-in-flight heuristic, re-split BY LAYER (GC data / GD UI-action) against a fixed snapshot contract, built by two parallel ownWork sessions and integrated by the lead. Harness suite now 75+39+67+7+30+146 (364), all green on the combined tree.
 
 ## Related
 
