@@ -230,6 +230,10 @@ function Show-CompanionHealth {
         elseif ($script:wv2Ready) { $wv2s = "ready (runtime $($script:wv2Runtime))" }
         elseif ($script:wv2Win) { $wv2s = 'initialising' }
         $lines.Add("web dashboard    : $wv2s")
+        # Wave A (G2): the composite remote-access verdict ($null until the first probe)
+        $gws = 'pending (waiting for the first gateway probe)'
+        try { if ($script:gatewayState -and $script:gatewayState.verdict) { $gws = "$($script:gatewayState.verdict)  -  $($script:gatewayState.detail)" } } catch {}
+        $lines.Add("gateway          : $gws")
         $eng = $script:state.engine
         $lines.Add(("engine version  : installed {0}  latest {1}" -f $(if ($eng.installed) { $eng.installed } else { 'unknown' }), $(if ($eng.latest) { $eng.latest } else { 'unknown' })))
         $lines.Add('')
@@ -261,6 +265,172 @@ function Show-CompanionHealth {
         [void]$f.ShowDialog()
         $f.Dispose()
     } catch { CLog "health panel failed: $($_.Exception.Message)" }
+}
+
+# ---------- gateway restart (Wave A G4 - the runbook recipe, fire-and-forget) ----------
+# The recipe (gateway repo docs\runbook.md): caddy validate --config <Caddyfile> ->
+# kill caddy -> wscript.exe gateway\autostart.vbs -> pwsh -File scripts\verify.ps1.
+# It runs in a HIDDEN runner (the handoff pattern: spawn + result file + events - the
+# STA thread never blocks; validate + the verify gauntlet take a few seconds). The UI
+# poll-tick (timers.ps1) watches the result file and toasts; ONE correlation GUID spans
+# gateway.restart -> gateway.restart.result/.stuck in events.jsonl (M5/G3). If validate
+# fails the runner does NOT kill caddy (the running gateway keeps serving). The token
+# value never crosses a boundary: the runner does not even read it (the repo's
+# verify.ps1 does); details carry fingerprints/paths only.
+$script:gwRestartRunnerPs = @'
+# basalt-companion: the hidden gateway-restart runner (spawned by Start-GatewayRestart
+# in modules\tray.ps1). All paths arrive via environment variables; writes ONE result
+# JSON (tmp + Move-Item, UTF-8 no BOM) that the UI poll-tick watches. Exit code is
+# always 0 - the result file carries the truth (the handoff.ps1 convention).
+$ErrorActionPreference = 'Continue'
+$caddyfile   = $env:BASALT_GW_CADDYFILE
+$autostart   = $env:BASALT_GW_AUTOSTART
+$verifyPs    = $env:BASALT_GW_VERIFYPS
+$startupLog  = $env:BASALT_GW_STARTUPLOG
+$resultFile  = $env:BASALT_GW_RESULT
+$pwshExe     = $env:BASALT_GW_PWSH
+
+$res = [ordered]@{ ok = $false; stage = 'start'; message = ''; validateOk = $null; killed = $null
+                   started = $null; verifyExit = $null; verifyTail = ''; startupErrors = ''
+                   at = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') }
+function Write-GwResult($r) {
+    try {
+        $tmp = "$resultFile.tmp"
+        [System.IO.File]::WriteAllText($tmp, ($r | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item $tmp $resultFile -Force
+    } catch { }
+}
+# caddy-startup.log is where a silent start crash traces (autostart appends caddy's
+# stdout+stderr there) - surface its error lines whatever the outcome.
+function Get-GwStartupErrors {
+    try {
+        if ($startupLog -and (Test-Path $startupLog)) {
+            $errs = @(Get-Content $startupLog -Tail 60 | Where-Object { $_ -match '(?i)error|panic|fatal|forbidden|denied' })
+            return (($errs | Select-Object -Last 2) -join ' | ')
+        }
+    } catch { }
+    return ''
+}
+
+# 0 - the Caddyfile must exist (the repo owns the config; the companion never
+#     re-implements it - depth boundary).
+if (-not (Test-Path $caddyfile)) {
+    $res.stage = 'validate'; $res.message = "Caddyfile not found: $caddyfile (is the gateway repo present?)"
+    Write-GwResult $res; exit 0
+}
+# the bind ip:port comes from the Caddyfile itself (parsed live - design decision 3)
+$gwPort = 8443
+try { if ((Get-Content $caddyfile -Raw) -match '(?m)^\s*(?:https?)://([\d\.]+):(\d+)') { $gwPort = [int]$Matches[2] } } catch { }
+
+# 1 - locate caddy.exe: the path autostart.vbs uses is the source of truth (the repo
+#     owns its config); fall back to PATH, then the known WinGet links dir.
+$caddy = $null
+try {
+    $vbsTxt = Get-Content $autostart -Raw -ErrorAction Stop
+    if ($vbsTxt -match 'caddy\s*=\s*"([^"]+)"') { $caddy = $Matches[1] }
+} catch { }
+if ($caddy -and -not (Test-Path $caddy)) { $caddy = $null }
+if (-not $caddy) { $cmd = Get-Command caddy.exe -ErrorAction SilentlyContinue; if ($cmd) { $caddy = $cmd.Source } }
+if (-not $caddy) {
+    $cand = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\caddy.exe'
+    if (Test-Path $cand) { $caddy = $cand }
+}
+if (-not $caddy) {
+    $res.stage = 'validate'; $res.message = 'caddy.exe not found (checked autostart.vbs, PATH and the WinGet links dir) - nothing validated, nothing killed'
+    Write-GwResult $res; exit 0
+}
+
+# 2 - VALIDATE FIRST: never start what you didn't validate. A validate failure does NOT
+#     kill caddy - the running gateway keeps serving.
+$vo = & $caddy validate --config $caddyfile 2>&1 | Out-String
+$validateOk = ($LASTEXITCODE -eq 0)
+$res.validateOk = $validateOk
+if (-not $validateOk) {
+    $tail = (($vo -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | ')
+    $res.stage = 'validate'; $res.message = "caddy validate FAILED - caddy left running. $tail"
+    Write-GwResult $res; exit 0
+}
+
+# 3 - kill caddy, wait for the process to exit, start via autostart.vbs (the ONLY
+#     supported start path - it injects BASALT_GATEWAY_TOKEN), then wait for the bind.
+$procs = @(Get-Process -Name caddy -ErrorAction SilentlyContinue)
+$res.killed = $procs.Count
+foreach ($p in $procs) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { } }
+$deadline = (Get-Date).AddSeconds(10)
+while ((Get-Date) -lt $deadline) {
+    if (-not @(Get-Process -Name caddy -ErrorAction SilentlyContinue).Count) { break }
+    Start-Sleep -Milliseconds 250
+}
+Start-Process -FilePath 'wscript.exe' -ArgumentList "`"$autostart`"" | Out-Null
+$res.started = $true
+$deadline = (Get-Date).AddSeconds(15)   # caddy binds within ~1 s; 15 s is generous
+$backUp = $false
+while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 500
+    if (@(Get-NetTCPConnection -State Listen -LocalPort $gwPort -ErrorAction SilentlyContinue).Count -gt 0) { $backUp = $true; break }
+}
+if (-not $backUp) {
+    $res.stage = 'start'
+    $res.message = "caddy did not re-bind :$gwPort within 15 s - read caddy-startup.log"
+    $res.startupErrors = Get-GwStartupErrors
+    Write-GwResult $res; exit 0
+}
+
+# 4 - run the repo's gauntlet (the reference verify.ps1: bind scope + 401/200 +
+#     loopback + LAN refusal; exit 0 = all checks passed).
+if ($verifyPs -and (Test-Path $verifyPs)) {
+    $vOut = & $pwshExe -NoProfile -File $verifyPs 2>&1 | Out-String
+    $res.verifyExit = $LASTEXITCODE
+    $res.verifyTail = (($vOut -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 4) -join ' | ')
+    if ($LASTEXITCODE -eq 0) {
+        $res.ok = $true; $res.stage = 'done'
+        $res.message = 'Gateway restarted: validate ok, caddy re-bound, verify.ps1 all checks passed.'
+    } else {
+        $res.stage = 'verify'
+        $res.message = "Gateway restarted (caddy re-bound) but verify.ps1 exited $($LASTEXITCODE) - see the gateway runbook. $($res.verifyTail)"
+    }
+} else {
+    $res.ok = $true; $res.stage = 'done'
+    $res.message = 'Gateway restarted: validate ok, caddy re-bound (verify.ps1 absent - gauntlet skipped).'
+}
+Write-GwResult $res
+exit 0
+'@
+
+function Start-GatewayRestart([string]$trigger) {
+    if ($script:gwRestartCorr) { Toast 'Gateway' 'A gateway restart is already in progress.' 'Info'; return }
+    # Path constants come from the entry script (the Wave A foundation); the fallbacks
+    # keep this usable when they are absent (harnesses, older trees).
+    $gwRepo     = if ($GatewayRepoDir)    { $GatewayRepoDir }    else { 'D:\_code\basalt-tailnet-gateway' }
+    $caddyfile  = if ($GatewayCaddyfile)  { $GatewayCaddyfile }  else { Join-Path $gwRepo 'gateway\Caddyfile' }
+    $autostart  = if ($GatewayAutostart)  { $GatewayAutostart }  else { Join-Path $gwRepo 'gateway\autostart.vbs' }
+    $verifyPs   = if ($GatewayVerifyPs)   { $GatewayVerifyPs }   else { Join-Path $gwRepo 'scripts\verify.ps1' }
+    $startupLog = if ($GatewayStartupLog) { $GatewayStartupLog } else { 'C:\Basalt\gateway\caddy-startup.log' }
+    $resultFile = Join-Path $Dir 'gateway-restart-result.json'
+    $corr = [guid]::NewGuid().ToString()
+    $script:gwRestartCorr = $corr
+    $script:gwRestartT0 = Get-Date
+    try { Remove-Item $resultFile -Force -ErrorAction SilentlyContinue } catch {}
+    # M5 (G3): the action-point event; the result/stuck events close the episode
+    # (timers.ps1). Detail carries NO token value - paths/triggers only.
+    Write-Event 'ui' 'gateway.restart' @{ trigger = [string]$trigger; caddyfile = [string]$caddyfile } $corr
+    try {
+        $runner = Join-Path $env:TEMP ('basalt-gw-restart-' + [guid]::NewGuid().ToString('N') + '.ps1')
+        [System.IO.File]::WriteAllText($runner, $script:gwRestartRunnerPs, (New-Object System.Text.UTF8Encoding($false)))
+        $env:BASALT_GW_CADDYFILE  = $caddyfile
+        $env:BASALT_GW_AUTOSTART  = $autostart
+        $env:BASALT_GW_VERIFYPS   = $verifyPs
+        $env:BASALT_GW_STARTUPLOG = $startupLog
+        $env:BASALT_GW_RESULT     = $resultFile
+        $env:BASALT_GW_PWSH       = $PwshExe
+        # FIRE-AND-FORGET (the toast lesson: never WaitForExit on the UI thread)
+        Start-Process -FilePath $PwshExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner) -WindowStyle Hidden | Out-Null
+        Toast 'Gateway' 'Restarting the gateway - validating the Caddyfile, then caddy + verify.ps1 (a few seconds)...' 'Info'
+    } catch {
+        $script:gwRestartCorr = ''
+        Toast 'Gateway' "Could not start the gateway restart: $($_.Exception.Message)" 'Error'
+        Write-Event 'ui' 'gateway.restart.error' @{ message = [string]$_.Exception.Message } $corr
+    }
 }
 
 # ---------- tray + menu ----------
@@ -363,6 +533,24 @@ function Rebuild-Menu {
     $script:miGaps.Enabled = $false
     $script:cms.Items.Add($script:miGaps) | Out-Null
 
+    # Wave A (G2): the composite remote-access verdict (caddy + tailscale + token +
+    # backend), projected to $script:gatewayState by status.ps1 from the worker's
+    # slow-cadence probe. $null until the first probe -> 'pending' (Rebuild-Menu runs at
+    # load, before any snapshot exists); Update-MenuLabels keeps verdict + detail fresh.
+    $script:miGateway = New-Object System.Windows.Forms.ToolStripMenuItem('Gateway: pending')
+    $script:miGateway.Enabled = $false
+    $script:cms.Items.Add($script:miGateway) | Out-Null
+
+    # Wave A (G4): the restart action - validate -> kill -> autostart.vbs -> verify, in a
+    # hidden runner (fire-and-forget; the result watch lives in timers.ps1). Deliberately
+    # NOT op-gated: a gateway restart never touches the backend (different failure
+    # domain), so it stays clickable during a handoff/restart op.
+    $script:miGwRestart = New-Object System.Windows.Forms.ToolStripMenuItem('Restart gateway')
+    $script:miGwRestart.Add_Click({
+        try { Start-GatewayRestart 'tray' } catch { Toast 'Gateway' "Could not start the gateway restart: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($script:miGwRestart) | Out-Null
+
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
     $miRb = New-Object System.Windows.Forms.ToolStripMenuItem('Open RUNBOOK.md')
@@ -437,6 +625,20 @@ function Update-MenuLabels {
         $kv = Get-KvInfo
         if ($kv) { $script:miKv.Text = "KV cache: $($kv.kv) @ $($kv.ctx) ($($kv.backend))" }
         else { $script:miKv.Text = 'KV cache' }
+    }
+    # Wave A (G2): the gateway verdict item - tooltip carries the worker's detail line.
+    # $script:gatewayState is $null until the first probe: 'pending', never throws.
+    if ($script:miGateway) {
+        try {
+            $g = $script:gatewayState
+            if ($g -and $g.verdict) {
+                $script:miGateway.Text = "Gateway: $($g.verdict)"
+                $script:miGateway.ToolTipText = [string]$g.detail
+            } else {
+                $script:miGateway.Text = 'Gateway: pending'
+                $script:miGateway.ToolTipText = 'waiting for the first gateway probe (worker slow cadence)'
+            }
+        } catch { Log-Throttled 'gateway menu item' $_.Exception.Message }
     }
     foreach ($it in @($script:miStart, $script:miRestart, $script:miStop)) { if ($it) { $it.Enabled = -not $script:op } }
 }

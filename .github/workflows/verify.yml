@@ -7,6 +7,7 @@
 #   pwsh -NoProfile -STA -File verify-companion-worker.ps1
 #   pwsh -NoProfile -STA -File verify-companion-fidelity.ps1
 #   pwsh -NoProfile -STA -File verify-companion-doctor.ps1
+#   pwsh -NoProfile -STA -File verify-companion-gateway.ps1
 name: verify
 on:
   push:
@@ -42,3 +43,7 @@ jobs:
       - name: Doctor harness (M9 self-diagnostic against stub trees)
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-doctor.ps1"
+
+      - name: Gateway harness (Wave A composite-verdict / Caddyfile-parse fixtures)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-gateway.ps1"

@@ -16,7 +16,11 @@
 #           diff, so discarding can never lose data).
 #   $Cfg    hashtable of paths/config: Dir, ModulesDir, BasaltDir, LogFile, StatusUrl,
 #           RunLogDir, HoEngineLog, EngineCacheRoot, WorkerScript (unused here, kept
-#           for symmetry), AlertNtfyTopic + AlertRealertMin (M3; ContainsKey-guarded)
+#           for symmetry), AlertNtfyTopic + AlertRealertMin (M3; ContainsKey-guarded),
+#           GatewayRepoDir/GatewayCaddyfile/GatewayTokenFile/GatewayAccessLog/
+#           GatewayStartupLog/GatewayAutostart/GatewayVerifyPs/GatewayRotatePs
+#           (Wave A G1; ContainsKey-guarded - absent keys fall back to the defaults
+#           modules\gateway.ps1 sets at load)
 #
 # Snapshot shape (plain values / hashtables / PSCustomObjects - created once per sample
 # and never mutated after publishing, so crossing the runspace boundary is safe):
@@ -27,7 +31,9 @@
 #           healthWhy(string), burst(string|$null), alert(string|$null),
 #   serveTreeCount, launcherCount(int), liveRate($null|double), lastDone($null|hashtable),
 #   expertHit($null|double), machineFb($null|hashtable), thermal($null|hashtable),
-#   engineLog(string), daily(array)
+#   engineLog(string), daily(array),
+#   gateway($null|hashtable - Wave A G1: the Get-GatewayStatus verdict; $null
+#   until the first slow-cadence probe lands, then refreshed every ~60 s)
 
 param([object]$Ctl, [object]$Queue, [hashtable]$Cfg)
 $ErrorActionPreference = 'Continue'
@@ -54,6 +60,13 @@ $script:AlertYellowMin   = if ($Cfg.ContainsKey('AlertYellowMin'))   { [double]$
 # $true for $Cfg shapes that predate the knob (the harness stubs it); production
 # passes $false explicitly - USER DECISION 2026-12-13: only RED escalates.
 $script:AlertYellowOn    = if ($Cfg.ContainsKey('AlertYellowOn'))    { [bool]$Cfg.AlertYellowOn }      else { $true }
+# Wave A (2026-12-14): gateway/tailnet path constants - the same ContainsKey-guarded
+# seam as EngineCacheRoot above. Absent keys fall back to the defaults
+# modules\gateway.ps1 sets at load (identical literals; the entry script's constants
+# win there because it sets them BEFORE dot-sourcing gateway.ps1).
+foreach ($gk in @('GatewayRepoDir','GatewayCaddyfile','GatewayTokenFile','GatewayAccessLog','GatewayStartupLog','GatewayAutostart','GatewayVerifyPs','GatewayRotatePs')) {
+    if ($Cfg.ContainsKey($gk) -and $Cfg[$gk]) { Set-Variable -Name $gk -Scope Script -Value ([string]$Cfg[$gk]) }
+}
 
 $script:wdLastErr = [datetime]::MinValue   # Log-Throttled's shared throttle clock
 function WLog([string]$m) {
@@ -81,12 +94,14 @@ function Log-Throttled([string]$tag, [string]$msg) {
 }
 
 # ---------- shared logic, dot-sourced into THIS (worker) scope ----------
-# analytics.ps1, process-tree.ps1 and events.ps1 carry no load-time side effects that
-# matter here: analytics defines $AnalyticsDir from $Dir (set above) and
+# analytics.ps1, process-tree.ps1, events.ps1 and gateway.ps1 carry no load-time side
+# effects that matter here: analytics defines $AnalyticsDir from $Dir (set above) and
 # Write-AnalyticsSample, which reads $script:mode / $script:statusOk / $script:status /
 # $script:gapToday - all of them exist in this scope below. process-tree provides
 # Get-ServeRoots / Get-LauncherRoots (their Stop-*/Start-* halves are never called from
-# this runspace). events.ps1 (M5) provides Write-Event -> events.jsonl.
+# this runspace). events.ps1 (M5) provides Write-Event -> events.jsonl. gateway.ps1
+# (Wave A G1+G6, 2026-12-14) provides Get-GatewayStatus + the probe helpers; its path
+# defaults only fill what the $Cfg seam above did not set.
 $script:mode       = [string]$Cfg.Mode
 $script:statusOk   = $false
 $script:status     = $null
@@ -94,6 +109,7 @@ $script:gapToday   = 0
 . "$ModulesDir\analytics.ps1"
 . "$ModulesDir\process-tree.ps1"
 . "$ModulesDir\events.ps1"
+. "$ModulesDir\gateway.ps1"
 WLog "worker started (pid $PID, own runspace, mode=$($script:mode))"
 
 # ---------- sampling / telemetry state (worker-owned) ----------
@@ -128,6 +144,14 @@ $script:alertSince        = $null
 $script:alertLastFire     = $null
 $script:alertSentLevel    = ''
 $script:alertSuppressUntil = $null
+# Wave A (2026-12-14): gateway/tailnet probe (G1+G6) - slow cadence (~60 s), the
+# worker owns the blocking I/O. gatewayState rides every snapshot as 'gateway';
+# the Last* fields drive the transition events (one per episode, the burst edge).
+$script:gatewayState       = $null
+$script:gatewayProbeAt     = (Get-Date).AddSeconds(15)   # first probe ~15 s in: the
+                           # first snapshots (2-4 s) paint without waiting on it
+$script:gatewayLastVerdict = $null
+$script:gatewayLastLiveIp  = $null
 
 # ---------- RAM/VRAM/GPU from the OS (only when the status JSON lacks the machine block) ----------
 function Get-MemFallback {
@@ -467,6 +491,40 @@ function Invoke-AlertCheck {
     return $msg
 }
 
+# ---------- gateway/tailnet probe (Wave A G1+G6, 2026-12-14) ----------
+# Slow cadence (~60 s, driven from the main loop): the blocking gateway I/O
+# (tailscale.exe, the curl.exe 401/200 gauntlet, Get-NetTCPConnection, the token ACL)
+# runs HERE - the 2 s status poll stays the fast path and never waits on the gateway.
+# The result rides every snapshot as the 'gateway' field (full-state snapshots: the
+# UI projects it in status.ps1 and never re-probes). Transition events follow the
+# burst edge pattern: gateway.down ONCE entering 'down', gateway.up ONCE leaving it
+# (the detail carries the verdict it landed on), tailnet.ip-changed on every change
+# of the live tailscale IPv4 (drift OR a plain renumber). The token never crosses a
+# boundary in clear - Get-GatewayStatus only ever exposes a fingerprint.
+function Invoke-GatewayProbe {
+    $gw = $null
+    try { $gw = Get-GatewayStatus ([bool]$script:statusOk) }
+    catch { Log-Throttled 'gateway-probe' $_.Exception.Message; return }
+    if (-not $gw) { return }
+    $script:gatewayState = $gw
+    $verdict = [string]$gw.verdict
+    if ($verdict -and ($verdict -ne $script:gatewayLastVerdict)) {
+        if ($verdict -eq 'down') {
+            Write-Event 'worker' 'gateway.down' @{ reason = [string]$gw.detail; ip = [string]$gw.ip; port = [int]$gw.port } ''
+        } elseif ($script:gatewayLastVerdict -eq 'down') {
+            Write-Event 'worker' 'gateway.up' @{ verdict = $verdict; reason = [string]$gw.detail } ''
+        }
+        $script:gatewayLastVerdict = $verdict
+    }
+    # tailnet IP changes: baseline the FIRST observation silently, event on changes
+    if ($gw.liveIp) {
+        if ($script:gatewayLastLiveIp -and ($gw.liveIp -ne $script:gatewayLastLiveIp)) {
+            Write-Event 'worker' 'tailnet.ip-changed' @{ from = [string]$script:gatewayLastLiveIp; to = [string]$gw.liveIp; ipDrift = [bool]$gw.ipDrift } ''
+        }
+        $script:gatewayLastLiveIp = [string]$gw.liveIp
+    }
+}
+
 # ---------- daily analytics aggregates (for the web sparklines) ----------
 # One row per retained daily CSV, newest first: gaps = the last gap_today cell (the
 # counter is monotone within a day), decodeAvg = mean of the non-empty decode_tps cells.
@@ -524,6 +582,14 @@ while ($true) {
         $burst  = Get-BurstMessage
         $alert  = Invoke-AlertCheck   # M3: sustained-level escalation (edge -> snapshot.alert)
 
+        # Wave A: the slow-cadence gateway/tailnet probe (~60 s; the 2 s fast path
+        # above never waits on it). First run ~15 s after start so the first
+        # snapshots paint without it; $script:gatewayState stays $null until then.
+        if ((Get-Date) -ge $script:gatewayProbeAt) {
+            $script:gatewayProbeAt = (Get-Date).AddSeconds(60)
+            Invoke-GatewayProbe
+        }
+
         $serveCount = 0; $launchCount = 0
         try { $serveCount = @(Get-ServeRoots).Count } catch { Log-Throttled 'serve-count' $_.Exception.Message }
         try { $launchCount = @(Get-LauncherRoots).Count } catch { Log-Throttled 'launcher-count' $_.Exception.Message }
@@ -555,6 +621,7 @@ while ($true) {
             serveTreeCount = [int]$serveCount; launcherCount = [int]$launchCount
             liveRate = $script:liveRate; lastDone = $script:lastDone; expertHit = $script:expertHit
             machineFb = $machineFb; thermal = $script:thermal; engineLog = $script:engineLog; daily = @($script:dailyAgg)
+            gateway = $script:gatewayState   # Wave A G1: $null until the first ~60 s probe
         }
         if ($Queue.Count -gt 40) { $Queue.Clear() }   # UI stopped draining - never grow unbounded
         $Queue.Enqueue($snap)

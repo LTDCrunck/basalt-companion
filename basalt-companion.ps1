@@ -31,6 +31,10 @@
 #                               per line to events.jsonl - handoff episodes share a corr
 #                               GUID; health transitions/bursts, model switches,
 #                               disk-guard decisions and config rejections too
+#   modules\gateway.ps1         tailnet/gateway awareness (Wave A G1+G6, 2026-12-14):
+#                               live Caddyfile bind parse + tailscale state + token/ACL
+#                               + 401/200 probes -> the composite remote-access verdict
+#                               (Get-GatewayStatus). Zero load-time side effects.
 #   modules\dashboard-geom.ps1  dashboard window size+place preservation (final feature,
 #                               2026-12-13): state.json's dashboardGeom record per window;
 #                               debounced LocationChanged/SizeChanged save, window
@@ -83,6 +87,18 @@ $PinnedChatId      = 'Qwen4-35B-A3B'          # the model ID this chat pins in o
 # indexer (always on top). Per-1k-token costs in the KV window derive from these.
 $KvBytesPerToken   = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760 }
 $KvIndexerBytes    = 1280
+# tailnet gateway pieces (Wave A, 2026-12-14): the repo D:\_code\basalt-tailnet-gateway
+# stays the SOURCE OF TRUTH (orchestrate, never re-implement); these are the
+# companion-side install constants only. modules\gateway.ps1 mirrors the same defaults
+# (guarded) for the worker pipeline, which receives them via worker-host's $Cfg.
+$GatewayRepoDir    = 'D:\_code\basalt-tailnet-gateway'
+$GatewayCaddyfile  = "$GatewayRepoDir\gateway\Caddyfile"
+$GatewayTokenFile  = 'C:\Basalt\gateway\basalt-token.txt'
+$GatewayAccessLog  = 'C:\Basalt\gateway\access.log'
+$GatewayStartupLog = 'C:\Basalt\gateway\caddy-startup.log'
+$GatewayAutostart  = "$GatewayRepoDir\gateway\autostart.vbs"
+$GatewayVerifyPs   = "$GatewayRepoDir\scripts\verify.ps1"
+$GatewayRotatePs   = "$GatewayRepoDir\scripts\rotate-token.ps1"
 
 # WinForms wants an STA thread; if launched without -STA, relaunch ourselves correctly.
 if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) {
@@ -133,6 +149,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\process-tree.ps1"
 . "$PSScriptRoot\modules\disk.ps1"
 . "$PSScriptRoot\modules\events.ps1"
+. "$PSScriptRoot\modules\gateway.ps1"
 . "$PSScriptRoot\modules\dashboard-geom.ps1"
 . "$PSScriptRoot\modules\status.ps1"
 . "$PSScriptRoot\modules\updates.ps1"

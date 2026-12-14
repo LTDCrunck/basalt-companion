@@ -4,6 +4,15 @@
 # remains HERE is the read-only projection: apply the worker's snapshot to the $script:
 # display state that every consumer (dashboard head, tray text, menu labels, charts,
 # models, KV) keeps reading unchanged, plus the tiny formatters. Never run standalone.
+#
+# Wave A (2026-12-14): $script:gatewayState - the tailnet/gateway probe result (G1+G6)
+# projected from the worker's snapshot 'gateway' field. $null until the worker's first
+# slow-cadence probe lands (~60 s); every consumer MUST tolerate $null. The shape is
+# the Get-GatewayStatus hashtable (modules\gateway.ps1): verdict/caddyUp/scopeOk/
+# tokenOk/tailscaleUp/ipDrift/backendOk/detail/ip/port (+ liveIp, tokenFingerprint).
+
+# ---------- gateway/tailnet display state (Wave A G1; written ONLY by Update-FromSnapshot) ----------
+$script:gatewayState = $null
 
 # ---------- RAM/VRAM/GPU phrase (dashboard head + tray tooltip), from snapshot fields ----------
 function Get-MemTxt {
@@ -85,6 +94,10 @@ function Update-FromSnapshot($snap) {
         $script:expertHit = $snap.expertHit
         $script:memFb = $snap.machineFb
         $script:thermal = $snap.thermal   # M10: GPU temp/power (null on GPU-less hosts)
+        # Wave A G1: the gateway/tailnet probe result. Full-state snapshots carry the
+        # key on every snapshot ($null before the worker's first ~60 s probe) - assign
+        # unconditionally so a stale verdict can never outlive the worker's own state.
+        $script:gatewayState = $snap.gateway
         $script:serveTreeCount = [int]$snap.serveTreeCount
         $script:launcherCount = [int]$snap.launcherCount
         if ($snap.engineLog) { $script:engineLog = [string]$snap.engineLog }

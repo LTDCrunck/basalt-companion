@@ -657,6 +657,14 @@ function Update-StatusChip {
         else { try { $chip.SetToolTip($why) } catch {} }
     } catch { Log-Throttled 'status chip' $_.Exception.Message }
 }
+function Get-GatewayHeadTxt {
+    # Wave A (G2): one 'remote: <verdict>' phrase for the dashboard head. The composite
+    # verdict is projected by status.ps1 from the worker's probe ($script:gatewayState);
+    # $null until the first probe -> 'pending', never throws (the head runs from load).
+    $g = $script:gatewayState
+    if (-not $g -or -not $g.verdict) { return 'remote: pending' }
+    return "remote: $($g.verdict)"
+}
 function Update-DashboardHead {
     if (-not $script:dashboard -or -not $script:dashboard.Visible) { return }
     # Status chip rides the same guard: refresh before the branch logic so it always
@@ -666,14 +674,15 @@ function Update-DashboardHead {
         $script:lblHead1.Text = "Handoff in progress ($script:hoDirection) - the server is switching; this can take several minutes"
         $script:lblHead1.ForeColor = $Col.amber
         $script:lblHead2.Text = (Get-HoLastLine)
-        $script:lblHead3.Text = 'Charts keep sampling; they resume when the new backend answers on port 8081.'
+        $script:lblHead3.Text = "Charts keep sampling; they resume when the new backend answers on port 8081.  -  $(Get-GatewayHeadTxt)"
         return
     }
     if (-not $script:statusOk) {
         $script:lblHead1.Text = "Server is NOT RESPONDING (127.0.0.1:8081, last mode: $($script:mode))"
         $script:lblHead1.ForeColor = $Col.red
         $script:lblHead2.Text = 'Use the tray menu to start it, or check the launcher terminal.'
-        $script:lblHead3.Text = $(if ($script:healthWhy) { $script:healthWhy } else { '' })
+        $rem = Get-GatewayHeadTxt
+        $script:lblHead3.Text = $(if ($script:healthWhy) { "$($script:healthWhy)  -  $rem" } else { $rem })
         return
     }
     $s = $script:status
@@ -691,7 +700,7 @@ function Update-DashboardHead {
         if ($s.concurrency -and $s.concurrency.PSObject.Properties['serving']) { $serving = [int]$s.concurrency.serving }
         $lastAt = if ($s.activity -and $s.activity.PSObject.Properties['last_request_at'] -and $s.activity.last_request_at) { Format-Ago $s.activity.last_request_at } else { 'n/a' }
         $why = if ($script:healthWhy) { "  -  $($script:healthWhy)" } else { '' }
-        $script:lblHead3.Text = "requests $($s.activity.requests)  -  last request $lastAt  -  serving $serving, in flight $inFlight  -  gaps today $($script:gapToday) (Basalt-era)  -  RAM alerts $($script:ramToday) (Basalt-era)$why"
+        $script:lblHead3.Text = "requests $($s.activity.requests)  -  last request $lastAt  -  serving $serving, in flight $inFlight  -  gaps today $($script:gapToday) (Basalt-era)  -  RAM alerts $($script:ramToday) (Basalt-era)  -  $(Get-GatewayHeadTxt)$why"
         return
     }
     $script:lblHead1.ForeColor = $Col.text
@@ -703,5 +712,5 @@ function Update-DashboardHead {
     $script:lblHead1.Text = "Basalt $($s.engine)  -  $($s.model)  -  $(if ($s.loaded) { 'loaded' } else { 'not loaded' })"
     $script:lblHead2.Text = "$loadTxt  -  $ppTxt  -  $accTxt  -  $hitTxt  -  $(Get-MemTxt)  $expertTxt"
     $why = if ($script:healthWhy) { "  -  $($script:healthWhy)" } else { '' }
-    $script:lblHead3.Text = "requests $($s.activity.requests)  -  last request $(Format-Ago $s.activity.last_request_at)  -  serving $($s.concurrency.serving), queued $($s.concurrency.queued)  -  gaps today $($script:gapToday)  -  RAM alerts $($script:ramToday)$why"
+    $script:lblHead3.Text = "requests $($s.activity.requests)  -  last request $(Format-Ago $s.activity.last_request_at)  -  serving $($s.concurrency.serving), queued $($s.concurrency.queued)  -  gaps today $($script:gapToday)  -  RAM alerts $($script:ramToday)  -  $(Get-GatewayHeadTxt)$why"
 }

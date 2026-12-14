@@ -1,13 +1,19 @@
-# verify-companion-doctor.ps1 - headless harness for the M9 doctor (2026-12-13 wave 6).
+# verify-companion-doctor.ps1 - headless harness for the M9 doctor (2026-12-13 wave 6,
+# extended for the Wave A gateway checks on 2026-12-14).
 # Builds stub trees in %TEMP% and runs doctor.ps1 against them (child process, stubbed
-# -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB):
+# -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB/-GatewayRepoDir):
 #   A) a fully valid stub tree -> every file-level check PASSes; the engine verdict
 #      reflects the REAL machine (exit 0 or 1 - never 2), and doctor's writes are
 #      limited to the documented ones (state.json re-commit, daily snapshot) - the
-#      config files and the analytics CSV stay byte-identical
+#      config files and the analytics CSV stay byte-identical. The gateway checks run
+#      against the stub repo/runtime paths (the Caddyfile bind line mirrors production,
+#      so scope/probe see the real gateway) and must never emit FAIL.
 #   B) a duplicate-model basalt_config.json -> DOWN (exit 2) + the validator's
 #      config.reject event lands in the stub's events.jsonl (its contract)
 #   C) a corrupt state.json -> the M4 rescue fires (.bad copy + 'rescued' warning)
+#   D) gateway-down (Wave A G5): token file gone + Caddyfile drift IP + startup-log
+#      error -> the ONLY problems are gateway-side, so the exit code must be DEGRADED
+#      (1), never DOWN (2) - the composite verdict semantics from the plan.
 # Exit 0 = green.
 $ErrorActionPreference = 'Stop'
 $Repo   = $PSScriptRoot
@@ -48,11 +54,37 @@ function New-StubTree([string]$name) {
     $scfg = [pscustomobject]@{ args = @('--kv', 'int8', '--max-context', '1048576') }
     ($scfg | ConvertTo-Json -Depth 5) | Set-Content "$ldir\doctorstub.json" -Encoding UTF8
     ($scfg | ConvertTo-Json -Depth 5) | Set-Content "$ldir\doctorstub-handoff.json" -Encoding UTF8
-    return @{ cdir = $cdir; bdir = $bdir; ldir = $ldir }
+    # Wave A (G5): the gateway stub tree - the repo side (Caddyfile/autostart/verify)
+    # and the runtime side (token, startup log). The Caddyfile bind line mirrors
+    # production (100.69.92.43:8443) so the scope/probe checks see the REAL machine's
+    # gateway; the token copies the live one when present (the with-token probe then
+    # hits the live gateway), else a stub value (the probe leg degrades to a warning).
+    $grepo = Join-Path $root "$name\gatewayrepo"
+    foreach ($gd in @("$grepo\gateway", "$grepo\scripts")) { New-Item -ItemType Directory -Path $gd -Force | Out-Null }
+    $gwCfg = @"
+# stub Caddyfile (doctor harness) - the site address mirrors production
+{
+	admin off
+}
+
+http://100.69.92.43:8443 {
+	reverse_proxy http://127.0.0.1:8081
+}
+"@
+    Set-Content "$grepo\gateway\Caddyfile" $gwCfg -Encoding UTF8
+    Set-Content "$grepo\gateway\autostart.vbs" "' stub autostart (file-existence only)" -Encoding UTF8
+    Set-Content "$grepo\scripts\verify.ps1" 'exit 0' -Encoding UTF8
+    $gdir = Join-Path $bdir 'gateway'
+    New-Item -ItemType Directory -Path $gdir -Force | Out-Null
+    $liveTok = 'C:\Basalt\gateway\basalt-token.txt'
+    if (Test-Path $liveTok) { Copy-Item $liveTok "$gdir\basalt-token.txt" }
+    else { ('stubtoken-' + ('x' * 32)) | Set-Content "$gdir\basalt-token.txt" -Encoding UTF8 }
+    Set-Content "$gdir\caddy-startup.log" '[stub] starting caddy run --config D:\_code\basalt-tailnet-gateway\gateway\Caddyfile' -Encoding UTF8
+    return @{ cdir = $cdir; bdir = $bdir; ldir = $ldir; grepo = $grepo; gdir = $gdir }
 }
 
 function Invoke-Doctor([hashtable]$stub) {
-    $out = & $Pwsh -NoProfile -STA -File $Doctor -Dir $stub.cdir -BasaltDir $stub.bdir -StrataLaunchDir $stub.ldir -MinDiskGiB 1 2>&1 | Out-String
+    $out = & $Pwsh -NoProfile -STA -File $Doctor -Dir $stub.cdir -BasaltDir $stub.bdir -StrataLaunchDir $stub.ldir -MinDiskGiB 1 -GatewayRepoDir $stub.grepo 2>&1 | Out-String
     return @{ exit = $LASTEXITCODE; out = $out }
 }
 
@@ -67,6 +99,8 @@ try {
         cfg  = (Get-FileHash "$($a.bdir)\basalt_config.json").Hash
         str  = (Get-FileHash "$($a.ldir)\doctorstub.json").Hash
         csv  = (Get-FileHash "$($a.cdir)\analytics\basalt-samples-$today.csv").Hash
+        gwc  = (Get-FileHash "$($a.grepo)\gateway\Caddyfile").Hash
+        gwt  = (Get-FileHash "$($a.gdir)\basalt-token.txt").Hash
     }
     $ra = Invoke-Doctor $a
     Write-Host $ra.out
@@ -82,6 +116,14 @@ try {
     Check ((Get-FileHash "$($a.bdir)\basalt_config.json").Hash -eq $hashBefore.cfg) 'A/D: basalt_config.json byte-identical after the run'
     Check ((Get-FileHash "$($a.ldir)\doctorstub.json").Hash -eq $hashBefore.str) 'A/D: strata config byte-identical after the run'
     Check ((Get-FileHash "$($a.cdir)\analytics\basalt-samples-$today.csv").Hash -eq $hashBefore.csv) 'A/D: analytics CSV byte-identical after the run'
+    # Wave A (G5): the gateway checks ran against the stub paths, never FAIL (the
+    # composite verdict semantics: gateway problems degrade, they never take DOWN),
+    # and the gateway files stayed read-only.
+    Check ($ra.out -match '\[(PASS|WARN|INFO)\] gateway:') 'A: the gateway checks ran'
+    Check (-not ($ra.out -match '\[FAIL\] gateway')) 'A: gateway checks never FAIL (gateway-down alone is DEGRADED, never DOWN)'
+    Check ($ra.out -match '\[INFO\] gateway:verdict') 'A: the composite gateway verdict line is present'
+    Check ((Get-FileHash "$($a.grepo)\gateway\Caddyfile").Hash -eq $hashBefore.gwc) 'A/D: gateway Caddyfile byte-identical after the run'
+    Check ((Get-FileHash "$($a.gdir)\basalt-token.txt").Hash -eq $hashBefore.gwt) 'A/D: gateway token file byte-identical after the run'
 
     # ---------------------------------------------------------------- scenario B
     Write-Host ''
@@ -111,6 +153,34 @@ try {
     Check ($badCopies.Count -ge 1) 'C: the M4 rescue kept a .bad copy of the corrupt file'
     Check ($rc.out -match 'rescued') 'C: doctor reports the rescue as a warning'
     Check (($rc.exit -ge 1) -and ($rc.exit -le 2)) 'C: non-healthy exit code on the rescue path'
+
+    # ---------------------------------------------------------------- scenario D
+    Write-Host ''
+    Write-Host 'Scenario D: gateway-down (Wave A G5 - DEGRADED, never DOWN)'
+    $d = New-StubTree 'd'
+    # the ONLY problems are gateway-side: token file gone, the Caddyfile drifted to an
+    # IP this machine does not hold, and the startup log carries an error line.
+    Remove-Item "$($d.gdir)\basalt-token.txt" -Force
+    $gwCfgDrift = @"
+# stub Caddyfile (doctor harness) - drifted bind IP (not assigned to this machine)
+{
+	admin off
+}
+
+http://100.99.99.99:8443 {
+	reverse_proxy http://127.0.0.1:8081
+}
+"@
+    Set-Content "$($d.grepo)\gateway\Caddyfile" $gwCfgDrift -Encoding UTF8
+    Add-Content "$($d.gdir)\caddy-startup.log" '[stub] bind: tcp 100.99.99.99:8443: forbidden by its access permissions' -Encoding UTF8
+    $rd = Invoke-Doctor $d
+    Write-Host ($rd.out -split "`n" | Where-Object { $_ -match 'gateway|RESULT' } | Out-String)
+    Check ($rd.exit -eq 1) "D: gateway-down alone is DEGRADED - exit code 1 (got $($rd.exit))"
+    Check (-not ($rd.out -match '\[FAIL\]')) 'D: zero failures - gateway problems never reach the DOWN path'
+    Check ($rd.out -match 'gateway:token.*missing') 'D: the missing token file is named'
+    Check ($rd.out -match 'gateway:tailscale.*(drift|not assigned)') 'D: the drifted/absent IP is named'
+    Check ($rd.out -match 'gateway:startup-log.*error') 'D: the startup-log error is surfaced'
+    Check ($rd.out -match 'remote access: (down|degraded)') 'D: the composite verdict reads down/degraded'
 } finally {
     if ($stubProc -and -not $stubProc.HasExited) { Stop-Process -Id $stubProc.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue

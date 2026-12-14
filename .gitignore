@@ -2,6 +2,7 @@
 *.log
 state.json
 handoff-result.json
+gateway-restart-result.json
 fn-local-sha.txt
 __pycache__/
 *.tmp

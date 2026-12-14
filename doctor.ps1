@@ -2,21 +2,28 @@
 # One command bundling the checks an ad-hoc debug session does by hand:
 #   engine/port 8081, companion + worker liveness, state.json schema sanity (M4),
 #   config validation (the M12 validators on the real files), disk headroom (M7),
-#   analytics CSV consistency, log/event sizes, and the WebView2 probe
-#   (absorbs test-webview2-probe.ps1 - that script stays for standalone use).
+#   analytics CSV consistency, log/event sizes, the gateway/tailnet checks
+#   (Wave A G5: bind scope, 401/200 probes, token+ACL, tailscale state, startup log)
+#   and the WebView2 probe (absorbs test-webview2-probe.ps1 - that script stays for
+#   standalone use).
 # Exit code = health: 0 healthy / 1 degraded (>=1 warning) / 2 down (>=1 failure).
+# The gateway verdict semantics (the plan): gateway-down ALONE is DEGRADED (1), never
+# DOWN (2) - the backend can be green while remote is dead - so every gateway check
+# emits PASS/WARN/INFO only; failures elsewhere stay the DOWN path.
 # Run:  pwsh -NoProfile -STA -File C:\Basalt\companion\doctor.ps1
 #   (-STA: the WebView2 WinForms instantiation check needs an STA thread.)
 # Read-only in spirit: dot-sourcing the real modules may re-commit state.json
 # (Save-State is content-idempotent), keep a .bad copy if state.json is corrupt,
 # and the M12 validators emit their config.reject events by contract. No other
-# writes. The -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB parameters exist so
-# the harness (verify-companion-doctor.ps1) can run it against stub trees.
+# writes. The -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB/-GatewayRepoDir parameters
+# exist so the harness (verify-companion-doctor.ps1) can run it against stub trees.
 param(
     [string]$Dir = $PSScriptRoot,
     [string]$BasaltDir,
     [string]$StrataLaunchDir,
-    [double]$MinDiskGiB = -1               # -1 = use the M7 guard threshold
+    [double]$MinDiskGiB = -1,              # -1 = use the M7 guard threshold
+    [string]$GatewayRepoDir                # Wave A G5: the gateway repo (Caddyfile/
+                                           # autostart/verify); default = production path
 )
 $ErrorActionPreference = 'Continue'
 if (-not $BasaltDir) { $BasaltDir = Split-Path -Parent $Dir }
@@ -143,6 +150,143 @@ foreach ($stem in $stems) {
         Doc 'PASS' "config:strata:$stem" "$p validates"
     } catch { Doc 'FAIL' "config:strata:$stem" $_.Exception.Message }
 }
+
+# ---------- gateway / tailnet (Wave A G5 - remote access is its own failure domain) ----------
+# The composite verdict semantics (the plan): remote access = caddy AND tailscale AND
+# token AND backend - never conflate "caddy up" with "remote works". Every check below
+# emits PASS/WARN/INFO ONLY (gateway-down alone must yield DEGRADED/exit 1, never
+# DOWN/exit 2 - the engine check above owns the backend). Read-only: probes are curl
+# GETs; the token VALUE never crosses an output boundary (sha256 fingerprint only).
+$GwRepoDir    = if ($GatewayRepoDir) { $GatewayRepoDir } else { 'D:\_code\basalt-tailnet-gateway' }
+$GwDir        = Join-Path $BasaltDir 'gateway'
+$GwCaddyfile  = Join-Path $GwRepoDir 'gateway\Caddyfile'
+$GwAutostart  = Join-Path $GwRepoDir 'gateway\autostart.vbs'
+$GwVerifyPs   = Join-Path $GwRepoDir 'scripts\verify.ps1'
+$GwTokenFile  = Join-Path $GwDir 'basalt-token.txt'
+$GwAccessLog  = Join-Path $GwDir 'access.log'
+$GwStartupLog = Join-Path $GwDir 'caddy-startup.log'
+$gwDown = $false; $gwIssues = 0
+
+# (1) the repo side: Caddyfile + autostart.vbs + verify.ps1 present
+$gwMissing = @()
+foreach ($pair in @(@('Caddyfile', $GwCaddyfile), @('autostart.vbs', $GwAutostart), @('verify.ps1', $GwVerifyPs))) {
+    if (-not (Test-Path $pair[1])) { $gwMissing += $pair[0] }
+}
+if ($gwMissing.Count -eq 0) { Doc 'PASS' 'gateway:repo' "repo files present ($GwRepoDir)" }
+else { $gwIssues++; Doc 'WARN' 'gateway:repo' "missing: $($gwMissing -join ', ') (repo: $GwRepoDir)" }
+
+# (2) the Caddyfile's bind ip:port (parsed live - the repo owns the config) + caddy process
+$gwIp = $null; $gwPort = 8443
+if (Test-Path $GwCaddyfile) {
+    try {
+        if ((Get-Content $GwCaddyfile -Raw) -match '(?m)^\s*(?:https?)://([\d\.]+):(\d+)') { $gwIp = $Matches[1]; $gwPort = [int]$Matches[2] }
+    } catch { }
+}
+$caddyProcs = @(Get-Process -Name caddy -ErrorAction SilentlyContinue)
+if ($caddyProcs.Count -gt 0) { Doc 'PASS' 'gateway:caddy' "running (pid $(($caddyProcs | ForEach-Object { $_.Id }) -join ', '))" }
+else { $gwDown = $true; $gwIssues++; Doc 'WARN' 'gateway:caddy' 'no caddy process - gateway down (the only supported start path: gateway\autostart.vbs)' }
+
+# (3) bind scope: the listener must sit on the tailscale IP ONLY (no 0.0.0.0/::/*)
+$gwListeners = @()
+if ($gwIp) {
+    $gwListeners = @(Get-NetTCPConnection -State Listen -LocalPort $gwPort -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty LocalAddress -Unique)
+    if ($gwListeners.Count -eq 0) {
+        $gwDown = $true; $gwIssues++; Doc 'WARN' 'gateway:scope' "nothing listens on :$gwPort (gateway down)"
+    } elseif ((($gwListeners -contains $gwIp)) -and -not (@($gwListeners | Where-Object { $_ -in '0.0.0.0', '::', '*' }).Count)) {
+        Doc 'PASS' 'gateway:scope' "tailscale IP only ($($gwListeners -join ', '))"
+    } else {
+        $gwIssues++; Doc 'WARN' 'gateway:scope' "Caddyfile binds $gwIp but :$gwPort listeners are: $($gwListeners -join ', ')"
+    }
+} else { $gwIssues++; Doc 'WARN' 'gateway:scope' 'no bind ip:port parsed from the Caddyfile' }
+
+# (4) tailscale state / IP drift: the Caddyfile's IP must be assigned to THIS machine
+if (-not $gwIp) { Doc 'INFO' 'gateway:tailscale' 'skipped (no bind IP parsed)' }
+else {
+    $localIPs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+    if ($localIPs -contains $gwIp) {
+        Doc 'PASS' 'gateway:tailscale' "bind IP $gwIp is assigned to this machine"
+    } else {
+        $tsNow = @($localIPs | Where-Object { $_ -match '^100\.' })
+        if ($tsNow.Count -gt 0) {
+            $gwIssues++; Doc 'WARN' 'gateway:tailscale' "IP drift: Caddyfile says $gwIp, the machine now has $($tsNow -join ', ') - update the Caddyfile (site address AND bind line) + restart the gateway"
+        } else {
+            $gwDown = $true; $gwIssues++; Doc 'WARN' 'gateway:tailscale' "bind IP $gwIp not assigned and no 100.x address on this machine - tailscale down?"
+        }
+    }
+}
+
+# (5) the token file: present, sized, user+SYSTEM ACL - fingerprint only, never the value
+$gwTok = ''
+if (Test-Path $GwTokenFile) {
+    try { $gwTok = ([string](Get-Content $GwTokenFile -Raw)).Trim() } catch { }
+    if ($gwTok.Length -ge 20) {
+        $sha = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes($gwTok))
+        $fp = (([System.BitConverter]::ToString($sha)) -replace '-', '').Substring(0, 8).ToLower()
+        $aclNote = ''
+        try {
+            $acl = Get-Acl $GwTokenFile
+            # NB: rule.SecurityIdentifier.Value came back EMPTY on this box (the
+            # FileSystemAccessRule property adapter - verified 2026-12-14); the
+            # reliable route is translating each IdentityReference to a SID, with
+            # the account name as the fallback.
+            $sids = @()
+            foreach ($rule in $acl.Access) {
+                $sidStr = $null
+                try { $sidStr = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { }
+                if (-not $sidStr) { $sidStr = [string]$rule.IdentityReference }
+                if ($sidStr) { $sids += $sidStr }
+            }
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            $hasUser   = (($sids -contains $me.User.Value) -or ($sids -contains $me.Name))
+            $hasSystem = (($sids -contains 'S-1-5-18') -or ($sids -contains 'NT AUTHORITY\SYSTEM'))
+            if (-not $hasUser)   { $aclNote += ' - current user has no ACL rule' }
+            if (-not $hasSystem) { $aclNote += ' - SYSTEM has no ACL rule' }
+        } catch { $aclNote = " - ACL unreadable: $($_.Exception.Message)" }
+        if ($aclNote) { $gwIssues++; Doc 'WARN' 'gateway:token' "$($gwTok.Length) bytes, sha256:$fp...$aclNote" }
+        else { Doc 'PASS' 'gateway:token' "$($gwTok.Length) bytes, sha256:$fp..., user+SYSTEM acl" }
+    } else {
+        $gwIssues++; Doc 'WARN' 'gateway:token' "$GwTokenFile present but only $($gwTok.Length) chars (expected >= 20)"
+    }
+} else {
+    $gwIssues++; Doc 'WARN' 'gateway:token' "missing: $GwTokenFile (fail-closed: the gateway 401s every request without it)"
+}
+
+# (6) the 401/200 probes (the repo's verify.ps1 gauntlet, abbreviated): only meaningful
+#     with a listener on the bind IP; a 502/503 names the BACKEND, not the gateway.
+if (-not $gwIp -or ($gwListeners -notcontains $gwIp)) {
+    Doc 'INFO' 'gateway:probe' "skipped - no listener on $gwIp`:$gwPort"
+} else {
+    $gwUrl = "http://${gwIp}:${gwPort}/v1/models"
+    $rc = "$(curl.exe -s -m 10 -o NUL -w '%{http_code}' $gwUrl 2>$null)"
+    if ($rc -eq '401') { Doc 'PASS' 'gateway:probe' '401 without token (auth enforced)' }
+    else { $gwIssues++; Doc 'WARN' 'gateway:probe' "expected 401 without token, got HTTP $rc" }
+    if ($gwTok) {
+        $rc2 = "$(curl.exe -s -m 20 -o NUL -w '%{http_code}' -H "Authorization: Bearer $gwTok" $gwUrl 2>$null)"
+        switch ($rc2) {
+            '200' { Doc 'PASS' 'gateway:probe' '200 with the token (proxies to the backend)' }
+            '401' { $gwIssues++; Doc 'WARN' 'gateway:probe' '401 WITH the token file value - the token was rejected (rotated without a gateway restart?)' }
+            { $_ -in '502', '503', '504' } { $gwIssues++; Doc 'WARN' 'gateway:probe' "HTTP $rc2 from the gateway - the BACKEND (127.0.0.1:8081) is down/unavailable; the gateway itself answers" }
+            default { $gwIssues++; Doc 'WARN' 'gateway:probe' "with token: HTTP $rc2 (expected 200)" }
+        }
+    } else { Doc 'INFO' 'gateway:probe' 'with-token leg skipped (no token value)' }
+}
+
+# (7) caddy-startup.log: where a silent start crash traces (autostart appends caddy's
+#     stdout+stderr there) - surface its error lines.
+if (Test-Path $GwStartupLog) {
+    try {
+        $slTail = @(Get-Content $GwStartupLog -Tail 60 -ErrorAction Stop)
+        $slErrs = @($slTail | Where-Object { $_ -match '(?i)error|panic|fatal|forbidden|denied|refused' })
+        if ($slErrs.Count -gt 0) {
+            $gwIssues++; Doc 'WARN' 'gateway:startup-log' "$($slErrs.Count) error line(s) in the last 60 - last: $(($slErrs | Select-Object -Last 1))"
+        } else { Doc 'PASS' 'gateway:startup-log' "clean (no error lines in the last $($slTail.Count))" }
+    } catch { Doc 'WARN' 'gateway:startup-log' "unreadable: $($_.Exception.Message)" }
+} else { Doc 'INFO' 'gateway:startup-log' 'absent (no start recorded on this tree)' }
+
+# the composite verdict, in the plan's semantics (the exit code already carries it)
+$gwVerdict = if ($gwDown) { 'down' } elseif ($gwIssues -gt 0) { 'degraded' } else { 'working' }
+Doc 'INFO' 'gateway:verdict' "remote access: $gwVerdict - the backend (port 8081) is independent; gateway problems degrade the exit code, they never take it to DOWN"
 
 # ---------- disk headroom (M7 threshold) ----------
 $free = Get-FreeDiskGiB $Dir

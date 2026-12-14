@@ -36,6 +36,19 @@ header{display:flex;justify-content:space-between;align-items:flex-start;gap:16p
 .btns button:hover{color:var(--text);background:#333850}
 .btns button.flash{background:#3d4a70;color:var(--text)}
 
+/* ---------- remote access (Wave A) ---------- */
+.rlp{padding:8px 12px 9px}
+.rlh{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rlt{font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.4px}
+.gchip{padding:2px 10px;border-radius:6px;font-size:10px;font-weight:700;letter-spacing:.5px;
+  background:var(--hover);color:var(--muted);cursor:default}
+.rladdr{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+#gwRestart{margin-left:auto;font:inherit;font-size:11px;color:var(--muted);background:var(--hover);
+  border:1px solid var(--border);border-radius:6px;padding:3px 10px;cursor:pointer;transition:background .15s,color .15s}
+#gwRestart:hover{color:var(--text);background:#333850}
+#gwRestart.flash{background:#3d4a70;color:var(--text)}
+.rlsub{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.4;overflow-wrap:anywhere}
+
 /* ---------- chart grid ---------- */
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:11px}
 .cp{padding:8px 10px 6px;display:flex;flex-direction:column;min-width:0}
@@ -104,6 +117,16 @@ canvas.cv{width:100%;height:72px;display:block;cursor:crosshair}
     </div>
   </div>
 </header>
+
+<div class="panel rlp" id="gwPanel">
+  <div class="rlh">
+    <span class="rlt">REMOTE ACCESS</span>
+    <span class="gchip" id="gwChip" title="">···</span>
+    <span class="rladdr" id="gwAddr"></span>
+    <button id="gwRestart" title="validate the Caddyfile, restart caddy via autostart.vbs, then run the repo's verify.ps1">Restart gateway</button>
+  </div>
+  <div class="rlsub" id="gwSub">waiting for the first gateway probe&hellip;</div>
+</div>
 
 <div id="grid" class="grid"></div>
 
@@ -472,11 +495,47 @@ function renderCounts(S){
     '</strong>&nbsp;&nbsp;&nbsp;RAM alerts today: <strong>'+(ct.ramToday!=null?ct.ramToday:'-')+'</strong>';
 }
 
+/* ============ remote access (Wave A) ============ */
+var GWCHIP={working:['#1c6c4e','#e0fbef','WORKING'],degraded:['#926a14','#fef3cd','DEGRADED'],
+  down:['#962a30','#fee2e2','DOWN'],off:['#2a2e40','#98a0b4','OFF']};
+function gwFlag(v,okTxt,badTxt,unkTxt){
+  if(v===null||v===undefined) return unkTxt||'?';
+  return v?okTxt:badTxt;
+}
+function renderGateway(S){
+  var g=(S&&S.gateway)||null;
+  var chip=$('gwChip'), addr=$('gwAddr'), sub=$('gwSub');
+  if(!g||!g.verdict){
+    /* null until the worker's first gateway probe - never throw, render pending */
+    chip.textContent='PENDING'; chip.style.background='#2a2e40'; chip.style.color='#98a0b4';
+    chip.title='waiting for the first gateway probe';
+    addr.textContent='';
+    sub.textContent='waiting for the first gateway probe (worker slow cadence)';
+    return;
+  }
+  var cp=GWCHIP[g.verdict]||GWCHIP.off;
+  chip.textContent=cp[2]; chip.style.background=cp[0]; chip.style.color=cp[1];
+  chip.title=g.detail||cp[2];
+  addr.textContent=(g.ip?g.ip+':'+(g.port||8443):'');
+  var parts=[
+    'caddy '+gwFlag(g.caddyUp,'up','DOWN'),
+    'tailscale '+gwFlag(g.tailscaleUp,'up','DOWN'),
+    'token '+gwFlag(g.tokenOk,'ok','MISSING'),
+    'scope '+gwFlag(g.scopeOk,'tailscale-only','BROAD/WRONG'),
+    'backend '+gwFlag(g.backendOk,'ok','DOWN')];
+  if(g.ipDrift) parts.push('IP DRIFT');
+  sub.textContent=parts.join('  -  ')+(g.detail?('  |  '+g.detail):'');
+}
+$('gwRestart').addEventListener('click',function(){
+  cmd('restartGateway');
+  if(!WV||MOCK){ var b=$('gwRestart'); b.classList.add('flash'); setTimeout(function(){b.classList.remove('flash');},280); }
+});
+
 /* ============ state plumbing ============ */
 window.__S=null;
 function renderAll(){
   var S=window.__S;
-  renderHead(S); renderCounts(S); renderDaily(S);
+  renderHead(S); renderCounts(S); renderDaily(S); renderGateway(S);
   charts.forEach(drawChart);
   drawTimeline();
 }
@@ -542,6 +601,9 @@ function mockState(){
     act:{requests:2774, serving:4, queued:0, inFlight:0, lastRequestAgo:'4m ago'},
     counts:{gapToday:gap.length, ramToday:ramEv.length},
     kv:{backend:'basalt',modelLabel:'Qwen4-35B-A3B abliterated (NVFP4, uncensored)',kv:'int8',ctx:'1048576',resident:'auto'},
+    gateway:{verdict:'working',detail:'caddy up, tailscale up, token ok, bind 100.69.92.43:8443',
+      caddyUp:true,scopeOk:true,tokenOk:true,tailscaleUp:true,ipDrift:false,backendOk:true,
+      ip:'100.69.92.43',port:8443},
     samples:samples, gapEvents:gap, ramEvents:ramEv, daily:daily};
 }
 function vts(){ return new Date(vnow()*1000).toLocaleString('sv-SE'); }
@@ -567,11 +629,13 @@ function mockTick(S){
 
 if(MOCK){
   var MS=mockState();
-  // debug overrides for branch checks: ?mock=1&health=red&op=handoff&mode=strata
+  // debug overrides for branch checks: ?mock=1&health=red&op=handoff&mode=strata&gw=down
   if(QS.get('health')) MS.health=QS.get('health');
   if(QS.get('mode')) { MS.mode=QS.get('mode'); MS.backend=MS.mode==='strata'?'Strata':'Basalt'; }
   if(QS.get('op')) { MS.op={kind:QS.get('op')}; MS.opInfo={kind:QS.get('op'),direction:'ToStrata',
       phase:'strata engine load', lastLine:'llama_engine: offloading 40/96 expert tensors to CPU (cpu_offload=auto)', sinceAgo:'3m'}; }
+  if(QS.get('gw')) { MS.gateway.verdict=QS.get('gw'); MS.gateway.detail='(mock '+QS.get('gw')+' branch)'; }
+  if(QS.get('gw')==='pending') MS.gateway=null;
   window.__S=MS; renderAll();
   if(QS.get('hx')){ charts[0].mx=+QS.get('hx'); charts[0].my=40; drawChart(charts[0]); }
   if(QS.get('tx')) tlHover(+QS.get('tx'), +(QS.get('ty')||30));
@@ -579,7 +643,7 @@ if(MOCK){
 } else if(!WV){
   // plain browser without mock: graceful idle state
   $('hTitle').textContent='Basalt companion  -  waiting for state…';
-  renderHead({health:'green'}); renderCounts({}); charts.forEach(drawChart); drawTimeline();
+  renderHead({health:'green'}); renderCounts({}); renderGateway({}); charts.forEach(drawChart); drawTimeline();
 }
 })();
 </script>

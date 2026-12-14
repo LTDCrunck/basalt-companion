@@ -202,6 +202,10 @@ function Handle-Wv2Message($ev) {
             if (Test-Path $p) { Start-Process notepad.exe $p } else { Toast 'Basalt' 'No run-log for today yet.' 'Warning' }
         }
         'refresh' { Request-WorkerPoll; Push-Wv2State }
+        # Wave A (G4): the page's "Restart gateway" button. The recipe runs in a hidden
+        # runner (Start-GatewayRestart in tray.ps1) - validate -> kill -> autostart.vbs ->
+        # verify - so the STA thread never blocks; one corr GUID through the events.
+        'restartGateway' { try { Start-GatewayRestart 'web' } catch { Toast 'Gateway' "Could not start the gateway restart: $($_.Exception.Message)" 'Error' } }
     }
 }
 
@@ -291,6 +295,28 @@ function Get-Wv2State {
         $thermal = @{ gpuTempC = $script:thermal.gpuTempC; gpuPowerW = $script:thermal.gpuPowerW }
     }
 
+    # Wave A (G2): the composite remote-access verdict, projected by status.ps1 from the
+    # worker's slow-cadence gateway probe. $script:gatewayState is $null until the first
+    # probe (the companion starts before it) and stays null when the gateway module is
+    # absent - the page renders PENDING either way (web\CONTRACT.md). Property access on
+    # a hashtable tolerates missing keys; each component may legitimately be null.
+    $gw = $null
+    if ($script:gatewayState) {
+        $g = $script:gatewayState
+        $gw = @{
+            verdict     = $(if ($g.verdict) { [string]$g.verdict } else { $null })
+            detail      = $(if ($g.detail) { [string]$g.detail } else { $null })
+            caddyUp     = $(if ($null -ne $g.caddyUp) { [bool]$g.caddyUp } else { $null })
+            scopeOk     = $(if ($null -ne $g.scopeOk) { [bool]$g.scopeOk } else { $null })
+            tokenOk     = $(if ($null -ne $g.tokenOk) { [bool]$g.tokenOk } else { $null })
+            tailscaleUp = $(if ($null -ne $g.tailscaleUp) { [bool]$g.tailscaleUp } else { $null })
+            ipDrift     = $(if ($null -ne $g.ipDrift) { [bool]$g.ipDrift } else { $null })
+            backendOk   = $(if ($null -ne $g.backendOk) { [bool]$g.backendOk } else { $null })
+            ip          = $(if ($g.ip) { [string]$g.ip } else { $null })
+            port        = $(if ($null -ne $g.port) { [int]$g.port } else { $null })
+        }
+    }
+
     $act = $null
     if (-not $down -and $s.activity) {
         $srv = $null; $q = $null; $fl = $null
@@ -328,6 +354,7 @@ function Get-Wv2State {
         act       = $act
         counts    = @{ gapToday = [int]$script:gapToday; ramToday = [int]$script:ramToday }
         kv        = $kv
+        gateway   = $gw
         samples   = @($samples)
         gapEvents = @($script:gapEpoch)
         ramEvents = @($script:ramEpoch)

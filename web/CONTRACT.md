@@ -36,6 +36,12 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   "act":   { "requests": 2774, "serving": 4, "queued": 0, "inFlight": 0, "lastRequestAgo": "4m ago" },
   "counts": { "gapToday": 284, "ramToday": 0 },
   "kv":     { "backend": "basalt", "modelLabel": "Qwen4-35B-A3B abliterated (NVFP4, uncensored)", "kv": "int8", "ctx": "1048576", "resident": "auto" },
+  "gateway": {
+    "verdict": "working | degraded | down | off",
+    "detail": "caddy up, tailscale up, token ok, bind 100.69.92.43:8443",
+    "caddyUp": true, "scopeOk": true, "tokenOk": true, "tailscaleUp": true,
+    "ipDrift": false, "backendOk": true, "ip": "100.69.92.43", "port": 8443
+  },
   "samples": [
     { "ts": 1765584600, "decode": 240.3, "prefill": 450.2, "acc": 66.5, "hit": 93.4,
       "ram": 41.0, "ramTotal": 63.8, "vram": 14.2, "vramTotal": 15.9, "gpu": 0 }
@@ -56,6 +62,17 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   events (gap threshold is 50 ms decode stall; RAM = low/critical/conversation dropped).
 - `daily`: newest-first daily aggregates from `analytics\basalt-samples-YYYYMMDD.csv`
   (max of `gap_today` / `ram_today` per file). May be absent/empty on a fresh machine.
+- `gateway` (Wave A, 2026-12-14): the COMPOSITE remote-access verdict, projected by
+  `status.ps1` from the worker's slow-cadence probe (`modules\gateway.ps1`
+  `Get-GatewayStatus`). `verdict` = working (all up) / degraded (path up but token,
+  scope, IP-drift or backend off) / down (caddy or tailscale down) / off (Wave B S4:
+  caddy stopped deliberately). The boolean components (`caddyUp`, `scopeOk`, `tokenOk`,
+  `tailscaleUp`, `ipDrift`, `backendOk`) may each be null when the probe could not
+  determine them - render `?`, never assume. `detail` is the worker's human-readable
+  one-liner (carries NO token value - fingerprint/length only). `ip`/`port` are the
+  Caddyfile's bind address. **`gateway` is null until the first probe** (the companion
+  starts before it; also null if the gateway module is absent) - the page must render
+  the PENDING state and never throw.
 - `seq` monotonically increases; `ts` is host wall time.
 
 ## Page -> host (commands)
@@ -71,6 +88,7 @@ window.chrome.webview.postMessage({ type: 'cmd', cmd: 'openWeb' });
 | `openEngineLog`| open the active engine log in notepad        |
 | `openRunLog`   | open today's launcher run-log in notepad     |
 | `refresh`      | host pushes a fresh state message immediately|
+| `restartGateway`| run the gateway restart recipe (Wave A G4): `caddy validate` -> kill caddy -> `wscript.exe gateway\autostart.vbs` -> the repo's `scripts\verify.ps1`, in a HIDDEN runner (the STA thread never blocks; validate+verify take a few seconds). One correlation GUID through events.jsonl (`gateway.restart` -> `gateway.restart.result`/`.stuck`); the host toasts the outcome. If validate fails the runner does NOT kill caddy. |
 
 ## Visual language (must match the classic dashboard palette)
 
@@ -86,6 +104,12 @@ Font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI' fallback.
   status chip top-right with `healthWhy` as tooltip/subline, two meta lines
   (rates+mem line, activity line), a small button row (Web UI / Engine log / Run log /
   Analytics folder) using the cmd channel.
+- Remote access panel (Wave A): a slim panel directly under the header - "REMOTE ACCESS"
+  label + verdict chip (WORKING green #1c6c4e/#e0fbef, DEGRADED #926a14/#fef3cd, DOWN
+  #962a30/#fee2e2, OFF muted #2a2e40/#98a0b4, PENDING muted when `gateway` is null),
+  the bind address (ip:port), a "Restart gateway" button (cmd `restartGateway`), and the
+  worker's `detail` one-liner as the sub-line. Per-component flags (caddy/tailscale/
+  token/scope/ip-drift/backend) render as `?` when null.
 - 6 charts in 2 columns: decode (auto max), prefill (auto max), acceptance % (max 100),
   cache hit % (max 100, titled "expert cache hit" in strata mode), RAM GiB
   (max from samples `ramTotal`), VRAM GiB (max from samples `vramTotal`).

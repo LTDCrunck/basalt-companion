@@ -95,6 +95,44 @@ $script:pollTimer.Add_Tick({
         }
         # keep the worker's cadence in step with operations (2 s while one runs)
         try { if ($script:workerCtl) { $script:workerCtl['op'] = [bool]$script:op } } catch {}
+        # Wave A (G4): the gateway-restart runner writes gateway-restart-result.json and
+        # exits (fire-and-forget - the STA thread never blocks; the handoff pattern). One
+        # correlation GUID from gateway.restart through gateway.restart.result/.stuck.
+        # NB: this watch does NOT ride $script:op - the gateway is independent of the
+        # backend op (a handoff never touches caddy), so it must survive one.
+        if ($script:gwRestartCorr) {
+            try {
+                $grf = Join-Path $Dir 'gateway-restart-result.json'
+                $grElapsed = ((Get-Date) - $script:gwRestartT0).TotalSeconds
+                if ((Test-Path $grf) -and ((Get-Item $grf).LastWriteTime -ge $script:gwRestartT0.AddSeconds(-2))) {
+                    try {
+                        $gres = Get-Content $grf -Raw | ConvertFrom-Json
+                        if ($gres.ok) { Toast 'Gateway' "$($gres.message)" 'Info' } else { Toast 'Gateway' "$($gres.message)" 'Error' }
+                        Write-Event 'ui' 'gateway.restart.result' @{ ok = [bool]$gres.ok; stage = [string]$gres.stage; verifyExit = $(if ($null -ne $gres.verifyExit) { [int]$gres.verifyExit } else { $null }); message = [string]$gres.message } ([string]$script:gwRestartCorr)
+                    } catch { Toast 'Gateway' "Restart result unreadable: $($_.Exception.Message) - check caddy-startup.log" 'Error' }
+                    $script:gwRestartCorr = ''
+                    try { Remove-Item $grf -Force -ErrorAction SilentlyContinue } catch {}
+                } elseif ($grElapsed -gt 180) {
+                    Toast 'Gateway' 'No gateway-restart result after 3 min - check caddy-startup.log and the tray menu.' 'Error'
+                    Write-Event 'ui' 'gateway.restart.stuck' @{ elapsedSec = 180 } ([string]$script:gwRestartCorr)
+                    $script:gwRestartCorr = ''
+                }
+            } catch { Log-Throttled 'gateway restart watch' $_.Exception.Message }
+        }
+        # Wave A (G2): one toast per remote-access verdict TRANSITION (the worker emits
+        # the gateway.down/up events; this is the surface-side edge - the same one-toast-
+        # per-episode pattern as the health/burst toasts). The first observation only
+        # seeds the baseline (pending -> X stays silent).
+        try {
+            $gv = if ($script:gatewayState -and $script:gatewayState.verdict) { [string]$script:gatewayState.verdict } else { $null }
+            if ($gv -and $gv -ne $script:gwLastVerdict) {
+                if ($script:gwLastVerdict) {
+                    $gvKind = if ($gv -eq 'working') { 'Info' } else { 'Warning' }
+                    Toast 'Gateway' "Remote access: $script:gwLastVerdict -> $gv - $($script:gatewayState.detail)" $gvKind
+                }
+                $script:gwLastVerdict = $gv
+            }
+        } catch { Log-Throttled 'gateway verdict edge' $_.Exception.Message }
         # Each label pass gets its own catch: a failure degrades that one label, the
         # tick still completes.
         try { Update-MenuLabels } catch { Log-Throttled 'menu labels' $_.Exception.Message }
