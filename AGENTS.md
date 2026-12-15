@@ -131,10 +131,62 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        web\CONTRACT.md); page->host cmd channel:
                        openWeb/openAnalytics/openEngineLog/openRunLog/refresh/
                        restartGateway (+ the Wave B rotation/remote-toggle cmds)
+   voice-service.ps1    floating voice companion lifecycle (2026-12-15): spawn /
+                        adopt / health-probe / respawn / stop the voice sidecar
+                        (voice\server.py, port 8378) in the worker-host pattern -
+                        a healthy listener on the port is ADOPTED (no double
+                        spawn after a companion crash), a dead one is killed;
+                        the BLOCKING probing rides modules\voice-health.ps1 (own
+                        runspace); the UI poll tick only reads the shared
+                        ConcurrentDictionary + drives a 30 s respawn backoff;
+                        events voice.start/voice.stop (UI) + voice.up/voice.down
+                        (transition edges; the 'starting' phase is not a down
+                        episode)
+   voice-overlay.ps1    the floating assistant window: frameless topmost
+                        WebView2 (web\voice\index.html served by the sidecar on
+                        http://127.0.0.1:8378/), 400x600, rounded-corner region,
+                        drag via the control's mouse events (sender-resolved -
+                        the closure trap), geometry persistence under
+                        dashboardGeom.voice (default place: bottom-right of the
+                        primary via GetSystemMetrics - NOT Screen.PrimaryScreen,
+                        which returns null on this box's pwsh/.NET build),
+                        PermissionRequested->Allow (mic), health-gated navigate
+                        (20 s bound), page->host cmds hide/togglePin. Close =
+                        HIDE; disposal order: the WebView2 CONTROL is disposed
+                        BEFORE the form (the exit-time 'invalid COM object'
+                        hazard). Show-VoiceOverlay.
+   voice-health.ps1     NOT dot-sourced: the sidecar health probe loop (spawned
+                        by voice-service.ps1 like worker.ps1 is spawned by
+                        worker-host.ps1): ~4 s cadence, GET /health (2 s
+                        timeout), publishes up/detail/engineModel/fails into the
+                        shared dictionary; never spawns/kills (the UI module
+                        owns the process handle)
   web\                 index.html self-contained web dashboard (served via virtual
                        host app.basalt.local -> this folder; folder-scope only, no
                        host filesystem exposure); CONTRACT.md documents the host<->page
                        protocol; ?mock=1 previews standalone
+   web\voice\           the floating voice companion overlay page (index.html -
+                        a slimmed descendant of the Voice Playroom v16 page:
+                        AEC reference subtraction, soft AGC, VAD, streaming-STT
+                        chunks, clamped sentence-TTS scheduling, barge-in) + the
+                        VU meter + the pulsing cyberpunk globe + the conversation
+                        transcript. Served BY the sidecar (http://127.0.0.1:8378/),
+                        NOT by the virtual host. CONTRACT.md = the page<->sidecar
+                        <->host contract (endpoints, cmd channel, WebView2
+                        requirements, resource budget).
+   voice\               the voice sidecar (server.py - resident stdlib
+                        http.server on 127.0.0.1:8378: /stt-stream Nemotron
+                        streaming, /stt Parakeet fallback, /tts resident
+                        kokoro-sapi workers, /llm-stream SSE proxy to the engine
+                        on 8081 with the model resolved from /v1/models +
+                        state.json (never hardcoded), /screen-context future
+                        hook, /health, /voices, /client-log) + selftest.py (the
+                        TTS->STT closed loop used by the verify harness) +
+                        voice-service.log (the sidecar's stdout, rotated at
+                        >2 MB) + _tts-cache\ (gitignored)
+   models\stt\          STT model HARDLINKS (same C: volume as the playroom
+                        session - zero extra disk, gitignored): the Nemotron 3.5
+                        streaming int8 model + the Parakeet TDT v3 int8 model
   models.ps1           model-selector tables + Basalt/Strata selection logic +
                        60 s model-switch debounce ($ModelSwitchCooldownSec) (305)
   kv.ps1               KV presets, config writers (atomic; M12 pre-write validation:
@@ -203,6 +255,14 @@ doctor.ps1             M9 self-diagnostic (2026-12-13 wave 6): one read-only com
 test-webview2-probe.ps1 standalone check that lib\webview2\ loads + the Edge WebView2
                        runtime registry key is present (run before debugging wv2 issues;
                        doctor.ps1 absorbs these checks)
+ test-webview2-mic-probe.ps1 standalone proof that getUserMedia +
+                        AudioContext + ScriptProcessorNode work INSIDE the
+                        vendored WebView2 runtime (secure-context +
+                        PermissionRequested findings; 2026-12-15)
+ test-voice-overlay-window.ps1 standalone probe of the overlay window via the
+                        REAL modules (frameless/topmost/size/page-load/
+                        geometry-persist/events/win32-visible); runs inside
+                        verify-companion-voice.ps1
 lib\webview2\          vendored Microsoft.Web.WebView2 managed DLLs + WebView2Loader.dll
                        (README.txt has version + SHA256; Loader resolves via $env:PATH
                        prepended by dashboard-wv2.ps1 - DllImport probes PATH)
@@ -218,9 +278,9 @@ watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-write
                        it; committing it keeps a loose checkout whole)
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
-verify-companion-doctor.ps1 / verify-companion-gateway.ps1
-                       the six verification harnesses (75 + 39 + 7 + 67 + 30 + 146
-                       checks = 364); $PSScriptRoot-based paths with a fixed-path
+verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1
+                       the seven verification harnesses (75 + 39 + 7 + 67 + 30 + 146 + 43
+                       checks = 407); $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
                        %TEMP%\opencode. The binder harness (M11) pins the compiled-
@@ -271,6 +331,7 @@ free RAM), `C:\Basalt\logs\` (run-log + engine.log), `%LOCALAPPDATA%\Strata\laun
 - `-ShowDashboard` opens the dashboard at startup. Left-click tray = dashboard,
   right-click = menu. Single-instance mutex; a second start is a no-op.
 - Tray icon colour: green healthy / yellow degraded / red down.
+ - Voice companion: tray 'Voice companion' / start-voice-companion.cmd (-ShowVoiceOverlay) opens the floating overlay; the sidecar starts lazily on first open (see the voice companion section).
 - `pwsh -NoProfile -STA -File C:\Basalt\companion\doctor.ps1` (M9) - the
   read-only self-diagnostic; exit code = health (0 healthy / 1 degraded /
   2 down). Tray menu: 'Run doctor (self-diagnostic)'.
@@ -355,6 +416,9 @@ Per-token KV costs for the Qwen4 family (from `strata_control\qwen4_fit.py`, +12
 sparse-attention indexer on top): fp16 20480, int8/fp8 10560, k8v4 8160, q4_0 5760.
 The KV window derives per-1k-token costs from these; `Set-StrataKv` / `Set-BasaltKv`
 patch the respective configs, then `Restart-BackendForKv` reloads (basalt ~1-4 min).
+0.8.0 note: Basalt Qwen4/FN accept fp16/int8/nvfp4/k8v4/k8v5 (`q4_0` removed - it was
+nvfp4's old spelling); `/v1/models` `kv.supported` is the authoritative list and the
+fine-tune window offers nvfp4 since 2026-12-15.
 
 ## Analytics persistence
 
@@ -396,6 +460,11 @@ additive and a failed write only degrades to a Log-Throttled line. Tray menu:
 - companion.log rotates at >5 MB. Poll cadence adapts: 2 s while an operation
   (handoff/restart/stop) runs, 10 s idle; status timeout 2 s; nvidia-smi fallback cached
   10 s so fast-poll never spawn-storms.
+- run-basalt.ps1 (2026-12-15): every launcher phase logs to the run-log and a per-launch
+  transcript (logs\launcher-<date>-pid<N>.log); log writes and WMI calls are wrapped (EAP=Stop
+  used to kill hidden launchers silently); Stop-BasaltTree kills straggler port holders;
+  exit 2/78 with port 8081 still held = kill the holder and retry (3x) instead of a terminal
+  refusal. A hidden launcher that disappears is diagnosable after the fact.
 - Disk-space guard (M7, 2026-12-13): modules\disk.ps1 measures free space on the
   volume holding $Dir; below $script:DiskGuardMinGiB (10 GiB) an overrideable
   confirm gates the server-(re)start ENTRY points (Start-Handoff,
@@ -610,17 +679,17 @@ landed:
 
 ## Current status (2026-12-14)
 
-Engine **0.7.3 installed and running** (applied 2026-12-12 ~23:57; pre-update files kept
-as `serve.bak-0.7.2` / `docs.bak-0.7.2` / `tools.bak-0.7.2` / `bin\*.exe.bak-0.7.2`;
-`data\` untouched — byte-identical to the zip; version zips stored in `C:\Basalt`; full
-record in the RUNBOOK's "Upgraded to 0.7.3 on 2026-12-12"). Mode `basalt`; alias holder =
-the abliterated pack (models[0], per last-active tracking); both packs' local SHAs match
-published; state.json `engine.installed` self-healed to 0.7.3 on the 2026-12-13 restart.
-Companion runs from git and autostarts (Run key). The 2026-12-09 kanban chain landed as
-`063f994` + `d0c096d` (module split), `bc05851` (analytics CSVs), `9c6f092`
-(model-switch debounce); the 2026-12-13 hardening + fidelity pass landed as `bbe5682`
-(hardening + watchdog) and `846538d` (fidelity), both verification harnesses committed
-alongside. The 2026-12-13 UI-thread split + web dashboard (worker pipeline,
+Engine **0.8.0 installed and running** (applied 2026-12-15 ~20:32; pre-update files kept as
+`*.bak-0.7.3` incl. `data\`; version zips in `C:\Basalt`; full record in the RUNBOOK's
+"Upgraded to 0.8.0 on 2026-12-15"). Mode `basalt`; alias holder = the abliterated pack
+(models[0]); a FOURTH config entry is the STQ lane (alias "Qwen4-35B-A3B STQ", pack at
+E:\models\, 256K cap, NOT default). Config reviewed 2026-12-15: max-running 2 on both Qwen4
+entries, vram-reserve 1024, expert-profile-save -> qwen4exp-40x256.prof. Strata backup
+updated 2026-12-15 to 0.2.32 / control 0.1.82 and verified via test-handoff.ps1 (no
+rollback). Companion runs from git and autostarts (Run key). The 2026-12-09 kanban chain
+landed as `063f994` + `d0c096d` (module split), `bc05851` (analytics CSVs), `9c6f092`
+(model-switch debounce); the 2026-12-13 hardening + fidelity pass landed as `bbe5682` and
+`846538d`; the 2026-12-15 kv/ops updates follow. The 2026-12-13 UI-thread split + web dashboard (worker pipeline,
 recency-weighted health with a visible `healthWhy`, cached-bitmap charts, WebView2 with
 classic fallback, today-binned timeline, fire-and-forget toast) is the CURRENT tree:
 both harnesses green on it (30+34) and the live companion shows the web dashboard
@@ -677,6 +746,91 @@ watchdog-hidden.vbs instead - zero flash, same pattern as the autostart.
 The 2026-12-14 tailnet/gateway awareness Wave A (plan: `C:\Users\<user>\.opencode\plan\basalt-companion-gateway-2026-12-14.md`) landed the MUST tier - see the tailnet gateway awareness section above. modules\gateway.ps1 + the worker's ~60 s gateway probe + the status surfaces + the fire-and-forget gateway-restart action + the doctor gateway checks + the gateway events, built by two parallel ownWork build sessions (GA + GB) against a fixed interface contract and integrated by the lead. Harness suite now 75+39+67+7+30+71 (289), all green on the combined tree; the gateway restart recipe + the web Remote-access panel verified live (caddy bounced, verify.ps1 passed, WORKING + PENDING render). The Should tier (S1-S6) followed as Wave B.
 
 The 2026-12-14 tailnet/gateway awareness Wave B (Should tier) landed - see the tailnet gateway awareness section above. S1 access-log analytics + S2 tailnet peer visibility (the Wave A empty-peer trap resolved: `.Peer` is public-key-keyed, enumerate `.PSObject.Properties`) + S3 token rotation + S4 remote enable/disable (the `off` verdict, via a worker Ctl seam) + S5 the independent gateway-alert latch + S6 the handoff remote-in-flight heuristic, re-split BY LAYER (GC data / GD UI-action) against a fixed snapshot contract, built by two parallel ownWork sessions and integrated by the lead. Harness suite now 75+39+67+7+30+146 (364), all green on the combined tree.
+
+## Floating voice companion (2026-12-15)
+
+The user-facing "small assistant on the desktop": a compact frameless topmost
+WebView2 window (400x600, rounded corners, draggable, position persisted under
+state.json dashboardGeom.voice) showing the conversation transcript, a VU meter
+of the live mic while the user talks, and a pulsing cyberpunk wireframe globe
+(canvas 2D, amplitude-synced to the TTS playback envelope) while the assistant
+speaks. Opened from the tray ('Voice companion'), start-voice-companion.cmd
+(basalt-companion.ps1 -ShowVoiceOverlay), or the startup switch. Languages:
+EN + NL (per-stream STT language, per-language TTS voices).
+
+Architecture (three parts; the full contract lives in web\voice\CONTRACT.md):
+
+- voice\server.py - the resident voice sidecar on 127.0.0.1:8378 (8377 = the
+  playroom, 8081 = the engine invariant): streaming STT (Nemotron 3.5, 100 ms
+  float32 chunks, per-stream en/nl, 1.3 s tail pad), Parakeet offline fallback,
+  resident kokoro-sapi TTS workers (Phonon en+nl voices, cached by voice+text),
+  the /llm-stream SSE proxy to the engine (model resolved from /v1/models +
+  state.json, never hardcoded), the /screen-context future hook (PrintWindow
+  capture implemented via ctypes + a stdlib PNG encoder; OCR a documented stub
+  until a Windows.Media.Ocr binding exists) and /health. Stdlib + numpy +
+  sherpa-onnx only; the PowerShell side stays zero-dependency.
+- web\voice\index.html - the overlay page (served by the sidecar): a slimmed
+  descendant of the Voice Playroom v16 page - reference-subtraction AEC
+  (echoCancellation:false, AEC_DELAY 60 ms), soft AGC, 2-frame VAD confirm,
+  pre-roll ring, keep-dips, 700 ms consecutive-silence endpoint, barge-in with
+  echo content/time gates, incremental sentence splitting + clamped TTS
+  scheduling (startAt = max(nextSlot, currentTime + 0.02)) so speech overlaps
+  generation. VAD auto-listen is the default (the mic button mutes/unmutes);
+  the transcript persists to localStorage and feeds the LLM history (last 12).
+- modules\voice-service.ps1 + voice-health.ps1 + voice-overlay.ps1 - the
+  lifecycle (see Layout): spawn/adopt/respawn/stop, the blocking health probe in
+  its own runspace, and the window host.
+
+Ports + events + surfaces: the sidecar binds ONLY 8378 (the verify harness
+pins it). events.jsonl carries voice.start/voice.stop/voice.up/voice.down/
+voice.overlay. The tray menu carries 'Voice companion' / 'Hide voice overlay'
+/ 'Voice service: <state>'; the poll tick projects the service state
+(Update-VoiceServiceState). doctor.ps1 checks the voice domain (PASS/WARN/INFO
+only - the sidecar is optional until the first overlay open; gateway-style
+semantics: voice problems never take the exit code to DOWN).
+
+Resource budget (measured 2026-12-15, i7-13700K, CPU-only int8): sidecar idle
+~30 MB (boot ~0.1 s); models are LAZY - the first utterance loads Nemotron
+(~780 MB resident), the first sentence warms a per-language TTS worker (~200
+MB; ~1.4 s/sentence warm, ~3.1 s cold); the overlay renders only while visible
+(the globe's rAF pauses when the host window hides => zero CPU); the companion
+process itself ~330 MB with the overlay open. Latencies (engine-warm): STT
+warm chunk cycle ~36 ms per 0.1 s chunk, finish flush ~0.5 s; LLM first delta
+~220-500 ms; TTS closed-loop transcript scoring 6/6 words.
+
+Pitfalls found building it (all pinned by verify-companion-voice.ps1 /
+test-voice-overlay-window.ps1 / test-webview2-mic-probe.ps1):
+
+- getUserMedia needs a SECURE CONTEXT: navigator.mediaDevices is absent on
+  data: URLs; the overlay is served from http://127.0.0.1 (loopback is
+  potentially-trustworthy). The host must handle PermissionRequested -> Allow
+  or the mic request hangs. Windows mic privacy must allow desktop apps
+  (ConsentStore microphone = Allow on this box).
+- The WebView2 control's HWND must not die while its controller is live:
+  dispose the CONTROL before the form on close/exit, or an 'invalid COM
+  object'-class exception fires during the host's exit pump - when even a
+  registered ThreadException handler is too late (its runspace TLS context is
+  already cleared), so capture such exceptions with a COMPILED (C#) handler.
+- Screen.PrimaryScreen.WorkArea returns null on this box's pwsh/.NET build
+  (even after the form is shown) - use GetSystemMetrics for window placement.
+- A script block invoked as an event handler runs in a per-invocation child
+  scope: bare assignments die with the invocation - everything the tick/
+  message handlers touch is $script:-qualified (the AGENTS.md closure trap).
+- The TTS worker protocol's request() takes (text, voice, out) - swapping text
+  and voice synthesizes the VOICE NAME (the closed-loop selftest caught it:
+  the transcript read back 'Phonon Zoe').
+
+The 2026-12-15 floating voice companion landed (user-requested): the frameless
+topmost overlay window + the voice sidecar (streaming STT in, sentence-pipelined
+TTS out, LLM SSE proxy) + the lifecycle/health/overlay modules + the doctor
+checks + verify-companion-voice.ps1 (43 checks) + test-voice-overlay-window.ps1
++ test-webview2-mic-probe.ps1 (the mic-in-WebView2 proof). Harness suite now
+75+39+67+7+30+146+43 (407), all green. The interim user-reported issues (the
+exit-time COM dialog, the window placement) are root-caused, fixed and pinned
+by the window probe; measured footprint + latencies live in the voice companion
+section. The screen-context hook (active-window capture + OCR) and the desktop
+conversation surface are in place as designed - the transcript IS the desktop
+conversation surface; OCR waits on a Windows.Media.Ocr binding.
 
 ## Related
 

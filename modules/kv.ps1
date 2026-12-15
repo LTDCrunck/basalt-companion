@@ -55,7 +55,10 @@ function Get-KvInfo {
                  kv = $(if ($raw.PSObject.Properties['kv']) { [string]$raw.kv } else { '(engine default)' })
                  resident = $(if ($raw.PSObject.Properties['kv-resident']) { [string]$raw.'kv-resident' } else { 'auto' })
                  ctx = $(if ($raw.PSObject.Properties['max-context']) { [string]$raw.'max-context' } else { '(engine default)' })
-                 kvOptions = @('int8', 'fp16')
+                 # 0.8.0: Basalt Qwen4/FN accept fp16/int8/nvfp4/k8v4/k8v5 (q4_0 removed = nvfp4's old
+    # spelling); /v1/models kv.supported is the authoritative list. nvfp4 halves the KV
+    # footprint vs int8 - offered here since 2026-12-15.
+    kvOptions = @('int8', 'fp16', 'nvfp4')
                  costText = $null   # Basalt's engine-managed elastic KV: no published per-token table
                  cfgPath = "$BasaltDir\basalt_config.json"; entryModel = $entry.file }
     } catch { CLog "Get-KvInfo: $($_.Exception.Message)"; return $null }
