@@ -174,6 +174,30 @@ Check ((Near $cmpPo.localDailyEur (73.5*24.0/1000.0*0.34) 1e-3) -and (Near $cmpP
 Write-Host ''
 
 # ============================================================================
+Write-Host 'Test (v-bis): Get-DailyCostRows (per-day spend/save from the daily aggregates)'
+# golden: 100 Wh at 0.34/kWh = EUR 0.034 local; 0.5M completion tokens scaled by the
+# output share (total = 0.5/0.15 = 3.3333M) at Opus 5.5 $4/$20 x fx 0.85 = EUR 18.1333
+# cloud; saved = 18.0993. date/gaps/decodeAvg pass through.
+$dRows = @(
+    @{ date = '2026-12-15'; gaps = 10; decodeAvg = 240.0; energyWh = 100.0; tokOutM = 0.5 },
+    @{ date = '2026-12-14'; gaps = 5;  decodeAvg = 230.0; energyWh = $null; tokOutM = 0.5 },
+    @{ date = '2026-12-13'; gaps = 0;  decodeAvg = $null; energyWh = 50.0;  tokOutM = $null }
+)
+$dOut = Get-DailyCostRows $dRows $null $def
+Check ($dOut.Count -eq 3) 'every daily row gets a cost row'
+Check ((Near $dOut[0].localEur 0.034 1e-6) -and (Near $dOut[0].cloudEur 18.1333 1e-3) -and (Near $dOut[0].savedEur 18.0993 1e-3)) 'golden: local 0.034 / cloud 18.1333 / saved 18.0993'
+Check ([string]$dOut[0].date -eq '2026-12-15' -and $dOut[0].gaps -eq 10 -and (Near $dOut[0].decodeAvg 240.0 1e-9)) 'date/gaps/decodeAvg pass through'
+Check (($null -eq $dOut[1].localEur) -and ($null -eq $dOut[1].savedEur) -and (Near $dOut[1].cloudEur 18.1333 1e-3)) 'a day without energy data: local/saved null, cloud still computed'
+Check ((Near $dOut[2].localEur (50.0/1000.0*0.34) 1e-6) -and ($null -eq $dOut[2].cloudEur) -and ($null -eq $dOut[2].savedEur)) 'a day without token data: cloud/saved null, local computed'
+# an idle day (energy, zero tokens) -> saved is NEGATIVE (spent, no cloud work)
+$idle = Get-DailyCostRows @(@{ date = '2026-12-12'; gaps = 0; decodeAvg = $null; energyWh = 80.0; tokOutM = 0.0 }) $null $def
+Check ((Near $idle[0].cloudEur 0.0 1e-9) -and (Near $idle[0].savedEur (-80.0/1000.0*0.34) 1e-6)) 'an idle day: cloud 0, saved negative (the honest arithmetic)'
+# null rows are skipped, never throw
+$nullRows = Get-DailyCostRows @($null, @{ date = '2026-12-11'; gaps = 1; decodeAvg = $null; energyWh = 10.0; tokOutM = 0.1 }) $null $def
+Check ($nullRows.Count -eq 1) 'null rows are skipped'
+Write-Host ''
+
+# ============================================================================
 Write-Host 'Test (vi): state.json schema v3 (costCompare migration + validation)'
 # (a) a v2 file (no costCompare) migrates up: costCompare appears with the defaults
 @{ schemaVersion = 2; mode = 'basalt'; modeSince = $null; strataProfile = 'iq3_s-256k';
@@ -245,6 +269,26 @@ Check ((Near $aggCached.wh 0.28 0.005)) 'within 60 s the cached aggregation is r
 $script:costPowerAt = (Get-Date).AddSeconds(-61)
 $aggFresh = Get-CostPowerAgg
 Check ((Near $aggFresh.wh (200.0*10.0/3600.0) 0.005) -and (Near $aggFresh.avgW 200.0 0.01)) 'after the cache expires the file is re-read (0.56 Wh at 200 W)'
+# Get-DailyAgg: the per-day energy + completion-token integrations (2026-12-16
+# follow-up). Fixture: 4 rows at 10 s cadence, 100 W on every row (3 intervals =
+# 0.83 Wh), decode 100/100/NULL/100 (one 10 s interval of 100 t/s = 1000 tokens =
+# 0.001 M), gaps 7.
+$ydayDash = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd')
+$ydayIso  = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd')
+$ydayFile = Join-Path $TestRoot ("analytics\basalt-samples-" + (Get-Date).AddDays(-1).ToString('yyyyMMdd') + ".csv")
+$ydayRows = @(
+    "$ydayDash 10:00:00,basalt,M,100,450,66,93,40,63.8,14,15.9,0,7,60,100",
+    "$ydayDash 10:00:10,basalt,M,100,450,66,93,40,63.8,14,15.9,0,7,60,100",
+    "$ydayDash 10:00:20,basalt,M,,450,66,93,40,63.8,14,15.9,0,7,60,100",
+    "$ydayDash 10:00:30,basalt,M,100,450,66,93,40,63.8,14,15.9,0,7,60,100"
+)
+Set-Content -Path $ydayFile -Value ((@($hdr) + $ydayRows) -join "`r`n") -Encoding UTF8
+$aggDaily = Get-DailyAgg
+$dRow = @($aggDaily | Where-Object { $_.date -eq $ydayIso }) | Select-Object -First 1
+Check ($null -ne $dRow) 'Get-DailyAgg returns a row per daily CSV (the fixture day found)'
+Check ((Near $dRow.energyWh 0.83 0.005)) 'per-day energyWh = 0.83 (three 10 s intervals at 100 W)'
+Check ((Near $dRow.tokOutM 0.001 1e-6)) 'per-day tokOutM = 0.001 (one 10 s interval of 100 t/s; the null-decode row breaks the chain)'
+Check ((Near $dRow.decodeAvg 100.0 1e-9) -and $dRow.gaps -eq 7) 'decodeAvg/gaps keep their old meanings'
 Write-Host ''
 
 # ============================================================================
@@ -254,6 +298,7 @@ if (-not $html) { $html = Get-Content 'C:\Basalt\companion\web\index.html' -Raw 
 Check ($html -match 'id="costPanel"') 'index.html carries the cost panel'
 Check ($html -match 'setCloudModel' -and $html -match 'setCost') 'index.html sends the setCloudModel + setCost cmds'
 Check ($html -match 'renderCost' -and $html -match 'costModel') 'index.html renders the cost block + the model selector'
+Check ($html -match 'savedEur' -and $html -match 'spend ') 'index.html renders the per-day spend/save lines in the daily row'
 $contract = Get-Content (Join-Path (Split-Path $PSScriptRoot -Parent) 'web\CONTRACT.md') -Raw -ErrorAction SilentlyContinue
 if (-not $contract) { $contract = Get-Content 'C:\Basalt\companion\web\CONTRACT.md' -Raw }
 Check ($contract -match 'setCloudModel' -and $contract -match 'setCost') 'CONTRACT.md documents the two cmds'

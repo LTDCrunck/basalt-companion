@@ -450,11 +450,24 @@ function Get-Wv2State {
     # ~60 s cycle - the local fields then render '-' while the cloud side still works).
     # The live GPU wattage rides the existing 'thermal' field; nothing here does I/O.
     $cost = $null
+    $costSet = $null
     try {
         $costSet = Get-CostSettings $script:state
         $cost = Get-CostComparison $costSet $script:costPower
         if ($script:thermal -and $null -ne $script:thermal.gpuPowerW) { $cost.currentGpuW = [double]$script:thermal.gpuPowerW }
     } catch { Log-Throttled 'wv2 cost' $_.Exception.Message }
+
+    # Daily row, per-day spend/save (2026-12-16 user follow-up): the worker's raw
+    # daily aggregates (date/gaps/decodeAvg/energyWh/tokOutM) become the full per-day
+    # money rows via the PURE Get-DailyCostRows against the selected hosted model.
+    # Falls back to the raw rows when the composition fails (the page renders '-' per
+    # field - never throws). $costSet is shared with the headline comparison above.
+    $dailyOut = $null
+    try {
+        if ($script:dailyAgg -and @($script:dailyAgg).Count -gt 0) {
+            $dailyOut = Get-DailyCostRows $script:dailyAgg $null $costSet
+        }
+    } catch { Log-Throttled 'wv2 daily cost' $_.Exception.Message }
 
     $state = @{
         type = 'state'
@@ -488,7 +501,9 @@ function Get-Wv2State {
         samples   = @($samples)
         gapEvents = @($script:gapEpoch)
         ramEvents = @($script:ramEpoch)
-        daily     = @($script:dailyAgg)
+        # Daily row: the enriched per-day money rows when composed, the raw worker
+        # aggregates otherwise (2026-12-16; the page renders '-' per missing field).
+        daily     = $(if ($dailyOut) { $dailyOut } else { @($script:dailyAgg) })
         # Cost comparison (2026-12-16): null-safe - $null before the first successful
         # composition (the page renders its pending state and never throws).
         cost      = $cost

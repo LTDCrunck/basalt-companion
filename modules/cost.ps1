@@ -263,6 +263,58 @@ function Get-CostComparison($settings, $powerAgg) {
     }
 }
 
+# ---------- per-day spend/save from the daily aggregates ----------
+function Get-DailyCostRows($dailyRows, $model, $settings) {
+    # The user follow-up (2026-12-16): the DAILY - LAST 7 DAYS row must carry the
+    # same money story per day. Input rows are the worker's Get-DailyAgg aggregates
+    # (date/gaps/decodeAvg + energyWh/tokOutM - the daily CSV integrations); this
+    # turns them into EUR via the PURE composition:
+    #   localEur = that day's measured GPU energy at the kWh tariff
+    #   cloudEur = that day's estimated completion tokens scaled by the output-share
+    #              assumption (total volume = tokOut / (1 - mixInShare)) at the
+    #              selected model's per-1M rates, then x fx
+    #   savedEur = cloud - local (NEGATIVE on idle days: energy spent, no cloud work)
+    # date/gaps/decodeAvg pass through so the page renders one row per day. $null
+    # fields render '-'. Never throws. NB the hashtable trap: the rows arrive as
+    # hashtables from the snapshot, so every read goes through Get-CostAggField.
+    $set = $settings
+    if (-not $set) { $set = Get-CostSettings $null }
+    if (-not $model) { $model = Get-CostModelById ([string]$set.selectedModel) }
+    if (-not $model) { $model = $script:CloudModels[0] }
+    $mix = [double]$script:CostDefaults.mixInShare
+    $outShare = 1.0 - $mix
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($r in @($dailyRows)) {
+        if (-not $r) { continue }
+        $wh = Get-CostAggField $r 'energyWh'
+        $tok = Get-CostAggField $r 'tokOutM'
+        $localEur = $null; $cloudEur = $null; $savedEur = $null
+        if ($null -ne $wh) {
+            try { $localEur = [math]::Round([double]$wh / 1000.0 * [double]$set.kwhRateEur, 4) } catch { }
+        }
+        if ($null -ne $tok) {
+            try {
+                $totalM = [double]$tok / $outShare
+                $cloudEur = [math]::Round($totalM * ($mix * [double]$model.inUsd + $outShare * [double]$model.outUsd) * [double]$set.fxUsdEur, 4)
+            } catch { }
+        }
+        if ($null -ne $cloudEur -and $null -ne $localEur) { $savedEur = [math]::Round($cloudEur - $localEur, 4) }
+        $out.Add(@{
+            date      = Get-CostAggField $r 'date'
+            gaps      = Get-CostAggField $r 'gaps'
+            decodeAvg = Get-CostAggField $r 'decodeAvg'
+            energyWh  = $(if ($null -ne $wh) { [double]$wh } else { $null })
+            tokOutM   = $(if ($null -ne $tok) { [double]$tok } else { $null })
+            localEur  = $localEur
+            cloudEur  = $cloudEur
+            savedEur  = $savedEur
+        })
+    }
+    return ,$out.ToArray()   # the COMMA: a 1-element array unrolls to a bare object
+                             # through the pipeline (and .Count on it counts hashtable
+                             # KEYS); the comma forces the array through as one object.
+}
+
 # ---------- the classic-dashboard one-liner ----------
 function Get-CostHeadTxt {
     # One COMPACT phrase for the classic dashboard head (the web page gets the full

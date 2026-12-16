@@ -81,6 +81,15 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   events (gap threshold is 50 ms decode stall; RAM = low/critical/conversation dropped).
 - `daily`: newest-first daily aggregates from `analytics\basalt-samples-YYYYMMDD.csv`
   (max of `gap_today` / `ram_today` per file). May be absent/empty on a fresh machine.
+  Since 2026-12-16 each row also carries the per-day cost inputs: `energyWh` (that
+  day's gpu_power_w integration, gaps > 300 s not attributed) and `tokOutM` (estimated
+  completion tokens: SUM decode_tPS x interval while the decode cell is present, same
+  300 s cap). The host then composes the money via `modules\cost.ps1`
+  Get-DailyCostRows and pushes the ENRICHED rows: `localEur` (energy x the kWh tariff),
+  `cloudEur` (that day's estimated total volume = tokOutM / (1 - mixInShare) at the
+  selected model's per-1M rates x fx) and `savedEur` (cloud - local; NEGATIVE on idle
+  days). The daily cells render "spend EUR X" + a green/red "save EUR Y" line; the
+  cloud equivalent rides the cell tooltip. Null fields render `-`, never 0.
 - `gateway` (Wave A, 2026-12-14): the COMPOSITE remote-access verdict, projected by
   `status.ps1` from the worker's slow-cadence probe (`modules\gateway.ps1`
   `Get-GatewayStatus`). `verdict` = working (all up) / degraded (path up but token,
@@ -209,7 +218,10 @@ Font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI' fallback.
 - Timeline: TODAY (00:00..now) hourly density bins for gap events (red #f45252) and a
   second row for RAM events (darkred #be262a); hover a bin -> "N gaps, first/last HH:MM".
   Header shows "decode-gap warnings today: N   RAM alerts today: M" + legend.
-- Daily row: up to 7 days of `daily[]` as small sparkline-ish bars (gaps) with date labels.
+- Daily row: up to 7 days of `daily[]` as small sparkline-ish bars (gaps) with date
+  labels; since 2026-12-16 each cell also carries "spend EUR X" (that day's local GPU
+  energy cost) + a green/red "save EUR Y" line (saved vs the selected hosted model),
+  with the cloud equivalent in the cell tooltip.
 - `op != null`: header switches to the op banner (like the classic head's handoff branch).
 - Page must degrade gracefully when `window.chrome` is absent: with `?mock=1` generate a
   realistic synthetic feed (same shapes as above, ~90 synthetic gap events with two

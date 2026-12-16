@@ -809,16 +809,27 @@ function Sync-GatewayWanted {
     if ($null -ne $wv) { $script:GatewayWanted = [bool]$wv }
 }
 
-# ---------- daily analytics aggregates (for the web sparklines) ----------
+# ---------- daily analytics aggregates (for the web sparklines + the cost row) ----------
 # One row per retained daily CSV, newest first: gaps = the last gap_today cell (the
 # counter is monotone within a day), decodeAvg = mean of the non-empty decode_tps cells.
 # Streamed line-by-line; recomputed at most every 30 min (worker thread only).
+# 2026-12-16 user follow-up: each row ALSO carries the per-day cost-comparison inputs -
+#   energyWh  = the gpu_power_w integration (Get-GpuEnergyFromSamples, the same method
+#               as the headline number; gaps > 300 s not attributed)
+#   tokOutM   = estimated completion tokens: SUM decode_tPS x interval over consecutive
+#               observations while the decode cell is present (decode is non-null only
+#               while the engine is in flight), same 300 s gap cap. The UI turns these
+#               into EUR per day (modules\cost.ps1 Get-DailyCostRows) against the
+#               selected hosted model - the in-memory window (~67 min) cannot see a
+#               whole day, the daily CSV is the truth.
 function Get-DailyAgg {
     try {
         $out = @()
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
         $files = @(Get-ChildItem $AnalyticsDir -Filter 'basalt-samples-*.csv' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 7)
         foreach ($f in $files) {
             $gaps = $null; $decSum = 0.0; $decN = 0
+            $daySamples = New-Object System.Collections.Generic.List[object]
             $lines = [System.IO.File]::ReadAllLines($f.FullName)
             foreach ($ln in $lines) {
                 if ($ln -like 'ts,*') { continue }   # header row - not data
@@ -826,12 +837,32 @@ function Get-DailyAgg {
                 if ($c.Length -lt 13) { continue }
                 if ($c[3]) { $decSum += [double]$c[3]; $decN++ }
                 if ($c[12] -ne '') { $gaps = [int]$c[12] }
+                $ts = $null
+                try { $ts = [datetime]::ParseExact($c[0], 'yyyy-MM-dd HH:mm:ss', $inv) } catch { continue }
+                $dec = $null
+                if ($c.Length -ge 15 -and $c[3]) { try { $dec = [double]$c[3] } catch { $dec = $null } }
+                $pw = $null
+                if ($c.Length -ge 15 -and $c[14]) { try { $pw = [double]$c[14] } catch { $pw = $null } }
+                $daySamples.Add([PSCustomObject]@{ tsE = [DateTimeOffset]::new($ts).ToUnixTimeSeconds(); gpuPowerW = $pw; decode = $dec })
+            }
+            $energy = Get-GpuEnergyFromSamples $daySamples.ToArray()
+            $tok = 0.0
+            $prevTs = -1.0; $prevDec = -1.0
+            foreach ($s in $daySamples) {
+                if ($null -eq $s.decode) { $prevTs = -1.0; continue }
+                if ($prevTs -ge 0) {
+                    $dt = $s.tsE - $prevTs
+                    if ($dt -gt 0 -and $dt -le 300) { $tok += $prevDec * $dt }
+                }
+                $prevTs = $s.tsE; $prevDec = [double]$s.decode
             }
             $d = $f.BaseName -replace '^basalt-samples-', ''
             $out += @{
                 date      = ('{0}-{1}-{2}' -f $d.Substring(0,4), $d.Substring(4,2), $d.Substring(6,2))
                 gaps      = $gaps
                 decodeAvg = $(if ($decN -gt 0) { [math]::Round($decSum / $decN, 1) } else { $null })
+                energyWh  = $energy.wh
+                tokOutM   = $(if ($daySamples.Count -gt 0) { [math]::Round($tok / 1e6, 3) } else { $null })
             }
         }
         return $out

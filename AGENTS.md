@@ -721,6 +721,11 @@ landed:
   `%LOCALAPPDATA%\Strata`. This is a single-machine tool, not portable.
 - `companion.log` rotates at >5 MB (kept as .1/.2/.3, pruned); `handoff.log` is still
   append-only and small.
+- **A 1-element array returned from a function UNROLLS to a bare object** through the
+  pipeline - and `.Count` on a hashtable counts its KEYS (the cost harness caught it:
+  a 1-row daily result reported Count 8 = the hashtable key count). Return `,$array`
+  (the comma operator) when callers need the array shape; `@($x)` on the consumer
+  side re-wraps a bare object safely (the production @() patterns already do).
 - **Get-Acl's FileSystemAccessRule adapter is BROKEN inside a `[powershell]::Create()`
   runspace** (the worker's context, worker-host.ps1): `.Access` returns rules with a
   NULL IdentityReference and blank AccessControlType/FileSystemRights (verified
@@ -1064,14 +1069,25 @@ default kWh tariff.
   Get-CostComparison reads it through Get-CostAggField (dictionary indexer first,
   property surface for the PSCustomObject shape). Same family as the @($list)
   trap in Pitfalls.
-- verify-companion-cost.ps1 (53 checks): table sanity + provider coverage,
+- **Per-day spend/save (2026-12-16 follow-up)**: the DAILY - LAST 7 DAYS row carries
+  the same money story per day. The worker's Get-DailyAgg now also integrates each
+  day's gpu_power_w (energyWh) + estimated completion tokens (tokOutM = SUM decode_tPS
+  x interval while the decode cell is present - decode is non-null only in flight -
+  same 300 s cap); Get-DailyCostRows (pure) turns them into localEur / cloudEur
+  (tokOutM / (1 - mixInShare) at the selected model's rates) / savedEur per day, and
+  the page renders "spend EUR X" + a green/red "save EUR Y" per cell (cloud
+  equivalent in the tooltip; days older than the M10 power column show "spend -",
+  idle days a NEGATIVE save - the honest arithmetic).
+- verify-companion-cost.ps1 (65 checks): table sanity + provider coverage,
   settings normalization (garbage/out-of-range -> defaults), the cost + energy +
-  composition goldens (Opus 5.5 @ 20M tok/day = $128 = EUR 108.80 at fx 0.85),
-  schema v3 migration, the worker CSV column contract + the 60 s cache, and the
+  composition + per-day-row goldens (Opus 5.5 @ 20M tok/day = $128 = EUR 108.80 at
+  fx 0.85; a 0.5M-completion day = EUR 18.1333 cloud), schema v3 migration, the
+  worker CSV column contract + the 60 s cache + Get-DailyAgg fixtures, and the
   page/contract pins. CI runs it (and the voice harness) now.
 
-Harness suite now 75+39+67+7+30+146+127+53 (544), all green on the combined tree;
-the web panel verified live against the mock feed (browser render, no errors).
+Harness suite now 75+39+67+7+30+146+127+65 (556), all green on the combined tree;
+the web panel + the per-day row verified live against the mock feed AND the real
+companion (browser render + screen capture, no errors).
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
