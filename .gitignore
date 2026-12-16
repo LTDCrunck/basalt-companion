@@ -21,3 +21,5 @@ events.jsonl*
 models/
 voice/_tts-cache/
 voice/voice-service.log*
+# OpenChamber agent workspace (screenshots etc. - tool artifacts, not repo content)
+.openchamber/

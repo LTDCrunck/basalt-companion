@@ -733,7 +733,12 @@ function Update-DashboardHead {
         $accTxt = if ($s.last_timings.draft_n -gt 0) { 'acc ' + (FmtNum (100.0 * [double]$s.last_timings.draft_n_accepted / [double]$s.last_timings.draft_n)) + '%' } else { 'acc -' }
         $expertTxt = if ($null -ne $script:expertHit) { 'expert cache ' + (FmtNum $script:expertHit) + '%' } else { '' }
         $script:lblHead1.Text = "Strata $($s.model)  -  handoff on port 8081  -  $(if ($s.loaded) { 'loaded' } else { 'not loaded' })"
-        $script:lblHead2.Text = "$loadTxt  -  $ppTxt  -  $accTxt  -  $(Get-MemTxt)  $expertTxt"
+        # Cost comparison (2026-12-16): the compact cloud-vs-local phrase (the web
+        # panel carries the full comparison + the model selector). '' until composable
+        # (the try/catch also covers a harness/tree where cost.ps1 was not sourced).
+        $costTxt = ''
+        try { $costTxt = Get-CostHeadTxt } catch { $costTxt = '' }
+        $script:lblHead2.Text = "$loadTxt  -  $ppTxt  -  $accTxt  -  $(Get-MemTxt)  $expertTxt$(if ($costTxt) { "  -  $costTxt" } else { '' })"
         $inFlight = 0
         if ($s.activity -and $s.activity.PSObject.Properties['in_flight']) { $inFlight = [int]$s.activity.in_flight }
         $serving = 0
@@ -750,7 +755,10 @@ function Update-DashboardHead {
     $hitTxt = if ($script:lastDone -and $null -ne $script:lastDone.hit) { 'cache hit ' + (FmtNum $script:lastDone.hit) + '%' } else { 'cache hit -' }
     $expertTxt = if ($null -ne $script:expertHit) { 'expert cache ' + (FmtNum $script:expertHit) + '%' } else { '' }
     $script:lblHead1.Text = "Basalt $($s.engine)  -  $($s.model)  -  $(if ($s.loaded) { 'loaded' } else { 'not loaded' })"
-    $script:lblHead2.Text = "$loadTxt  -  $ppTxt  -  $accTxt  -  $hitTxt  -  $(Get-MemTxt)  $expertTxt"
+    # Cost comparison (2026-12-16): same guarded compact phrase as the strata branch.
+    $costTxt = ''
+    try { $costTxt = Get-CostHeadTxt } catch { $costTxt = '' }
+    $script:lblHead2.Text = "$loadTxt  -  $ppTxt  -  $accTxt  -  $hitTxt  -  $(Get-MemTxt)  $expertTxt$(if ($costTxt) { "  -  $costTxt" } else { '' })"
     $why = if ($script:healthWhy) { "  -  $($script:healthWhy)" } else { '' }
     $script:lblHead3.Text = "requests $($s.activity.requests)  -  last request $(Format-Ago $s.activity.last_request_at)  -  serving $($s.concurrency.serving), queued $($s.concurrency.queued)  -  gaps today $($script:gapToday)  -  RAM alerts $($script:ramToday)  -  $(Get-GatewayHeadTxt)$why"
 }

@@ -8,6 +8,8 @@
 #   pwsh -NoProfile -STA -File verify-companion-fidelity.ps1
 #   pwsh -NoProfile -STA -File verify-companion-doctor.ps1
 #   pwsh -NoProfile -STA -File verify-companion-gateway.ps1
+#   pwsh -NoProfile -STA -File verify-companion-voice.ps1
+#   pwsh -NoProfile -STA -File verify-companion-cost.ps1
 name: verify
 on:
   push:
@@ -47,3 +49,11 @@ jobs:
       - name: Gateway harness (Wave A composite-verdict / Caddyfile-parse fixtures)
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-gateway.ps1"
+
+      - name: Voice harness (sidecar lifecycle + overlay window + ov2/ov3 contract)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-voice.ps1"
+
+      - name: Cost harness (cloud-vs-local comparison goldens + schema v3 migration)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-cost.ps1"

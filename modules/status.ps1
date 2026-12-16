@@ -23,6 +23,11 @@
 #       re-alert, $null when the verdict recovers). status.ps1 PROJECTS it only -
 #       the TOAST is timers.ps1's (GD reconciliation 2026-12-14: it toasts the
 #       edge with its own change-detection).
+#
+# Cost comparison (2026-12-16): $script:costPower - the worker's today-GPU-energy
+# integration from the analytics CSV (@{ rows; powerN; wh; coveredHours; avgW };
+# $null until the first ~60 s cycle). dashboard-wv2.ps1 composes the full
+# cloud-vs-local comparison from it + state.json (modules\cost.ps1 pure functions).
 
 # ---------- gateway/tailnet display state (Wave A G1; written ONLY by Update-FromSnapshot) ----------
 $script:gatewayState = $null
@@ -32,6 +37,10 @@ $script:gatewayState = $null
 $script:gatewayAccess = $null   # S1/S6: remoteToday/localToday/unauth401/lastRemoteAgo/remoteInFlight
 $script:gatewayPeers  = $null   # S2: @(@{ dnsName; online; lastSeen })
 $script:gatewayAlert  = $null   # S5: the persistent gateway-alert message ($null = none)
+# Cost comparison (2026-12-16): the worker's today-GPU-energy integration
+# (@{ rows; powerN; wh; coveredHours; avgW }), written ONLY by Update-FromSnapshot.
+# $null until the worker's first ~60 s cycle - the dashboard renders '-' until then.
+$script:costPower = $null
 
 # ---------- RAM/VRAM/GPU phrase (dashboard head + tray tooltip), from snapshot fields ----------
 function Get-MemTxt {
@@ -125,6 +134,10 @@ function Update-FromSnapshot($snap) {
         # 2026-12-14: timers.ps1 toasts the gatewayAlert edge with its own
         # change-detection; a toast here double-fired every episode).
         $script:gatewayAlert = $snap.gatewayAlert
+        # Cost comparison (2026-12-16): the worker's today-GPU-energy integration.
+        # Same unconditional-assign discipline (a missing key projects $null - the
+        # pre-first-cycle window and the legacy-shape tolerance).
+        $script:costPower = $snap.costPower
         $script:serveTreeCount = [int]$snap.serveTreeCount
         $script:launcherCount = [int]$snap.launcherCount
         if ($snap.engineLog) { $script:engineLog = [string]$snap.engineLog }

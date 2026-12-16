@@ -184,14 +184,14 @@ Write-Host 'Test (v): state schema versioning, migration, validation, daily snap
 @{ mode = 'basalt'; modeSince = $null; strataProfile = 'iq3_s-256k'; basaltAliasHolder = ''; lastActiveModel = '' } |
     ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile
 $stV1 = Load-State
-Check ($stV1.schemaVersion -eq 2) 'v1 file (no schemaVersion) migrates to schemaVersion 2'
+Check ($stV1.schemaVersion -eq 3) 'v1 file (no schemaVersion) migrates to schemaVersion 3'
 Check ($stV1.mode -eq 'basalt' -and $stV1.strataProfile -eq 'iq3_s-256k') 'migration preserves existing values'
 Check ((Test-StateSchema $stV1).Count -eq 0) 'migrated v1 state passes schema validation'
 # (b) structurally valid but schema-invalid JSON -> .bad copy + reseed (same path as corrupt)
 '{"mode": 42, "engine": "not-an-object"}' | Set-Content -Path $StateFile -NoNewline
 $stBad = Load-State
 Check ($stBad.mode -eq 'basalt') 'schema-invalid state (mode=42) reseeds with mode=basalt'
-Check ($stBad.schemaVersion -eq 2) 'reseed carries schemaVersion 2'
+Check ($stBad.schemaVersion -eq 3) 'reseed carries schemaVersion 3'
 $badV = @(Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue)
 Check (($badV | Where-Object { (Get-Content $_.FullName -Raw) -match '"mode": 42' }).Count -ge 1) 'the schema-invalid content was kept as a .bad copy'
 # (c) Save-State keeps ONE daily snapshot per day (state.json.daily-<yyyyMMdd>), 7 newest kept

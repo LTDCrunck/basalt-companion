@@ -44,7 +44,10 @@
 #           $null until the first peer probe or on probe failure),
 #   gatewayAlert(string|$null - Wave B S5: the persistent gateway-alert message;
 #           one message per down/degraded episode sustained past the sustain
-#           gate, re-alerting every AlertRealertMin, cleared on recovery)
+#           gate, re-alerting every AlertRealertMin, cleared on recovery),
+#   costPower($null|hashtable - cost comparison 2026-12-16: @{ rows; powerN; wh;
+#           coveredHours; avgW } - today's GPU-energy integration from the analytics
+#           CSV; $null until the first ~60 s cycle or on read failure)
 
 param([object]$Ctl, [object]$Queue, [hashtable]$Cfg)
 $ErrorActionPreference = 'Continue'
@@ -111,14 +114,16 @@ function Log-Throttled([string]$tag, [string]$msg) {
 }
 
 # ---------- shared logic, dot-sourced into THIS (worker) scope ----------
-# analytics.ps1, process-tree.ps1, events.ps1 and gateway.ps1 carry no load-time side
-# effects that matter here: analytics defines $AnalyticsDir from $Dir (set above) and
-# Write-AnalyticsSample, which reads $script:mode / $script:statusOk / $script:status /
-# $script:gapToday - all of them exist in this scope below. process-tree provides
-# Get-ServeRoots / Get-LauncherRoots (their Stop-*/Start-* halves are never called from
-# this runspace). events.ps1 (M5) provides Write-Event -> events.jsonl. gateway.ps1
-# (Wave A G1+G6, 2026-12-14) provides Get-GatewayStatus + the probe helpers; its path
-# defaults only fill what the $Cfg seam above did not set.
+# analytics.ps1, process-tree.ps1, events.ps1, gateway.ps1 and cost.ps1 carry no
+# load-time side effects that matter here: analytics defines $AnalyticsDir from $Dir
+# (set above) and Write-AnalyticsSample, which reads $script:mode / $script:statusOk /
+# $script:status / $script:gapToday - all of them exist in this scope below.
+# process-tree provides Get-ServeRoots / Get-LauncherRoots (their Stop-*/Start-* halves
+# are never called from this runspace). events.ps1 (M5) provides Write-Event ->
+# events.jsonl. gateway.ps1 (Wave A G1+G6, 2026-12-14) provides Get-GatewayStatus +
+# the probe helpers; its path defaults only fill what the $Cfg seam above did not set.
+# cost.ps1 (2026-12-16) provides the pure cost-comparison functions; the worker uses
+# Get-GpuEnergyFromSamples for the daily GPU-energy integration only.
 $script:mode       = [string]$Cfg.Mode
 $script:statusOk   = $false
 $script:status     = $null
@@ -127,6 +132,7 @@ $script:gapToday   = 0
 . "$ModulesDir\process-tree.ps1"
 . "$ModulesDir\events.ps1"
 . "$ModulesDir\gateway.ps1"
+. "$ModulesDir\cost.ps1"
 WLog "worker started (pid $PID, own runspace, mode=$($script:mode))"
 
 # ---------- sampling / telemetry state (worker-owned) ----------
@@ -187,6 +193,15 @@ $script:gwAlertEpisode  = $false
 $script:gwAlertSince    = $null
 $script:gwAlertLastFire = $null
 $script:gwAlertFired    = $false
+# Cost comparison (2026-12-16): the worker owns the ONLY full-day power measurement -
+# the in-memory sample window is ~67 min, the analytics CSV is the day. Get-CostPowerAgg
+# integrates today's gpu_power_w column on the ~60 s slow cadence (60 s cache inside);
+# the result rides every snapshot as 'costPower' ($null until the first cycle - the
+# same null-until-first-probe contract as the gateway fields). The UI (status.ps1 ->
+# dashboard-wv2.ps1) composes the cloud-side numbers from state.json + modules\cost.ps1;
+# the worker never needs the cost settings (it only measures).
+$script:costPowerAgg = $null
+$script:costPowerAt  = [datetime]::MinValue
 
 # ---------- RAM/VRAM/GPU from the OS (only when the status JSON lacks the machine block) ----------
 function Get-MemFallback {
@@ -823,6 +838,44 @@ function Get-DailyAgg {
     } catch { Log-Throttled 'daily-agg' $_.Exception.Message; return $script:dailyAgg }
 }
 
+# ---------- cost comparison: today's GPU-energy integration (2026-12-16) ----------
+# Reads TODAY's analytics CSV (column contract: ts = 0, gpu_power_w = 14 - the M10
+# columns appended AFTER gap_today, so index-based readers keep working) and integrates
+# power into energy with Get-GpuEnergyFromSamples (modules\cost.ps1, pure). 60 s cache
+# inside; called from the ~60 s slow-cadence branch only. Rows without a power cell
+# (engine down / GPU-less host) leave wh/avgW $null - the page renders '-'. The
+# $script:costPowerAgg result rides every snapshot as 'costPower'; the UI composes the
+# rest (cloud side + savings) from state.json - the worker never needs the settings.
+function Get-CostPowerAgg {
+    try {
+        $now = Get-Date
+        if ($script:costPowerAgg -and (($now - $script:costPowerAt).TotalSeconds -lt 60)) { return $script:costPowerAgg }
+        $agg = @{ rows = 0; powerN = 0; wh = $null; coveredHours = $null; avgW = $null }
+        $file = Join-Path $AnalyticsDir ("basalt-samples-" + $now.ToString('yyyyMMdd') + ".csv")
+        if (Test-Path $file) {
+            $samples = New-Object System.Collections.Generic.List[object]
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
+            foreach ($ln in [System.IO.File]::ReadAllLines($file)) {
+                if ($ln -like 'ts,*' -or -not $ln) { continue }   # header row / blank - not data
+                $c = $ln.Split(',')
+                if ($c.Length -lt 15) { continue }
+                $ts = $null
+                try { $ts = [datetime]::ParseExact($c[0], 'yyyy-MM-dd HH:mm:ss', $inv) } catch { continue }
+                $w = $null
+                if ($c[14]) { try { $w = [double]$c[14] } catch { $w = $null } }
+                $samples.Add([PSCustomObject]@{ tsE = [DateTimeOffset]::new($ts).ToUnixTimeSeconds(); gpuPowerW = $w })
+            }
+            $agg = Get-GpuEnergyFromSamples $samples.ToArray()
+        }
+        $script:costPowerAgg = $agg
+        $script:costPowerAt  = $now
+        return $agg
+    } catch {
+        Log-Throttled 'cost-power' $_.Exception.Message
+        return $script:costPowerAgg
+    }
+}
+
 # ---------- main loop ----------
 function Get-Ctl($k) {
     # ConcurrentDictionary's indexer THROWS KeyNotFoundException on a missing key (unlike
@@ -871,6 +924,10 @@ while ($true) {
             $script:gatewayPeers = Get-TailscalePeers
             # S1: the access-log tail + the S6 engine/proxied delta inputs
             Read-GatewayAccessLog
+            # Cost comparison (2026-12-16): today's GPU-energy integration from the
+            # analytics CSV (60 s cache inside the function); rides the snapshots as
+            # 'costPower' until the next cycle refreshes it.
+            $script:costPowerAgg = Get-CostPowerAgg
         }
 
         $serveCount = 0; $launchCount = 0
@@ -908,6 +965,7 @@ while ($true) {
             gatewayAccess = (Get-GatewayAccessSnapshot)   # Wave B S1/S6: $null before the first cycle
             gatewayPeers = $script:gatewayPeers           # Wave B S2: $null until the first peer probe
             gatewayAlert = $script:gatewayAlert           # Wave B S5: persistent message, $null = none
+            costPower = $script:costPowerAgg              # cost comparison (2026-12-16): today's GPU-energy integration, $null until the first ~60 s cycle
         }
         if ($Queue.Count -gt 40) { $Queue.Clear() }   # UI stopped draining - never grow unbounded
         $Queue.Enqueue($snap)

@@ -53,6 +53,30 @@ header{display:flex;justify-content:space-between;align-items:flex-start;gap:16p
 #gwStats:empty{display:none}
 #gwStats.alert{color:var(--amber)}
 
+/* ---------- cloud vs local cost (2026-12-16) ---------- */
+.clp{padding:8px 12px 9px}
+.clh{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.clt{font-size:10px;font-weight:700;color:var(--muted);letter-spacing:.4px}
+.cls{font:inherit;font-size:11.5px;color:var(--text);background:var(--hover);
+  border:1px solid var(--border);border-radius:6px;padding:3px 7px;max-width:420px;
+  margin-left:auto;cursor:pointer}
+.cls:focus{outline:1px solid var(--blue)}
+.clsub{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.4;overflow-wrap:anywhere}
+.clgrid{display:flex;gap:10px;margin-top:8px;flex-wrap:wrap}
+.clcell{flex:1;min-width:170px;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:7px 10px}
+.clk{font-size:9.5px;font-weight:700;color:var(--muted);letter-spacing:.4px;text-transform:uppercase}
+.clv{font-size:17px;font-weight:700;margin-top:3px;font-variant-numeric:tabular-nums}
+.clv.pos{color:var(--green)}
+.clv.neg{color:var(--red)}
+.clx{font-size:10px;color:var(--muted);margin-top:3px;line-height:1.45;overflow-wrap:anywhere}
+.class{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:10.5px;color:var(--muted)}
+.class label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.class input{font:inherit;font-size:11px;color:var(--text);background:var(--hover);
+  border:1px solid var(--border);border-radius:5px;padding:2px 6px;width:74px}
+.class input:focus{outline:1px solid var(--blue)}
+.clsav{font-size:10px;color:var(--muted);margin-top:6px;line-height:1.4;overflow-wrap:anywhere}
+.clsav:empty{display:none}
+
 /* ---------- chart grid ---------- */
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:11px}
 .cp{padding:8px 10px 6px;display:flex;flex-direction:column;min-width:0}
@@ -132,6 +156,37 @@ canvas.cv{width:100%;height:72px;display:block;cursor:crosshair}
   </div>
   <div class="rlsub" id="gwSub">waiting for the first gateway probe&hellip;</div>
   <div class="rlsub" id="gwStats"></div>
+</div>
+
+<div class="panel clp" id="costPanel">
+  <div class="clh">
+    <span class="clt">CLOUD VS LOCAL &mdash; COST</span>
+    <select class="cls" id="costModel" title="the hosted agentic model to compare against (curated from the SWE-bench leaderboards + provider pricing pages)"></select>
+  </div>
+  <div class="clsub" id="costBench">waiting for state&hellip;</div>
+  <div class="clgrid">
+    <div class="clcell">
+      <div class="clk">cloud equivalent / day</div>
+      <div class="clv" id="costCloud">-</div>
+      <div class="clx" id="costCloudX"></div>
+    </div>
+    <div class="clcell">
+      <div class="clk">local GPU energy / day</div>
+      <div class="clv" id="costLocal">-</div>
+      <div class="clx" id="costLocalX"></div>
+    </div>
+    <div class="clcell">
+      <div class="clk">saved / day</div>
+      <div class="clv" id="costSaved">-</div>
+      <div class="clx" id="costSavedX"></div>
+    </div>
+  </div>
+  <div class="class">
+    <label>assumed tok/day <input id="costTokens" type="number" min="0.01" max="5000" step="1" title="assumed daily token volume (millions, in+out) this workload would consume on a hosted API"> M</label>
+    <label>&euro;/kWh <input id="costKwh" type="number" min="0.01" max="5" step="0.01" title="electricity price incl. energy tax + VAT (Netherlands default 0.34, Dec 2026)"></label>
+    <label>USD&rarr;EUR <input id="costFx" type="number" min="0.01" max="3" step="0.01" title="USD to EUR conversion (the hosted prices are quoted in USD)"></label>
+  </div>
+  <div class="clsav" id="costSrc"></div>
 </div>
 
 <div id="grid" class="grid"></div>
@@ -588,11 +643,98 @@ function renderGatewayExtras(S){
   }
 }
 
+/* ============ cloud vs local cost (2026-12-16) ============ */
+/* The host composes the comparison (modules\cost.ps1 pure functions + the worker's
+   today-GPU-energy integration); this only renders + sends the two cmds back.
+   c = S.cost is null until the first successful composition -> pending state. */
+var costSelKey = null;   /* rebuild the <select> only when the model list changes */
+function cmdObj(o){ if(WV && !MOCK){ try{ WV.postMessage(o); }catch(e){} } }
+function eur(v,d){ if(v===null||v===undefined||isNaN(v)) return '-'; return '\u20ac'+(+v).toFixed(d===undefined?2:d); }
+function renderCost(S){
+  var c=(S&&S.cost)||null;
+  var bench=$('costBench');
+  var ids=['costCloud','costLocal','costSaved'];
+  if(!c||!c.selectedModel){
+    bench.textContent='waiting for the first state push (the host composes the comparison)…';
+    ids.forEach(function(id){ var el=$(id); el.textContent='-'; el.className='clv'; });
+    $('costCloudX').textContent=''; $('costLocalX').textContent=''; $('costSavedX').textContent='';
+    $('costSrc').textContent='';
+    return;
+  }
+  var m=c.selectedModel, st=c.settings||{};
+  /* selector: rebuild only when the model list changes; never steal the user's focus */
+  var sel=$('costModel');
+  var key=(c.models||[]).map(function(x){return x.id;}).join(',');
+  if(key!==costSelKey){
+    costSelKey=key;
+    sel.innerHTML='';
+    (c.models||[]).forEach(function(x){
+      var o=document.createElement('option');
+      o.value=x.id;
+      o.textContent=x.provider+' \u2014 '+x.name+'  ($'+x.inUsd+' / $'+x.outUsd+' per 1M)';
+      sel.appendChild(o);
+    });
+  }
+  if(document.activeElement!==sel) sel.value=m.id;
+  bench.textContent=m.name+' \u2014 '+m.benchmark+' ('+m.source+', '+m.asOf+') \u2014 $'+m.inUsd+' in / $'+m.outUsd+' out per 1M tokens';
+  /* cloud cell */
+  var cloudEl=$('costCloud');
+  cloudEl.textContent=eur(c.cloudDailyEur); cloudEl.className='clv';
+  $('costCloudX').textContent=(st.dailyTokensM!=null?st.dailyTokensM:'-')+'M tok/day assumed \u00b7 '+
+    Math.round((st.mixInShare||0)*100)+'% in / '+Math.round((1-(st.mixInShare||0))*100)+'% out \u00b7 '+
+    (c.cloudDailyUsd!=null?('$'+(+c.cloudDailyUsd).toFixed(2)+'/day'):'')+(st.fxUsdEur!=null?(' \u00b7 USD\u2192EUR '+st.fxUsdEur):'');
+  /* local cell (GPU energy: measured today + 24 h projection) */
+  var localEl=$('costLocal');
+  if(c.localDailyEur!=null){
+    localEl.textContent=eur(c.localDailyEur); localEl.className='clv';
+    var lx='24 h @ avg '+(c.avgGpuW!=null?(+c.avgGpuW).toFixed(1):'-')+' W';
+    if(c.energyTodayWh!=null) lx+=' \u00b7 measured today '+(+c.energyTodayWh).toFixed(0)+' Wh ('+eur(c.energyTodayEur)+')';
+    if(c.currentGpuW!=null) lx+=' \u00b7 now '+(+c.currentGpuW).toFixed(0)+' W';
+    $('costLocalX').textContent=lx;
+  } else {
+    localEl.textContent='-'; localEl.className='clv';
+    $('costLocalX').textContent='power measurement pending (worker slow cadence ~60 s)';
+  }
+  /* saved cell */
+  var savedEl=$('costSaved');
+  if(c.savedDailyEur!=null){
+    savedEl.textContent=eur(c.savedDailyEur);
+    savedEl.className='clv '+(c.savedDailyEur>=0?'pos':'neg');
+    $('costSavedX').textContent=(c.savedDailyEur>=0)
+      ? ('\u2248 '+eur(c.savedMonthlyEur!=null?c.savedMonthlyEur:c.savedDailyEur*30.4,0)+' /month (30.4 d)')
+      : ('the hosted API costs '+eur(-c.savedDailyEur)+'/day LESS at these assumptions');
+  } else {
+    savedEl.textContent='-'; savedEl.className='clv';
+    $('costSavedX').textContent='';
+  }
+  /* assumption inputs: mirror state, never overwrite while focused */
+  var t=$('costTokens'), k=$('costKwh'), fx=$('costFx');
+  if(document.activeElement!==t && st.dailyTokensM!=null) t.value=st.dailyTokensM;
+  if(document.activeElement!==k && st.kwhRateEur!=null) k.value=st.kwhRateEur;
+  if(document.activeElement!==fx && st.fxUsdEur!=null) fx.value=st.fxUsdEur;
+  $('costSrc').textContent='curated 2026-12 from the providers\u2019 pricing pages + the SWE-bench leaderboards '+
+    '(swebench.com, llm-stats.com, benchlm.ai, alye.ai) \u2014 refresh modules\\cost.ps1. Local side: GPU energy only '+
+    '(nvidia-smi), NL default tariff incl. energy tax + VAT.';
+}
+$('costModel').addEventListener('change',function(){
+  var sel=$('costModel');
+  if(sel.value) cmdObj({type:'cmd',cmd:'setCloudModel',model:sel.value});
+});
+[['costTokens','dailyTokensM'],['costKwh','kwhRateEur'],['costFx','fxUsdEur']].forEach(function(pair){
+  $(pair[0]).addEventListener('change',function(){
+    var v=parseFloat(this.value);
+    if(isNaN(v)) return;
+    var payload={type:'cmd',cmd:'setCost'};
+    payload[pair[1]]=v;
+    cmdObj(payload);
+  });
+});
+
 /* ============ state plumbing ============ */
 window.__S=null;
 function renderAll(){
   var S=window.__S;
-  renderHead(S); renderCounts(S); renderDaily(S); renderGateway(S); renderGatewayExtras(S);
+  renderHead(S); renderCounts(S); renderDaily(S); renderGateway(S); renderGatewayExtras(S); renderCost(S);
   charts.forEach(drawChart);
   drawTimeline();
 }
@@ -648,6 +790,21 @@ function mockState(){
       decodeAvg:(i===1||i===4)?null:+(235+Math.random()*14).toFixed(1)});
   }
   var lastS=samples[samples.length-1];
+  /* cost comparison (2026-12-16): realistic synthetic block - the same numbers the
+     host composes (73.5 W avg over 11.05 covered h = 812 Wh today; 24 h projection
+     1764 Wh = EUR 0.60 at EUR 0.34/kWh; Claude Opus 5.5 at 20M tok/day = $128 = EUR 108.80) */
+  var cost={
+    models:[
+      {id:'claude-opus-5.5', provider:'Anthropic', name:'Claude Opus 5.5', benchmark:'SWE-bench Verified leader (~96%)', source:'swebench.com', asOf:'2026-12', inUsd:4, outUsd:20},
+      {id:'gemini-4-carbon', provider:'Google', name:'Gemini 4 Carbon', benchmark:'Gemini 4 flagship tier', source:'ai.google.dev', asOf:'2026-12', inUsd:4, outUsd:20},
+      {id:'gpt-5.5', provider:'OpenAI', name:'GPT-5.5', benchmark:'OpenAI flagship', source:'developers.openai.com', asOf:'2026-12', inUsd:5, outUsd:30},
+      {id:'grok-4.7', provider:'xAI', name:'Grok 4.7', benchmark:'xAI flagship', source:'docs.x.ai', asOf:'2026-12', inUsd:2, outUsd:6}],
+    selectedModel:{id:'claude-opus-5.5', provider:'Anthropic', name:'Claude Opus 5.5', benchmark:'SWE-bench Verified leader (~96%)', source:'swebench.com', asOf:'2026-12', inUsd:4, outUsd:20},
+    settings:{selectedModel:'claude-opus-5.5', kwhRateEur:0.34, fxUsdEur:0.85, dailyTokensM:20, mixInShare:0.85},
+    cloudDailyUsd:128, cloudDailyEur:108.8,
+    energyTodayWh:812.18, energyTodayEur:0.2761, avgGpuW:73.5, coveredHours:11.05, powerSamples:3978,
+    proj24Wh:1764, localDailyEur:0.5998, savedDailyEur:108.2002, savedMonthlyEur:3289.29,
+    currentGpuW:lastS?214.7:null};
   return {type:'state', seq:1, ts:vts(),
     health:'yellow', healthWhy:'engine gaps: 33 in last 10 min (last 118.4 ms, cause cpu_offload)',
     mode:'basalt', backend:'Basalt', engine:'0.7.3', model:'Qwen4-35B-A3B',
@@ -665,6 +822,7 @@ function mockState(){
     gatewayPeers:[{dnsName:'peer-01.example.ts.net.', online:true, lastSeen:null}],
     gatewayAlert:null,
     remoteWanted:true,
+    cost:cost,
     samples:samples, gapEvents:gap, ramEvents:ramEv, daily:daily};
 }
 function vts(){ return new Date(vnow()*1000).toLocaleString('sv-SE'); }
@@ -711,7 +869,7 @@ if(MOCK){
 } else if(!WV){
   // plain browser without mock: graceful idle state
   $('hTitle').textContent='Basalt companion  -  waiting for state…';
-  renderHead({health:'green'}); renderCounts({}); renderGateway({}); renderGatewayExtras({}); charts.forEach(drawChart); drawTimeline();
+  renderHead({health:'green'}); renderCounts({}); renderGateway({}); renderGatewayExtras({}); renderCost({}); charts.forEach(drawChart); drawTimeline();
 }
 })();
 </script>

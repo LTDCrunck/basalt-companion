@@ -37,6 +37,12 @@
 #                               live Caddyfile bind parse + tailscale state + token/ACL
 #                               + 401/200 probes -> the composite remote-access verdict
 #                               (Get-GatewayStatus). Zero load-time side effects.
+#   modules\cost.ps1            cloud-vs-local cost comparison (2026-12-16): the curated
+#                               hosted-agentic-model table (SWE-bench leaderboard order,
+#                               provider pricing pages, as-of 2026-12) + the pure savings
+#                               math (Get-CostSettings/Get-CostComparison/
+#                               Get-GpuEnergyFromSamples). Zero load-time side effects;
+#                               dot-sourced by the UI AND by the worker pipeline.
 #   modules\dashboard-geom.ps1  dashboard window size+place preservation (final feature,
 #                               2026-12-13): state.json's dashboardGeom record per window;
 #                               debounced LocationChanged/SizeChanged save, window
@@ -180,6 +186,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\disk.ps1"
 . "$PSScriptRoot\modules\events.ps1"
 . "$PSScriptRoot\modules\gateway.ps1"
+. "$PSScriptRoot\modules\cost.ps1"
 . "$PSScriptRoot\modules\dashboard-geom.ps1"
 . "$PSScriptRoot\modules\status.ps1"
 . "$PSScriptRoot\modules\updates.ps1"

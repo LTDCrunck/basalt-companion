@@ -14,7 +14,9 @@
 #     and a 30 s timeout falls back to the classic window.
 #   - Data flows host -> page via PostWebMessageAsJson (full state, see web\CONTRACT.md),
 #     pushed on every snapshot apply + on the page's 'refresh' command. Page -> host is
-#     a tiny cmd channel (openWeb / openAnalytics / openEngineLog / openRunLog / refresh).
+#     a tiny cmd channel (openWeb / openAnalytics / openEngineLog / openRunLog / refresh /
+#     restartGateway / toggleRemote / setCloudModel / setCost - web\CONTRACT.md owns the
+#     full table).
 # Loaded AFTER dashboard.ps1 (fallback) and BEFORE tray.ps1 (the menu binds Show-Dashboard).
 
 $script:wv2LibDir  = Join-Path $Dir 'lib\webview2'
@@ -215,6 +217,53 @@ function Handle-Wv2Message($ev) {
                 Set-GatewayWanted (-not $cur) 'web'
             } catch { Toast 'Gateway' "Could not toggle remote access: $($_.Exception.Message)" 'Error' }
         }
+        # Cost comparison (2026-12-16): the page's model selector + the assumption
+        # knobs. Both write state.json's costCompare block (the single source of
+        # truth), log one cost.changed event, and push fresh state immediately.
+        # Get-CostSettings re-validates every value on read, so a bad write degrades
+        # to the default rather than breaking the panel.
+        'setCloudModel' {
+            try {
+                $id = if ($msg.PSObject.Properties['model']) { [string]$msg.model } else { '' }
+                $m = Get-CostModelById $id
+                if (-not $m) { return }
+                if (-not $script:state.PSObject.Properties['costCompare']) {
+                    $script:state | Add-Member -NotePropertyName 'costCompare' -NotePropertyValue ([PSCustomObject]@{ selectedModel = ''; kwhRateEur = 0.34; fxUsdEur = 0.85; dailyTokensM = 20.0 }) -Force
+                }
+                $script:state.costCompare.selectedModel = $id
+                Save-State
+                Write-Event 'ui' 'cost.changed' @{ selectedModel = $id } ''
+                CLog "cost: selected cloud model -> $id ($($m.name))"
+                Push-Wv2State
+            } catch { Toast 'Companion' "Could not set the cost model: $($_.Exception.Message)" 'Error' }
+        }
+        'setCost' {
+            try {
+                if (-not $script:state.PSObject.Properties['costCompare']) {
+                    $script:state | Add-Member -NotePropertyName 'costCompare' -NotePropertyValue ([PSCustomObject]@{ selectedModel = ''; kwhRateEur = 0.34; fxUsdEur = 0.85; dailyTokensM = 20.0 }) -Force
+                }
+                # Each knob: numeric + in-range wins (the same bounds Get-CostSettings
+                # enforces on read); anything else is ignored. One event per change batch.
+                $changed = @{}
+                $bounds = @{ kwhRateEur = @(0.01, 5.0); fxUsdEur = @(0.01, 3.0); dailyTokensM = @(0.01, 5000.0) }
+                foreach ($name in @('kwhRateEur', 'fxUsdEur', 'dailyTokensM')) {
+                    if (-not $msg.PSObject.Properties[$name] -or $null -eq $msg.$name) { continue }
+                    $v = $null
+                    try { $v = [double]$msg.$name } catch { continue }
+                    $b = $bounds[$name]
+                    if ($v -ge $b[0] -and $v -le $b[1]) {
+                        $script:state.costCompare.$name = $v
+                        $changed[$name] = $v
+                    }
+                }
+                if ($changed.Count -gt 0) {
+                    Save-State
+                    Write-Event 'ui' 'cost.changed' $changed ''
+                    CLog "cost: assumptions updated ($($changed.Keys -join ', '))"
+                    Push-Wv2State
+                }
+            } catch { Toast 'Companion' "Could not update the cost assumptions: $($_.Exception.Message)" 'Error' }
+        }
     }
 }
 
@@ -395,6 +444,18 @@ function Get-Wv2State {
         }
     }
 
+    # Cost comparison (2026-12-16): the cloud-vs-local panel. Pure composition from
+    # state.json (modules\cost.ps1 Get-CostSettings/Get-CostComparison) + the worker's
+    # projected today-GPU-energy integration ($script:costPower, $null until the first
+    # ~60 s cycle - the local fields then render '-' while the cloud side still works).
+    # The live GPU wattage rides the existing 'thermal' field; nothing here does I/O.
+    $cost = $null
+    try {
+        $costSet = Get-CostSettings $script:state
+        $cost = Get-CostComparison $costSet $script:costPower
+        if ($script:thermal -and $null -ne $script:thermal.gpuPowerW) { $cost.currentGpuW = [double]$script:thermal.gpuPowerW }
+    } catch { Log-Throttled 'wv2 cost' $_.Exception.Message }
+
     $state = @{
         type = 'state'
         seq  = [int]($script:wv2PushSeq + 1)
@@ -428,6 +489,9 @@ function Get-Wv2State {
         gapEvents = @($script:gapEpoch)
         ramEvents = @($script:ramEpoch)
         daily     = @($script:dailyAgg)
+        # Cost comparison (2026-12-16): null-safe - $null before the first successful
+        # composition (the page renders its pending state and never throws).
+        cost      = $cost
     }
     return $state
 }

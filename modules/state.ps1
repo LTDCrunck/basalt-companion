@@ -41,7 +41,7 @@ $Col = @{
 # Save-State additionally keeps ONE daily snapshot (state.json.daily-<yyyyMMdd>,
 # 7 newest kept) so a valid-but-wrong commit is recoverable too: the .bad copies
 # only fire on files that stopped parsing.
-$script:StateSchemaVersion = 2
+$script:StateSchemaVersion = 3
 
 function Set-StateField($st, [string]$name, $value) {
     # Assign-or-add (Add-Member -Force). Named Set-StateField to stay distinct from
@@ -65,6 +65,18 @@ function Migrate-State($st) {
     # final feature (2026-12-13): dashboard window geometry preservation - one
     # {x,y,w,h} record per window ('wv2'/'classic'), $null until first save
     if (-not $st.PSObject.Properties['dashboardGeom'])     { Set-StateField $st 'dashboardGeom' $null }
+    # v2 -> v3 (2026-12-16): the cloud-vs-local cost comparison block. selectedModel
+    # '' = fall back to the table default in modules\cost.ps1 ($script:CostDefaultModelId
+    # - the literals there win; this reseed only needs to parse and be schema-valid).
+    # The numeric knobs' defaults mirror $script:CostDefaults in cost.ps1.
+    if (-not $st.PSObject.Properties['costCompare']) {
+        Set-StateField $st 'costCompare' ([PSCustomObject]@{
+            selectedModel = ''
+            kwhRateEur    = 0.34
+            fxUsdEur      = 0.85
+            dailyTokensM  = 20.0
+        })
+    }
     # v1 -> v2 (M4): the explicit schema marker. Missing or unparseable values migrate
     # up; future shape changes add a branch here + bump $script:StateSchemaVersion.
     $sv = 0
@@ -83,6 +95,27 @@ function Test-StateSchema($st) {
     }
     if ($st.PSObject.Properties['dashboardGeom'] -and $null -ne $st.dashboardGeom -and $st.dashboardGeom -isnot [System.Management.Automation.PSCustomObject]) {
         $issues.Add('dashboardGeom must be a JSON object or null')
+    }
+    # v3 (2026-12-16): costCompare - lenient about absence (older files migrate), strict
+    # about the types the cost module dereferences. Numbers must coerce to [double];
+    # a string/bool in a numeric knob is the realistic corruption (hand edits).
+    if ($st.PSObject.Properties['costCompare']) {
+        if ($null -ne $st.costCompare -and $st.costCompare -isnot [System.Management.Automation.PSCustomObject]) {
+            $issues.Add('costCompare must be a JSON object or null')
+        } else {
+            if ($st.costCompare) {
+                if ($st.costCompare.PSObject.Properties['selectedModel'] -and $null -ne $st.costCompare.selectedModel -and $st.costCompare.selectedModel -isnot [string]) {
+                    $issues.Add('costCompare.selectedModel must be a string or null')
+                }
+                foreach ($num in @('kwhRateEur', 'fxUsdEur', 'dailyTokensM')) {
+                    if ($st.costCompare.PSObject.Properties[$num] -and $null -ne $st.costCompare.$num) {
+                        $okNum = $false
+                        try { $null = [double]$st.costCompare.$num; $okNum = $true } catch { }
+                        if (-not $okNum) { $issues.Add("costCompare.$num must be a number or null") }
+                    }
+                }
+            }
+        }
     }
     if ($st.PSObject.Properties['schemaVersion']) {
         try { $null = [int]$st.schemaVersion } catch { $issues.Add('schemaVersion must be an integer') }
@@ -136,6 +169,7 @@ function Load-State {
         strataProfile = 'iq3_s-256k'; basaltAliasHolder = ''; lastActiveModel = ''
         alertNtfyTopic = ''
         dashboardGeom = $null
+        costCompare = [PSCustomObject]@{ selectedModel = ''; kwhRateEur = 0.34; fxUsdEur = 0.85; dailyTokensM = 20.0 }
     }
 }
 function Save-State {

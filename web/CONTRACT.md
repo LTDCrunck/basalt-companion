@@ -47,6 +47,20 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   "gatewayAccess": { "remoteToday": 36, "localToday": 128, "unauth401": 2, "lastRemoteAgo": "12m ago", "remoteInFlight": null },
   "gatewayPeers": [ { "dnsName": "peer-01.example.ts.net.", "online": true, "lastSeen": null } ],
   "gatewayAlert": null,
+  "cost": {
+    "models": [ { "id": "claude-opus-5.5", "provider": "Anthropic", "name": "Claude Opus 5.5",
+                 "benchmark": "SWE-bench Verified leader (~96%)", "source": "swebench.com", "asOf": "2026-12",
+                 "inUsd": 4.0, "outUsd": 20.0 } ],
+    "selectedModel": { "id": "claude-opus-5.5", "provider": "Anthropic", "name": "Claude Opus 5.5",
+                       "benchmark": "...", "source": "...", "asOf": "2026-12", "inUsd": 4.0, "outUsd": 20.0 },
+    "settings": { "selectedModel": "claude-opus-5.5", "kwhRateEur": 0.34, "fxUsdEur": 0.85,
+                  "dailyTokensM": 20.0, "mixInShare": 0.85 },
+    "cloudDailyUsd": 128.0, "cloudDailyEur": 108.8,
+    "energyTodayWh": 812.18, "energyTodayEur": 0.2761,
+    "avgGpuW": 73.5, "coveredHours": 11.05, "powerSamples": 3978, "currentGpuW": 214.7,
+    "proj24Wh": 1764.0, "localDailyEur": 0.5998,
+    "savedDailyEur": 108.2002, "savedMonthlyEur": 3289.29
+  },
   "samples": [
     { "ts": 1765584600, "decode": 240.3, "prefill": 450.2, "acc": 66.5, "hit": 93.4,
       "ram": 41.0, "ramTotal": 63.8, "vram": 14.2, "vramTotal": 15.9, "gpu": 0 }
@@ -107,6 +121,24 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   distinguish remote vs local in-flight; the page then renders the TOTAL plus the
   remoteToday context ("in flight 1 (remote today 36)"). Absent until the gateway
   probe has run.
+- `cost` (2026-12-16): the cloud-vs-local comparison block, composed host-side by
+  `modules\cost.ps1` (pure functions) from state.json's `costCompare` knobs + the
+  worker's `costPower` projection (today's GPU-energy integration from the analytics
+  CSV). `models` = the FULL curated table (the page's selector options, ordered by
+  benchmark standing); `selectedModel` = the row the comparison runs against;
+  `settings` echoes the normalized knobs (incl. the `mixInShare` input/output mix
+  assumption - agentic coding is input-heavy). The money: `cloudDailyUsd/Eur` = the
+  assumed `dailyTokensM` volume at the model's per-1M rates (USD x `fxUsdEur`);
+  `energyTodayWh/Eur` + `avgGpuW` + `coveredHours` + `powerSamples` = TODAY's
+  measured GPU energy (previous-rectangle integration, gaps > 300 s not attributed);
+  `currentGpuW` = the live nvidia-smi wattage (same source as `thermal.gpuPowerW`);
+  `proj24Wh` + `localDailyEur` = the 24 h projection at today's average; `savedDailyEur`
+  = cloud - local per day, `savedMonthlyEur` = x 30.4 (NEGATIVE = the hosted API is
+  cheaper at these assumptions - render it as such). **`cost` is null until the
+  first successful composition** (companion start); the local fields are individually
+  null until the worker's first ~60 s cycle (the cloud side still computes) - render
+  `-`/pending, never throw. The page never fetches: the table is a curated snapshot
+  (as-of dates per row; refresh = edit `modules\cost.ps1`).
 - `seq` monotonically increases; `ts` is host wall time.
 
 ## Page -> host (commands)
@@ -124,6 +156,8 @@ window.chrome.webview.postMessage({ type: 'cmd', cmd: 'openWeb' });
 | `refresh`      | host pushes a fresh state message immediately|
 | `restartGateway`| run the gateway restart recipe (Wave A G4): `caddy validate` -> kill caddy -> `wscript.exe gateway\autostart.vbs` -> the repo's `scripts\verify.ps1`, in a HIDDEN runner (the STA thread never blocks; validate+verify take a few seconds). One correlation GUID through events.jsonl (`gateway.restart` -> `gateway.restart.result`/`.stuck`); the host toasts the outcome. If validate fails the runner does NOT kill caddy. |
 | `toggleRemote` | Wave B S4: flip `$script:GatewayWanted` (the same tray toggle - `Set-GatewayWanted` in tray.ps1). OFF kills caddy (the probe then reports the first-class `off` verdict); ON starts caddy via `gateway\autostart.vbs` (the only supported start path - it injects `BASALT_GATEWAY_TOKEN`). The intent also rides the worker's Ctl dictionary + a marker file outside the repo, so it survives worker respawns and companion restarts. Event: `gateway.remote` (wanted + trigger). |
+| `setCloudModel` | 2026-12-16: `{ model: "<id>" }` - the cost panel's model selector. The id must exist in the `modules\cost.ps1` table (an unknown id is ignored); writes state.json `costCompare.selectedModel`, logs one `cost.changed` event, pushes fresh state. |
+| `setCost` | 2026-12-16: `{ kwhRateEur?, fxUsdEur?, dailyTokensM? }` (any subset) - the cost panel's assumption knobs. Each value is re-validated host-side (kwh 0.01-5, fx 0.01-3, tokens 0.01-5000; out of range = ignored), written to state.json `costCompare`, one `cost.changed` event per change batch, then a push. |
 
 ## Visual language (must match the classic dashboard palette)
 
@@ -153,6 +187,15 @@ Font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI' fallback.
   peer line from `gatewayPeers` ("peers: peer-01 online" - dnsName shortened to its
   first label; `-`/`none`/`pending` per null/empty). While `gatewayAlert` is set the
   line turns amber (#fbbf42) and prefixes "ALERT: <message>   |   ".
+- Cloud-vs-local cost panel (2026-12-16, `#costPanel`): directly under the remote
+  access panel - "CLOUD VS LOCAL - COST" label + the model `<select>` (options from
+  `cost.models`, "Provider - Name ($in / $out per 1M)"; cmd `setCloudModel` on change)
+  + the selected model's benchmark/source citation sub-line + three cells (cloud
+  equivalent /day, local GPU energy /day, saved /day - green when positive, red when
+  negative) with assumption sub-lines + the three editable input knobs (tok/day M,
+  EUR/kWh, USD->EUR; cmd `setCost` per field on change; never overwrite while focused)
+  + a muted source note. While `cost` is null the panel renders its pending state and
+  never throws.
 - `op != null` (Wave B S6): the op banner's second line appends the in-flight split
   from `opInfo.remoteSplit` when present - "in flight N (remote M)" when the engine's
   split is derivable, else "in flight N (remote today R)"; absent line when the field

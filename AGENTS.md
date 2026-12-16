@@ -63,6 +63,18 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        visibility - .Peer is keyed by public key, enumerate
                        .PSObject.Properties) + $script:GatewayWanted (the S4 toggle
                        target, initialised $true at load)
+  cost.ps1             cloud-vs-local cost comparison (2026-12-16): the curated
+                        hosted-agentic-model table ($script:CloudModels - 8 rows across
+                        OpenAI/Anthropic/Google/xAI, benchmark citations + as-of dates,
+                        December 2026 pricing pages; refresh = EDIT THIS TABLE) + the
+                        assumption defaults ($script:CostDefaults: kwhRateEur 0.34 NL
+                        all-in Dec 2026, fxUsdEur 0.85, dailyTokensM 20, mixInShare
+                        0.85, systemBaselineW 0) + the PURE functions
+                        Get-CostSettings/Get-CloudDailyCost/Get-GpuEnergyFromSamples/
+                        Get-CostComparison/Get-CostHeadTxt/Get-CostAggField. Zero
+                        load-time side effects; dot-sourced by the UI AND the worker
+                        (the worker only uses Get-GpuEnergyFromSamples for the daily
+                        GPU-energy integration). See the cost-comparison section.
   dashboard-geom.ps1   dashboard window size+place preservation (final feature,
                        2026-12-13): state.json's dashboardGeom record per window
                        (wv2/classic, M4-migrated to $null); Register-DashboardGeomSave
@@ -305,9 +317,10 @@ watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-write
                        it; committing it keeps a loose checkout whole)
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
-verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1
-                       the seven verification harnesses (75 + 39 + 7 + 67 + 30 + 146 + 83
-                       checks = 447); $PSScriptRoot-based paths with a fixed-path
+verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1 /
+                       verify-companion-cost.ps1
+                       the eight verification harnesses (75 + 39 + 7 + 67 + 30 + 146 +
+                       127 + 53 checks = 544); $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
                        %TEMP%\opencode. The binder harness (M11) pins the compiled-
@@ -326,15 +339,15 @@ verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-vo
                        added access-log parsing, peer-status parsing (+ the empty-peer
                        trap), alert gating and the S4 Ctl->verdict-'off' seam.
 .github\workflows\verify.yml
-                       CI gate (M2): all six harnesses on every push/PR
+                       CI gate (M2): all eight harnesses on every push/PR
                        (windows-latest). DORMANT until the repo gets a GitHub
                        remote; until then run them by hand (commands in the file)
 start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File
 state.json             committed state: schemaVersion, mode, modeSince, engine
                        installed/latest/notified, pack SHAs (local/published/
                        notified), strataProfile, basaltAliasHolder,
-                       lastActiveModel, alertNtfyTopic, dashboardGeom (plus
-                       .bad-*/daily-* runtime copies, gitignored)
+                       lastActiveModel, alertNtfyTopic, dashboardGeom, costCompare
+                       (schema v3, 2026-12-16; plus .bad-*/daily-* runtime copies, gitignored)
 companion.log          companion's own log (append-only)
 handoff.log            handoff runner progress log
 handoff-result.json    handoff outcome — the truth (see pitfalls)
@@ -1005,6 +1018,60 @@ section. The screen-context hook (active-window capture + OCR) and the desktop
 conversation surface are in place as designed - the transcript IS the desktop
 conversation surface; OCR waits on a Windows.Media.Ocr binding.
 
+## Cloud vs local cost comparison (2026-12-16)
+
+User-requested dashboard feature: pick one of the top hosted agentic models and see
+what the SAME workload would cost on that hosted API versus running it on this
+machine - the daily money saved + the daily power usage/cost at the Netherlands
+default kWh tariff.
+
+- **modules\cost.ps1** (pure, zero load-time side effects): the curated model table
+  (8 rows - Claude Opus/Sonnet 5.5, Gemini 4 Carbon/Neon, GPT-5.5/GPT-5, Grok
+  4.7/4.3 - ordered by benchmark standing, each row citing its benchmark + source
+  + as-of date; December 2026 prices from the providers' pricing pages and the
+  agentic-repo benchmark leaderboards (swebench.com ranks the official SWE-bench
+  leaderboards; llm-stats.com / benchlm.ai / alye.ai aggregate)). Refreshing
+  prices/benchmarks = EDITING THE TABLE (the KV-table way; the page cites the row).
+  The assumption defaults: kwhRateEur 0.34 (NL all-in average Dec 2026 incl.
+  energiebelasting + btw - consumentenbond/enfy figures), fxUsdEur 0.85 (assumed),
+  dailyTokensM 20 (assumed agentic workload volume), mixInShare 0.85 (agentic
+  coding is input-heavy: long contexts, short edits), systemBaselineW 0 (the
+  measurement is GPU-only - nvidia-smi sees the GPU, not the rest of the box).
+- **state.json schema v3**: the costCompare block { selectedModel ('' = the table
+  default), kwhRateEur, fxUsdEur, dailyTokensM } - Migrate-State adds it to v2
+  files, Test-StateSchema validates it (a string in a numeric knob = schema-
+  invalid -> the .bad + reseed path), the reseed carries it.
+- **The worker owns the only full-day power measurement**: Get-CostPowerAgg
+  integrates TODAY's analytics-CSV gpu_power_w column (previous-rectangle over
+  consecutive observations; gaps > 300 s are not attributed) on the ~60 s slow
+  cadence with a 60 s cache; the result rides every snapshot as 'costPower'
+  ($null until the first cycle - the same null-until-first-probe contract as the
+  gateway fields). The in-memory sample window (~67 min) is NOT enough for a
+  daily number - the daily CSV is. status.ps1 projects it ($script:costPower,
+  Update-FromSnapshot the only writer).
+- **The UI composes everything else** (no new I/O): Get-Wv2State calls
+  Get-CostSettings/Get-CostComparison (pure) + adds the live nvidia-smi wattage.
+  The web dashboard's CLOUD VS LOCAL panel (web\index.html; web\CONTRACT.md owns
+  the contract) carries the model selector + three cells (cloud equivalent /day,
+  local GPU energy /day, saved /day - green positive, red negative) + the three
+  editable assumption inputs; the cmds setCloudModel + setCost write state.json +
+  one cost.changed event each. The classic dashboard (fallback) gets the compact
+  Get-CostHeadTxt phrase on head line 2 (guarded - a harness tree without
+  cost.ps1 sourced still renders).
+- TRAP found + pinned by the harness BEFORE production: a bare [hashtable] does
+  NOT expose its entries through .PSObject.Properties (that surface lists the
+  hashtable's own Keys/Values/Count) - and the worker's costPower IS a hashtable.
+  Get-CostComparison reads it through Get-CostAggField (dictionary indexer first,
+  property surface for the PSCustomObject shape). Same family as the @($list)
+  trap in Pitfalls.
+- verify-companion-cost.ps1 (53 checks): table sanity + provider coverage,
+  settings normalization (garbage/out-of-range -> defaults), the cost + energy +
+  composition goldens (Opus 5.5 @ 20M tok/day = $128 = EUR 108.80 at fx 0.85),
+  schema v3 migration, the worker CSV column contract + the 60 s cache, and the
+  page/contract pins. CI runs it (and the voice harness) now.
+
+Harness suite now 75+39+67+7+30+146+127+53 (544), all green on the combined tree;
+the web panel verified live against the mock feed (browser render, no errors).
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
