@@ -459,6 +459,13 @@ patch the respective configs, then `Restart-BackendForKv` reloads (basalt ~1-4 m
 0.8.0 note: Basalt Qwen4/FN accept fp16/int8/nvfp4/k8v4/k8v5 (`q4_0` removed - it was
 nvfp4's old spelling); `/v1/models` `kv.supported` is the authoritative list and the
 fine-tune window offers nvfp4 since 2026-12-15.
+2026-12-16 profile rule (see RUNBOOK "EXPERT PROFILE RULES"): 0.8.0 serve FATALLY requires
+`data/profiles/<arch>-<geom>.prof` next to the exe dir for every loaded model
+(Qwen4-family=qwen4exp-40x256.prof, FN=qwen4exp-48x512.prof); missing OR wrong-geometry
+file = crash-loop every request. Never delete/rename/redirect those files, never set
+engine.expert-profile-save to a fixed filename (cross-geometry poison - it caused the
+2026-12-15 remote-Qwen4 outage). Profiles ship in each version zip's data\profiles\;
+copies live in C:\Basalt\data\profiles-archive for recovery.
 
 ## Analytics persistence
 
