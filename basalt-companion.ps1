@@ -12,6 +12,8 @@
 # Tray:  left-click = dashboard, right-click = menu (start/stop/restart, handoff, open files,
 #        check updates now, exit). Icon colour: green healthy / yellow degraded / red down.
 # Start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File C:\Basalt\companion\basalt-companion.ps1
+#        (-ShowVoiceOverlay opens the floating voice companion at startup;
+#         start-voice-companion.cmd is the shortcut)
 #
 # Module map - single entry point. The former monolith was split (2026-12-09) into
 # dot-sourced files under modules\. Dot-sourcing runs each module in THIS script's
@@ -51,6 +53,19 @@
 #                               today-binned timeline, status chip, visibility watchdog
 #   modules\dashboard-wv2.ps1   WebView2 dashboard host + Show-Dashboard dispatcher
 #                               (web\index.html; classic window stays as fallback)
+#   modules\voice-service.ps1   floating voice companion lifecycle (2026-12-15):
+#                               spawn/health/respawn/stop the voice sidecar
+#                               (voice\server.py, port 8378) in the worker-host
+#                               pattern; the blocking probing rides a separate
+#                               runspace (modules\voice-health.ps1); events
+#                               voice.start/stop/up/down
+#   modules\voice-overlay.ps1   the floating assistant window: frameless topmost
+#                               WebView2 (web\voice\index.html served by the
+#                               sidecar), drag + geometry persistence
+#                               (dashboardGeom.voice), permission-allow wiring,
+#                               health-gated navigate; Show-VoiceOverlay
+#   modules\voice-health.ps1    NOT dot-sourced - the sidecar health probe loop
+#                               (spawned by voice-service.ps1 like worker.ps1)
 #   modules\models.ps1          model-selector tables + Basalt/Strata selection logic
 #   modules\kv.ps1              KV presets, config writers, fine-tune window
 #   modules\handoff-ui.ps1      handoff result tail, Start-Handoff, base-config lookup
@@ -62,7 +77,7 @@
 #                               hidden below (and re-registered by register-watchdog.ps1)
 # The run section at the bottom then starts the poll worker, optionally shows the
 # dashboard and enters the WinForms message loop.
-param([switch]$ShowDashboard)
+param([switch]$ShowDashboard, [switch]$ShowVoiceOverlay)
 
 $ErrorActionPreference = 'Continue'
 
@@ -99,11 +114,26 @@ $GatewayStartupLog = 'C:\Basalt\gateway\caddy-startup.log'
 $GatewayAutostart  = "$GatewayRepoDir\gateway\autostart.vbs"
 $GatewayVerifyPs   = "$GatewayRepoDir\scripts\verify.ps1"
 $GatewayRotatePs   = "$GatewayRepoDir\scripts\rotate-token.ps1"
+# floating voice companion (2026-12-15): the voice sidecar (voice\server.py on
+# port 8378 - 8377 is the playroom, 8081 stays the engine invariant), its
+# overlay page and its STT model hardlinks. modules\voice-service.ps1 spawns /
+# health-probes / respawns the sidecar; modules\voice-overlay.ps1 hosts the
+# frameless topmost WebView2 window. The TTS engine (kokoro-sapi setup.exe) is
+# referenced by absolute path (assets shared under %LOCALAPPDATA%\KokoroSapi).
+$VoiceDir       = "$Dir\voice"
+$VoiceServerPy  = "$VoiceDir\server.py"
+$VoiceLogPath   = "$VoiceDir\voice-service.log"
+$VoiceHealthScript = Join-Path $PSScriptRoot 'modules\voice-health.ps1'
+$VoiceSvcPort   = 8378
+$VoiceWebDir    = "$Dir\web\voice"
+$VoiceModelsDir = "$Dir\models\stt"
+$TtsSetupExe    = 'C:\Users\<user>\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe'
 
 # WinForms wants an STA thread; if launched without -STA, relaunch ourselves correctly.
 if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) {
     $reArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',$PSCommandPath)
     if ($ShowDashboard) { $reArgs += '-ShowDashboard' }
+    if ($ShowVoiceOverlay) { $reArgs += '-ShowVoiceOverlay' }
     Start-Process -FilePath $PwshExe -ArgumentList $reArgs -WindowStyle Hidden
     exit 0
 }
@@ -156,6 +186,8 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\worker-host.ps1"
 . "$PSScriptRoot\modules\dashboard.ps1"
 . "$PSScriptRoot\modules\dashboard-wv2.ps1"
+. "$PSScriptRoot\modules\voice-service.ps1"
+. "$PSScriptRoot\modules\voice-overlay.ps1"
 . "$PSScriptRoot\modules\models.ps1"
 . "$PSScriptRoot\modules\kv.ps1"
 . "$PSScriptRoot\modules\handoff-ui.ps1"
@@ -213,6 +245,9 @@ Start-Worker
 if ($ShowDashboard) {
     try { Show-Dashboard } catch { CLog "startup show failed: $($_.Exception.Message) | stack: $($_.ScriptStackTrace)" }
 }
+if ($ShowVoiceOverlay) {
+    try { Show-VoiceOverlay 'startup' } catch { CLog "voice overlay show failed: $($_.Exception.Message) | stack: $($_.ScriptStackTrace)" }
+}
 CLog "entering message loop"
 try {
     [System.Windows.Forms.Application]::Run()
@@ -226,6 +261,8 @@ try {
         catch { CLog ".exited marker write failed: $($_.Exception.Message)" }
     }
     try { Close-Wv2Dashboard } catch {}
+    try { Close-VoiceOverlay } catch {}
+    try { Stop-VoiceService 'exit' } catch {}
     try { Stop-Worker } catch {}
     try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}
     try { $script:mutex.ReleaseMutex(); $script:mutex.Dispose() } catch {}

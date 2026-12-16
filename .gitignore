@@ -15,3 +15,9 @@ state.json.bad-*
 state.json.daily-*
 # structured event log (M5) + its rotations
 events.jsonl*
+# voice companion (2026-12-15): STT model hardlinks (same volume as the
+# playroom session - zero extra disk, never commit the binaries), the sidecar's
+# TTS cache + service log rotations, and the python bytecode cache
+models/
+voice/_tts-cache/
+voice/voice-service.log*

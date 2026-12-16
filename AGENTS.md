@@ -144,17 +144,25 @@ modules\               dot-sourced into the entry script's scope, so the $script
                         episode)
    voice-overlay.ps1    the floating assistant window: frameless topmost
                         WebView2 (web\voice\index.html served by the sidecar on
-                        http://127.0.0.1:8378/), 400x600, rounded-corner region,
-                        drag via the control's mouse events (sender-resolved -
-                        the closure trap), geometry persistence under
-                        dashboardGeom.voice (default place: bottom-right of the
-                        primary via GetSystemMetrics - NOT Screen.PrimaryScreen,
-                        which returns null on this box's pwsh/.NET build),
+                        http://127.0.0.1:8378/), 400x600, rounded-corner region
+                        via Set-VoiceOvRegion (the same helper re-clips to the
+                        150x230 capsule r=40 for circle mode; the old Region is
+                        disposed - GDI handles), PAGE-driven drag via cmd
+                        moveBy (the WinForms mouse handlers can't fire over
+                        the Chromium child HWND - they stay as a harmless
+                        border fallback, sender-resolved - the closure trap),
+                        geometry persistence under dashboardGeom.voice with
+                        Attach-VoiceOvGeomGuard (the record stays EXPANDED-
+                        sized while minified - Get-DashboardGeom rejects
+                        w<200; default place: bottom-right of the primary via
+                        GetSystemMetrics - NOT Screen.PrimaryScreen, which
+                        returns null on this box's pwsh/.NET build),
                         PermissionRequested->Allow (mic), health-gated navigate
-                        (20 s bound), page->host cmds hide/togglePin. Close =
-                        HIDE; disposal order: the WebView2 CONTROL is disposed
-                        BEFORE the form (the exit-time 'invalid COM object'
-                        hazard). Show-VoiceOverlay.
+                        (20 s bound), page->host cmds hide/togglePin/moveBy/
+                        minify/restore + {type:"mode"} echoes. Close = HIDE;
+                        disposal order: the WebView2 CONTROL is disposed BEFORE
+                        the form (the exit-time 'invalid COM object' hazard).
+                        Show-VoiceOverlay.
    voice-health.ps1     NOT dot-sourced: the sidecar health probe loop (spawned
                         by voice-service.ps1 like worker.ps1 is spawned by
                         worker-host.ps1): ~4 s cadence, GET /health (2 s
@@ -170,7 +178,13 @@ modules\               dot-sourced into the entry script's scope, so the $script
                         AEC reference subtraction, soft AGC, VAD, streaming-STT
                         chunks, clamped sentence-TTS scheduling, barge-in) + the
                         VU meter + the pulsing cyberpunk globe + the conversation
-                        transcript. Served BY the sidecar (http://127.0.0.1:8378/),
+                        transcript. ov2 (2026-12-15): page-driven drag (moveBy),
+                        circle/minified mode (150x230 capsule, VU ring, persisted
+                        flag) + the tool-status chip ({type:"tool"} events).
+                        ov3 (2026-12-15): the vision tool chip labels + the
+                        {type:"screenshot"} turn-local thumbnails + the tactile
+                        native drag (setDragMask + startDrag).
+                        Served BY the sidecar (http://127.0.0.1:8378/),
                         NOT by the virtual host. CONTRACT.md = the page<->sidecar
                         <->host contract (endpoints, cmd channel, WebView2
                         requirements, resource budget).
@@ -180,8 +194,17 @@ modules\               dot-sourced into the entry script's scope, so the $script
                         kokoro-sapi workers, /llm-stream SSE proxy to the engine
                         on 8081 with the model resolved from /v1/models +
                         state.json (never hardcoded), /screen-context future
-                        hook, /health, /voices, /client-log) + selftest.py (the
-                        TTS->STT closed loop used by the verify harness) +
+                        hook, /health, /voices, /client-log) + sessions.py (the
+                        OpenChamber memory store: read-only FTS5/LIKE search,
+                        recent list, transcripts - 2026-12-15 backend agent;
+                        /sessions/* endpoints + the /llm-stream {type:"tool"}
+                        SSE events ride on it) + screens.py (ov3 vision
+                        backend - 2026-12-15 backend agent: focus-free
+                        PrintWindow/BitBlt capture of a voice-resolved target +
+                        window enumeration/activation; look_at_screen rounds
+                        emit {type:"screenshot"} display thumbnails) +
+                        selftest.py (the TTS->STT
+                        closed loop used by the verify harness) +
                         voice-service.log (the sidecar's stdout, rotated at
                         >2 MB) + _tts-cache\ (gitignored)
    models\stt\          STT model HARDLINKS (same C: volume as the playroom
@@ -260,9 +283,13 @@ test-webview2-probe.ps1 standalone check that lib\webview2\ loads + the Edge Web
                         vendored WebView2 runtime (secure-context +
                         PermissionRequested findings; 2026-12-15)
  test-voice-overlay-window.ps1 standalone probe of the overlay window via the
-                        REAL modules (frameless/topmost/size/page-load/
-                        geometry-persist/events/win32-visible); runs inside
-                        verify-companion-voice.ps1
+                          REAL modules (frameless/topmost/size/page-load/
+                          geometry-persist/events/win32-visible + ov2:
+                          moveBy/minify/restore + the capsule region + the
+                          circle-mode page self-diag + the geometry guard +
+                          the reload persistence + the event shapes + the
+                          tool chip - simulated SSE and a real /llm-stream
+                          end-to-end); runs inside verify-companion-voice.ps1
 lib\webview2\          vendored Microsoft.Web.WebView2 managed DLLs + WebView2Loader.dll
                        (README.txt has version + SHA256; Loader resolves via $env:PATH
                        prepended by dashboard-wv2.ps1 - DllImport probes PATH)
@@ -279,8 +306,8 @@ watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-write
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1
-                       the seven verification harnesses (75 + 39 + 7 + 67 + 30 + 146 + 43
-                       checks = 407); $PSScriptRoot-based paths with a fixed-path
+                       the seven verification harnesses (75 + 39 + 7 + 67 + 30 + 146 + 83
+                       checks = 447); $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
                        %TEMP%\opencode. The binder harness (M11) pins the compiled-
@@ -656,6 +683,20 @@ landed:
   (`$s.GeomSaveTimer`, `$snd.GeomWhich`) and use `param($snd, $e)` handlers.
   Related: Control exposes Move/LocationChanged/ResizeBegin/ResizeEnd/
   SizeChanged - there is NO MoveEnd event (reflection-verified 2026-12-13).
+- **Over a Dock=Fill WebView2 child, the FORM receives almost no mouse
+  messages** (measured 2026-12-15, micro-recipe harness): a form-level
+  WM_NCHITTEST subclass fires ZERO times on hover/drag (the child claims
+  every client-area message), the classic synthetic WM_NCLBUTTONDOWN/
+  HTCAPTION recipe does NOT start the modal move loop on this build
+  (enterMove=0 even with correct client-coord lParam), and child
+  HTTRANSPARENT punch-through delivers hover routing but not button
+  messages. The working tactile drag is SetCapture(form.Handle) + the
+  WinForms MouseMove handlers (the ov3 startDrag path). Two related traps:
+  WM_CAPTURECHANGED did NOT fire on a same-thread capture handoff in
+  testing - guard with a button-state check inside MouseMove instead; and
+  synthetic SendInput MOUSEEVENTF_ABSOLUTE on this box maps relative to
+  the PRIMARY screen, not the virtual desktop (virtual-relative
+  normalization lands +1216 px off with the dual-monitor layout).
 - **Handoff exit codes lie** (always 0). Read `handoff-result.json`, not `$LASTEXITCODE`.
 - **A launcher keeps the server alive.** `run-basalt.ps1` is crash-guarded: Stop
   retries the kill up to 3 times within 150 s, then warns the user to close the
@@ -819,6 +860,138 @@ test-voice-overlay-window.ps1 / test-webview2-mic-probe.ps1):
 - The TTS worker protocol's request() takes (text, voice, out) - swapping text
   and voice synthesizes the VOICE NAME (the closed-loop selftest caught it:
   the transcript read back 'Phonon Zoe').
+- **`let` TDZ vs the earliest tick (ov2)**: the circle mode's earliest-tick
+  restore (setMinified -> syncMicUi) runs BEFORE the later VU/mic sections'
+  declarations - `let micStream`/`ringTarget`/`ringLevel` were in their TDZ, so
+  a page reloaded with the minified flag died with "Cannot access 'micStream'
+  before initialization" (and the rAF loop then threw on 'ringLevel' every
+  frame). State that early code touches must be declared in the top
+  settings-persistence block. The page now also logs uncaught errors to
+  /client-log (window.addEventListener("error")) - a dying script is otherwise
+  INVISIBLE from the host (the page just never finishes).
+- **MinimumSize clamps a SHOWN form's programmatic resize**: ClientSize below
+  MinimumSize snaps to MinimumSize on a shown form (150x230 came back as
+  320x420; an UNshown form does not clamp - hence the misleading standalone
+  probe). voice-overlay.ps1 lowers MinimumSize around the minify resize and
+  restores it on restore.
+- **ExecuteScriptAsync does NOT await promises**: it JSON-serializes the promise
+  object itself ({}). Async page test hooks must store their result in a window
+  variable the probe polls (the __ovToolChipTestRun pattern).
+- **WebView2's error page keeps the failed URL + the origin's localStorage**: a
+  navigation into a restarting sidecar looks "up" to a location.href check -
+  the real-page check must also require the page's own DOM/globals (the probe
+  requires typeof window.__ovDiag). The sidecar may be RESTARTED mid-run (the
+  backend agent iterates on it); treat connection-refused as transient, wait
+  for /health, and retry.
+
+### ov2 (2026-12-15): movable overlay + circle mode + tool-status chip
+
+The user-reported "window won't move" fix + three features, built by two
+parallel agents (frontend/host + backend) against a pinned contract.
+
+- **Drag is page-driven now.** The frameless window's Dock=Fill WebView2 means
+  the Chromium child HWND consumes EVERY mouse message over the client area -
+  the WinForms MouseDown/Move/Up handlers only ever fired over the (zero)
+  non-WebView2 pixels (that was the "stuck" bug). The page owns the drag:
+  pointerdown on a non-interactive surface (top bar with a visible ⋮⋮ grip,
+  the stage/globe; buttons/inputs/transcript-text/settings excluded) ->
+  setPointerCapture -> movement accumulated -> ONE `moveBy` cmd per animation
+  frame (device px = CSS px x devicePixelRatio, flushed on pointerup) -> the
+  host clamps to SystemInformation.VirtualScreen + the existing debounced
+  geometry save persists the new place. Every cmd emits
+  Write-Event 'ui' 'voice.overlay' action='move'|'minify'|'restore' + CLog.
+  The WinForms handlers stay as a harmless border fallback. Double-click the
+  top bar = togglePin (unchanged). Dragging works identically in both modes.
+- **Circle (minified) mode**: the ─ header button (or the persisted flag)
+  resizes the form IN PLACE to the 150x230 capsule + re-clips the region to a
+  pill (r=40; Set-VoiceOvRegion replaces the inline clip and disposes the old
+  Region). The page hides everything but the globe (~120px circle centered in
+  the top 150px) + three floating 36px round buttons (restore ⤢ / mic
+  mute-unmute - shares the settings auto-listen state variable, persisted /
+  hide ✕) + a VU RING around the globe whose radius/glow track the live
+  post-gain mic RMS (the VU meter's own source, attack/release smoothed) - the
+  circle is a living presence indicator while the conversation keeps running
+  (STT/TTS/LLM continue). Double-click/double-tap the circle restores. The
+  mode persists (localStorage basalt.voice.minified); a reload sends
+  cmd minify from the earliest script tick. Attach-VoiceOvGeomGuard keeps the
+  dashboardGeom.voice record at the EXPANDED size while minified (Get-
+  DashboardGeom rejects w<200 - the capsule size would corrupt the record).
+- **Tool-status chip**: the backend agent (same release) added voice\
+  sessions.py - read-only OpenChamber memory (SQLite message-store + FTS5,
+  LIKE fallback) behind GET /sessions/search|recent|<id>/messages + a
+  sessions block in /health - and /llm-stream now emits
+  {type:"tool", name, detail} per tool call when the assistant searches its
+  memory. The page renders a floating chip (search_sessions/list_recent_
+  sessions/read_session -> "🔎 searching OpenChamber sessions…",
+  get_screen_context -> "🖥 checking your screen…", unknown -> "🔎 working…"),
+  cleared on the first delta/done/error; it never touches the sentence-split
+  TTS pipeline. Proven end-to-end by the window probe (simulated SSE through
+  the real parser + a real recall turn: search_sessions @0.7 s).
+
+Harness: verify-companion-voice.ps1 grew 43 -> 83 checks (the ov2 contract on
+both sides + the window probe's moveBy/minify/restore/geometry-guard/reload/
+event-shape/tool-chip checks); test-voice-overlay-window.ps1 drives all of it
+against its own window instance (the user's live overlay is never touched).
+
+### ov3 (2026-12-15): vision tools + screenshot thumbnails + tactile native drag
+
+The second two-agent release against a pinned contract (frontend/host +
+backend); the backend landed first and is in production.
+
+- **Vision / window-control tools**: `get_screen_context` is REMOVED, replaced
+  by `look_at_screen(target?)`, `list_windows()`, `activate_window(reference)`
+  and `open_app(name)` (voice\screens.py - the backend agent).
+  look_at_screen resolves voice references (window title/app, "second
+  monitor", "left screen"; omit for the window in front) and captures
+  FOCUS-FREE (PrintWindow/BitBlt - the foreground window does NOT change);
+  open_app ACTIVATES an already-running app instead of launching a second
+  copy. /health carries the `vision` block ({screens, engineModel}) - its
+  presence is what the window probe's vision e2e gates on.
+- **{type:"screenshot"} SSE event**: at capture time during a look_at_screen
+  round: {"type":"screenshot","label","pngBase64","mime","w","h"} - zero or
+  more per turn, possibly between tool events; the DISPLAY version (JPEG,
+  long side <= 480 px; the engine sees a separate <= 1280 px image). The page
+  renders TURN-LOCAL thumbnails (rounded <= 160 px, caption "🖥 <label>",
+  click-expand <= 340 px inline; > 3 per turn collapse into a "+N more"
+  note). The images are NOT persisted in the localStorage transcript (they
+  would bloat it) - a caption line "🖥 looked at <label>" goes into the
+  history instead. Hidden while minified (with the chat), return on restore;
+  excluded from the drag surfaces. The parser is mime-tolerant (mime field ->
+  magic-byte sniff -> png default; existing data: URLs pass through).
+- **Chip labels**: look_at_screen -> "🖥 looking at <detail>…", list_windows
+  -> "🖥 listing your windows…", activate_window -> "🪟 bringing <detail> to
+  front…", open_app -> "🚀 opening <detail>…"; the legacy get_screen_context
+  stays mapped (an ov2 sidecar mid-rollout may emit it); the chip RE-SHOWS on
+  every tool event (narration deltas can land between tool rounds).
+- **Tactile native drag** (the user-reported "window doesn't move until
+  release"): the ov2 page-driven drag measured ~590 ms median lag (one IPC +
+  one UI-thread queue entry + two file appends per animation frame - the
+  window caught up after release). The user-facing drag is now the page's
+  startDrag cmd (> 6 px of drag intent on a non-interactive surface) + the
+  host's SetCapture on the form: the EXISTING WinForms drag handlers move the
+  window per-message with ZERO IPC. {cmd:"setDragMask",rects} (device px,
+  <= 10/s debounce) is the page's interactive-surface declaration - the host
+  hit-test layer uses it for the form's own border/corner pixels. Drag
+  lifecycle: move.start event + {type:"drag",on:true} at start; clamp +
+  forced geometry save + move.end event + {type:"drag",on:false} at end. The
+  ov2 moveBy path stays (fallback + the probe's direct test channel).
+  EMPIRICAL ROUTING FACTS pinned by the micro-recipe harness (2026-12-15): a
+  FORM-level WM_NCHITTEST subclass NEVER fires over the Dock=Fill Chromium
+  child (0 hits on hover/drag), the classic synthetic
+  WM_NCLBUTTONDOWN/HTCAPTION recipe does NOT start the modal loop on this
+  build, child HTTRANSPARENT punch-through delivers hover routing but not
+  button messages - SetCapture is what works; and there is NO modal loop, so
+  WM_ENTERSIZEMOVE/EXITSIZEMOVE are NOT the lifecycle here (the documented
+  deviation from the task's design).
+
+Harness: verify-companion-voice.ps1 grew 83 -> 126 checks (the ov3 contract on
+both sides: the page's vision chip labels + thumbnail renderer + drag-mask/
+startDrag side, the host's SetCapture lifecycle + hit-test layer, CONTRACT.md
+documentation, and the window probe's tool-chip-parser (new labels + the
+re-show), screenshot-render (render/expand/stack/minify-hide/turn-local
+persistence/drag-exclusion), vision-e2e (real tool + screenshot events against
+production) and native-drag (synthetic SendInput drag: tactile tracking +
+event pair + geometry + masked-button click) checks).
 
 The 2026-12-15 floating voice companion landed (user-requested): the frameless
 topmost overlay window + the voice sidecar (streaming STT in, sentence-pipelined

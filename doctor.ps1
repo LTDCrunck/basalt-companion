@@ -2,7 +2,10 @@
 # One command bundling the checks an ad-hoc debug session does by hand:
 #   engine/port 8081, companion + worker liveness, state.json schema sanity (M4),
 #   config validation (the M12 validators on the real files), disk headroom (M7),
-#   analytics CSV consistency, log/event sizes, the gateway/tailnet checks
+#   analytics CSV consistency, log/event sizes, the voice companion checks
+#   (sidecar/overlay/models/TTS presence + optional sidecar liveness - all
+#   PASS/WARN/INFO only: the voice companion is an optional domain like the
+#   gateway, 2026-12-15), the gateway/tailnet checks
 #   (Wave A G5: bind scope, 401/200 probes, token+ACL, tailscale state, startup log)
 #   and the WebView2 probe (absorbs test-webview2-probe.ps1 - that script stays for
 #   standalone use).
@@ -287,6 +290,34 @@ if (Test-Path $GwStartupLog) {
 # the composite verdict, in the plan's semantics (the exit code already carries it)
 $gwVerdict = if ($gwDown) { 'down' } elseif ($gwIssues -gt 0) { 'degraded' } else { 'working' }
 Doc 'INFO' 'gateway:verdict' "remote access: $gwVerdict - the backend (port 8081) is independent; gateway problems degrade the exit code, they never take it to DOWN"
+
+# ---------- voice companion (sidecar + overlay + models, 2026-12-15) ----------
+# The voice companion is its own failure domain (like the gateway): every check
+# below emits PASS/WARN/INFO only - the sidecar is OPTIONAL until the first
+# overlay open, so absence degrades to INFO/WARN, never DOWN. Read-only.
+$voicePy    = "$Dir\voice\server.py"
+$voiceHtml  = "$Dir\web\voice\index.html"
+$voiceNemo  = "$Dir\models\stt\sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8-2026-06-11\tokens.txt"
+$voicePara  = "$Dir\models\stt\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8\tokens.txt"
+$voiceTts   = 'C:\Users\<user>\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe'
+if (Test-Path $voicePy) { Doc 'PASS' 'voice:server' 'voice\server.py present' }
+else { Doc 'WARN' 'voice:server' 'voice\server.py missing (the overlay cannot run without it)' }
+if (Test-Path $voiceHtml) { Doc 'PASS' 'voice:overlay' 'web\voice\index.html present' }
+else { Doc 'WARN' 'voice:overlay' 'web\voice\index.html missing' }
+if ((Test-Path $voiceNemo) -and (Test-Path $voicePara)) {
+    Doc 'PASS' 'voice:models' 'Nemotron streaming + Parakeet STT models present (hardlinked into models\stt)'
+} else { Doc 'WARN' 'voice:models' 'STT models missing under models\stt (hardlink copies from the playroom session)' }
+if (Test-Path $voiceTts) { Doc 'PASS' 'voice:tts' 'kokoro-sapi setup.exe present' }
+else { Doc 'WARN' 'voice:tts' 'kokoro-sapi setup.exe missing (TTS unavailable; assets stay shared under %LOCALAPPDATA%\KokoroSapi)' }
+$voiceListeners = @(Get-NetTCPConnection -State Listen -LocalPort 8378 -ErrorAction SilentlyContinue)
+if ($voiceListeners.Count -gt 0) {
+    try {
+        $vh = Invoke-RestMethod 'http://127.0.0.1:8378/health' -TimeoutSec 3
+        Doc 'PASS' 'voice:service' "sidecar answering (engine ok=$($vh.engine.ok) model=$($vh.llmModel) stt-stream-loaded=$($vh.stt.streamLoaded))"
+    } catch { Doc 'WARN' 'voice:service' 'something LISTENS on 8378 but /health does not answer (zombie sidecar?)' }
+} else {
+    Doc 'INFO' 'voice:service' 'not running (lazy by design - starts on the first overlay open: tray "Voice companion")'
+}
 
 # ---------- disk headroom (M7 threshold) ----------
 $free = Get-FreeDiskGiB $Dir

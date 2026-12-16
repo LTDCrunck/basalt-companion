@@ -14,6 +14,11 @@ $script:pollTimer.Add_Tick({
         Test-Worker
         $snap = Read-WorkerSnapshots
         if ($snap) { Update-FromSnapshot $snap }
+        # Voice companion (2026-12-15): project the sidecar's health verdict
+        # (probe owned by the voice-health runspace; this call only reads the
+        # shared dictionary + drives the respawn backoff - no blocking I/O here)
+        # and keep the tray's 'Voice service' item fresh.
+        try { Update-VoiceServiceState } catch { Log-Throttled 'voice svc' $_.Exception.Message }
         # last-active tracking (issue #5) reads the projected status; it reads one small
         # config file and writes it at most once per 60 s debounce - cheap enough to keep
         # on the UI thread (it also drives Save-State + config rewrites, UI-adjacent by design).

@@ -696,6 +696,28 @@ function Rebuild-Menu {
     $miDashCl.Add_Click({ Show-ClassicDashboard })
     $script:cms.Items.Add($miDashCl) | Out-Null
 
+    # Floating voice companion (2026-12-15): opens the frameless topmost
+    # overlay (web\voice\index.html via the voice sidecar on 8378). The sidecar
+    # starts lazily on the first open and stays resident afterwards.
+    $miVoice = New-Object System.Windows.Forms.ToolStripMenuItem('Voice companion')
+    $miVoice.Add_Click({
+        try { Show-VoiceOverlay 'tray' }
+        catch { Toast 'Companion' "Could not open the voice overlay: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($miVoice) | Out-Null
+
+    $miVoiceHide = New-Object System.Windows.Forms.ToolStripMenuItem('Hide voice overlay')
+    $miVoiceHide.Add_Click({
+        try { if ($script:voiceOvWin -and -not $script:voiceOvWin.IsDisposed) { $script:voiceOvWin.Hide() } } catch { }
+    })
+    $script:cms.Items.Add($miVoiceHide) | Out-Null
+
+    # Voice service health (projected by Update-VoiceServiceState on the poll
+    # tick; 'off' until the first overlay open - the sidecar is lazy by design).
+    $script:miVoiceSvc = New-Object System.Windows.Forms.ToolStripMenuItem('Voice service: off')
+    $script:miVoiceSvc.Enabled = $false
+    $script:cms.Items.Add($script:miVoiceSvc) | Out-Null
+
     # Basalt serves a full web dashboard at the port root (issue #4, 2026-12-09: the menu had no
     # entry for it). Port 8081 in both modes - Strata aliases it during a handoff.
     $miWeb = New-Object System.Windows.Forms.ToolStripMenuItem('Open website (web UI)')
@@ -873,6 +895,8 @@ function Rebuild-Menu {
         $script:reallyExit = $true
         if ($script:dashboard) { $script:dashboard.Close() }
         try { Close-Wv2Dashboard } catch {}
+        try { Close-VoiceOverlay } catch {}
+        try { Stop-VoiceService 'exit' } catch {}
         try { Stop-Worker } catch {}
         try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}
         [System.Windows.Forms.Application]::Exit()
