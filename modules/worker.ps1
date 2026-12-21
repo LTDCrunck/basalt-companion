@@ -48,6 +48,14 @@
 #   costPower($null|hashtable - cost comparison 2026-12-16: @{ rows; powerN; wh;
 #           coveredHours; avgW } - today's GPU-energy integration from the analytics
 #           CSV; $null until the first ~60 s cycle or on read failure)
+#   gates(@{ ram; vram; disk } - resource gates 2026-12-19: each cell $null
+#           (inactive) or @{ resource; freeAmount; neededAmount; detail; since } -
+#           the RAM/VRAM/disk gate states, evaluated EVERY tick; the UI projects
+#           them (status.ps1) and the gate window (modules\gate-window.ps1)
+#           adapts to whichever gate holds the load)
+#   gateAnnounce(string|$null - the gate announcement, set ONLY on the tick a gate
+#           goes active (the burst/alert edge pattern); the UI toasts it + auto-
+#           opens the resource window exactly once per episode)
 
 param([object]$Ctl, [object]$Queue, [hashtable]$Cfg)
 $ErrorActionPreference = 'Continue'
@@ -87,6 +95,20 @@ foreach ($gk in @('GatewayRepoDir','GatewayCaddyfile','GatewayTokenFile','Gatewa
 # The S5 re-alert window reuses $script:AlertRealertMin (30) and the ntfy channel
 # reuses $script:AlertNtfyTopic - both already forwarded by worker-host.
 $script:GatewayAlertSustainMin = if ($Cfg.ContainsKey('GatewayAlertSustainMin')) { [double]$Cfg.GatewayAlertSustainMin } else { 5.0 }
+# Resource gates (2026-12-19): the companion announces + surfaces the moment a
+# resource gate holds the model load. $script:RamGateGiB MIRRORS run-basalt.ps1's
+# $RamGateGiB (OBSERVE-ONLY - the launcher's gate logic is never touched); the
+# VRAM floor is the free-VRAM level below which no Basalt model load can start on
+# this 16 GiB card - the default entry's min-free-vram-mib from basalt_config.json
+# wins when set (Get-VramGateNeedMiB; the server's own knob, OFF by default); the
+# disk threshold arrives via the dot-sourced disk.ps1 ($script:DiskGuardMinGiB).
+# NB: the FLOOR constant is deliberately named differently from the $script:
+# vramGate* state variables below - PowerShell names are case-INSENSITIVE, so a
+# $script:VramGateNeedMiB constant would be the SAME variable as a
+# $script:vramGateNeedMiB state initialization and would get wiped by it (this
+# bit the first build of this feature - found by test-gate-window.ps1).
+$script:RamGateGiB       = 35.0
+$script:VramGateFloorMiB = 6144
 
 $script:wdLastErr = [datetime]::MinValue   # Log-Throttled's shared throttle clock
 function WLog([string]$m) {
@@ -119,17 +141,21 @@ function Log-Throttled([string]$tag, [string]$msg) {
 # (set above) and Write-AnalyticsSample, which reads $script:mode / $script:statusOk /
 # $script:status / $script:gapToday - all of them exist in this scope below.
 # process-tree provides Get-ServeRoots / Get-LauncherRoots (their Stop-*/Start-* halves
-# are never called from this runspace). events.ps1 (M5) provides Write-Event ->
-# events.jsonl. gateway.ps1 (Wave A G1+G6, 2026-12-14) provides Get-GatewayStatus +
-# the probe helpers; its path defaults only fill what the $Cfg seam above did not set.
-# cost.ps1 (2026-12-16) provides the pure cost-comparison functions; the worker uses
-# Get-GpuEnergyFromSamples for the daily GPU-energy integration only.
+# are never called from this runspace). disk.ps1 (M7) provides Get-FreeDiskGiB +
+# $script:DiskGuardMinGiB for the resource-gate evaluation (2026-12-19); its
+# Confirm-DiskSpace/Confirm-DiskPrompt halves stay UI-side. events.ps1 (M5)
+# provides Write-Event -> events.jsonl. gateway.ps1 (Wave A G1+G6, 2026-12-14)
+# provides Get-GatewayStatus + the probe helpers; its path defaults only fill what
+# the $Cfg seam above did not set. cost.ps1 (2026-12-16) provides the pure
+# cost-comparison functions; the worker uses Get-GpuEnergyFromSamples for the
+# daily GPU-energy integration only.
 $script:mode       = [string]$Cfg.Mode
 $script:statusOk   = $false
 $script:status     = $null
 $script:gapToday   = 0
 . "$ModulesDir\analytics.ps1"
 . "$ModulesDir\process-tree.ps1"
+. "$ModulesDir\disk.ps1"
 . "$ModulesDir\events.ps1"
 . "$ModulesDir\gateway.ps1"
 . "$ModulesDir\cost.ps1"
@@ -202,6 +228,38 @@ $script:gwAlertFired    = $false
 # the worker never needs the cost settings (it only measures).
 $script:costPowerAgg = $null
 $script:costPowerAt  = [datetime]::MinValue
+# Resource gates (2026-12-19): the three gate states + the episode latches. Each
+# gate state is a hashtable { resource; freeAmount; neededAmount; detail; since }
+# or $null (inactive); they ride every snapshot as 'gates' and the announce edge
+# rides 'gateAnnounce' (the burst/alert pattern: set ONLY on the tick a gate goes
+# inactive->active, so the UI toasts + auto-opens the resource window once per
+# episode). The RAM gate's evidence is the launcher transcript's "waiting for RAM"
+# lines (Update-RamGateEvidence; a launcher-up/serve-start epoch pair in the
+# run-log drives the state fallback); the VRAM gate compares free VRAM to the
+# model's need (a GpuBusy log line enriches it best-effort); the disk gate reads
+# the same threshold disk.ps1 guards with, plus the UI's prompt marker in the Ctl.
+$script:gateRam       = $null
+$script:gateVram      = $null
+$script:gateDisk      = $null
+$script:gateRamFired  = $false
+$script:gateVramFired = $false
+$script:gateDiskFired = $false
+$script:gateAnyActive = $false
+$script:gateAnnounce  = $null
+$script:ramGateSeenAt   = $null   # last "waiting for RAM" transcript line (25 s freshness)
+$script:ramGateFreeGiB  = $null
+$script:ramGateNeedGiB  = $null
+$script:vramGateSeenAt  = $null   # last GpuBusy log line (120 s freshness; best-effort)
+$script:vramGateFreeMiB = $null
+$script:vramGateNeedSeenMiB = $null   # the need last observed (status/logs); record only
+$script:vramGateHolders = $null
+$script:vramGateNeedAt  = [datetime]::MinValue   # 60 s cache of the config read
+$script:vramGateNeedCfg = $null                   # $null = no min-free-vram-mib set
+$script:vramHolderAt    = [datetime]::MinValue   # 60 s cadence of the holder probe
+$script:launcherTranscript = $null   # the newest launcher-*.log being tailed
+$script:transcriptScan     = [datetime]::MinValue
+$script:lastLauncherUp     = $null   # run-log epoch: last "==== launcher up" line
+$script:lastServeStart     = $null   # run-log epoch: last "==== start" line
 
 # ---------- RAM/VRAM/GPU from the OS (only when the status JSON lacks the machine block) ----------
 function Get-MemFallback {
@@ -310,6 +368,15 @@ function Tail-Logs {
             }
             # no gap counting here - the run-log is a tee of the engine's own output
             # (counting it here too double-counted every event; engine.log-only since 2026-12)
+            # Resource gates (2026-12-19): the launcher's phase epochs. "====
+            # launcher up" opens the RAM-gate state fallback's window (a fresh
+            # launch); "==== start" (written AFTER Wait-RamBack returns) closes it
+            # - the serve loop is starting, the RAM gate has passed this launch.
+            if ($line -match '==== launcher up pid (\d+)') {
+                $script:lastLauncherUp = Get-Date
+                $script:lastServeStart = $null
+            }
+            elseif ($line -match '==== start ') { $script:lastServeStart = Get-Date }
         }
     }
     # newest engine.log under the cache (rescan every 60 s), NOT mode-gated: the day's
@@ -341,7 +408,13 @@ function Tail-Logs {
                     if ($line -match 'gap_ms=([\d.]+)') { $script:lastGapMs = [double]$Matches[1] }
                 }
             }
-            if ($line -match 'RAM low|RAM critical|left VRAM dropped') {
+            # 2026-12-19 (0.10 alignment): tightened from the loose 'RAM low|RAM
+            # critical|left VRAM dropped' - 0.9/0.10 add warning lines that merely
+            # CONTAIN "RAM" (#3161 idle-sleep unload, #3108 elastic-KV room), which
+            # the loose pattern could inflate ramToday/ramEvents with. Confirmed
+            # prefixes only (live engine.log + the M1 fixtures): the harness lines
+            # at verify-companion-worker.ps1:84-85 still match.
+            if ($line -match 'basalt: \w+: RAM (low|critical)|basalt serve: RAM low|left VRAM dropped') {
                 if ($isToday) {
                     $script:ramToday++
                     # M10: engine RAM lines carry NO timestamp - without this the event
@@ -349,6 +422,19 @@ function Tail-Logs {
                     # health trigger was inert (M1 fixtures found it; wave 2 flagged it).
                     if ($ts) { $script:ramEvents.Add($ts) } else { $script:ramEvents.Add((Get-Date)) }
                 }
+            }
+            # Resource gates (2026-12-19): the server's GpuBusy refusal text
+            # (service_load.py _ensure_loaded: "the GPU is in use by another program:
+            # X MiB of VRAM free, the model needs Y (min_free_vram_mib); held by Z -
+            # it stays unloaded until that is free"). It is returned as a 503 body,
+            # NOT logged, so this is best-effort enrichment - the state comparison
+            # in Invoke-GateCheck is the real detector. The numbers ride the gate
+            # until fresher ones arrive.
+            if ($line -match 'the GPU is in use by another program: (\d+) MiB of VRAM free, the model needs (\d+)') {
+                $script:vramGateSeenAt = Get-Date
+                $script:vramGateFreeMiB = [double]$Matches[1]
+                $script:vramGateNeedSeenMiB = [double]$Matches[2]
+                if ($line -match 'held by (.+?) - it stays unloaded') { $script:vramGateHolders = $Matches[1].Trim() }
             }
             if ($script:mode -eq 'basalt' -and $line -match 'decode expert cache hit rate: ([\d.]+)%') { $script:expertHit = [double]$Matches[1] }
         }
@@ -447,9 +533,25 @@ function New-HealthResult([string]$level, [string[]]$whyList) {
     $script:healthWhy = (@($whyList) -join ' - ')
     return @{ level = $level; why = $whyList }
 }
+function Add-GateReasons($whyList) {
+    # Resource gates (2026-12-19): an active gate IS a load held up - it rides the
+    # health reasons so the chip tooltip/head explain it (the worker's gate states
+    # are $null unless a gate holds, so the harness goldens keep their exact copy).
+    if ($script:gateRam)  { $whyList.Add(('memory gate: {0:N1} of {1:N0} GiB free' -f $script:gateRam.freeAmount, $script:gateRam.neededAmount)) }
+    if ($script:gateVram) { $whyList.Add(('GPU gate: {0:N0} of {1:N0} MiB free' -f $(if ($null -ne $script:gateVram.freeAmount) { [double]$script:gateVram.freeAmount } else { 0 }), [double]$script:gateVram.neededAmount)) }
+    if ($script:gateDisk) { $whyList.Add(('disk gate: {0:N1} of {1:N0} GiB free' -f $script:gateDisk.freeAmount, $script:gateDisk.neededAmount)) }
+}
 function Get-HealthNew {
     $why = New-Object System.Collections.Generic.List[string]
-    if (-not $script:statusOk) { return New-HealthResult 'red' @('server not responding on 8081') }
+    if (-not $script:statusOk) {
+        # Resource gates (2026-12-19): an active gate is exactly WHY the server is
+        # not answering (e.g. the hidden launcher waiting for RAM) - the red reasons
+        # carry it so the user sees the hold instead of a bare "not responding".
+        $whyRed = New-Object System.Collections.Generic.List[string]
+        $whyRed.Add('server not responding on 8081')
+        Add-GateReasons $whyRed
+        return New-HealthResult 'red' @($whyRed)
+    }
     $s = $script:status
     if ($s.loading) { $why.Add('model loading') }
     $freeGiB = $null
@@ -471,6 +573,10 @@ function Get-HealthNew {
     if ($script:thermal -and $null -ne $script:thermal.gpuTempC -and $script:thermal.gpuTempC -ge 88) {
         $why.Add(('GPU {0:0} C at the thermal ceiling' -f $script:thermal.gpuTempC))
     }
+    # Resource gates (2026-12-19): an active gate is a load held up - it belongs
+    # in the human reasons (appended last; the goldens' order holds because the
+    # gate states are $null unless a gate holds).
+    Add-GateReasons $why
     if ($why.Count -gt 0) { return New-HealthResult 'yellow' @($why) }
     return New-HealthResult 'green' @()
 }
@@ -809,6 +915,255 @@ function Sync-GatewayWanted {
     if ($null -ne $wv) { $script:GatewayWanted = [bool]$wv }
 }
 
+# ---------- resource gates (2026-12-19): RAM / GPU-VRAM / disk ----------
+# The model load can be held up by a resource gate the companion used to sit out
+# in silence (the RAM gate especially: the hidden launcher waits up to 3 min with
+# no visible cue - the user just stares at a spinner). These functions evaluate
+# the three gates every tick, latch ONE announcement per episode (the burst/alert
+# edge pattern) and publish the states on every snapshot as 'gates' + the edge
+# message as 'gateAnnounce'. The UI projects them (status.ps1: toast + auto-open
+# of modules\gate-window.ps1); the worker never touches the UI.
+function Find-LauncherTranscript {
+    # The newest launcher transcript (logs\launcher-<date>-pid<N>.log - run-basalt.ps1's
+    # Start-Transcript): the RAM gate's "waiting for RAM" lines live THERE, not in
+    # the run-log the worker already tails. 60 s rescan, newest wins (the
+    # engine-log discovery pattern). A NEW path attaches at the file's END: only
+    # lines written after the attach count - the transcript carries no per-line
+    # timestamps, so a stale episode's lines must never announce a gate the
+    # worker never saw start (the state fallback in Invoke-GateCheck covers an
+    # episode already in flight at companion start).
+    $now = Get-Date
+    if ($now -lt $script:transcriptScan) { return }
+    $script:transcriptScan = $now.AddSeconds(60)
+    try {
+        $cand = Get-ChildItem $RunLogDir -Filter 'launcher-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($cand -and $cand.FullName -ne $script:launcherTranscript) {
+            $script:launcherTranscript = $cand.FullName
+            $script:logOffsets[$cand.FullName] = @{ offset = $cand.Length }
+            WLog "launcher transcript now: $($cand.FullName)"
+        }
+    } catch { Log-Throttled 'transcript-scan' $_.Exception.Message }
+}
+function Update-RamGateEvidence {
+    # Tail the newest launcher transcript for the RAM gate's lines. Wait-RamBack
+    # (run-basalt.ps1 - OBSERVE-ONLY, its logic is never touched) writes
+    # "[basalt-ps1] waiting for RAM: X GiB free (want >= Y)" every 10 s WHILE it
+    # waits, then either the gate passes silently or it writes "WARNING: starting
+    # with only X GiB free" and starts anyway. Freshness: the gate is active only
+    # while a waiting line was seen within 25 s (the launcher's own cadence is
+    # 10 s) - a transcript that goes quiet ends the episode.
+    Find-LauncherTranscript
+    if (-not $script:launcherTranscript) { return }
+    foreach ($line in (Read-NewLines $script:launcherTranscript $script:logOffsets)) {
+        if ($line -match 'waiting for RAM: ([\d.]+) GiB free \(want >= (\d+)\)') {
+            $script:ramGateFreeGiB = [double]$Matches[1]
+            $script:ramGateNeedGiB = [double]$Matches[2]
+            $script:ramGateSeenAt = Get-Date
+        }
+        elseif ($line -match 'WARNING: starting with only ([\d.]+) GiB free') {
+            $script:ramGateSeenAt = $null   # the gate gave up waiting: the episode ends
+        }
+    }
+}
+function Get-GateFreeRamGiB {
+    # Free RAM GiB for the gate checks: the status machine block when it answers,
+    # else the OS/nvidia-smi fallback (10 s cache - no spawn storm). $null = unknown.
+    if ($script:statusOk -and $script:status -and $script:status.machine -and $script:status.machine.ram) {
+        try { return [double]$script:status.machine.ram.total_gib - [double]$script:status.machine.ram.used_gib } catch { }
+    }
+    $fb = Get-MemFallback
+    if ($fb) { try { return $fb.ramTotal - $fb.ramUsed } catch { } }
+    return $null
+}
+function Get-GateFreeVramMiB {
+    # Free VRAM MiB for the gate checks: same source discipline as the RAM helper.
+    if ($script:statusOk -and $script:status -and $script:status.machine -and $script:status.machine.gpu -and
+        $script:status.machine.gpu.PSObject.Properties['total_mib']) {
+        try { return [double]$script:status.machine.gpu.total_mib - [double]$script:status.machine.gpu.used_mib } catch { }
+    }
+    $fb = Get-MemFallback
+    if ($fb -and $null -ne $fb.vramTotalGiB) { try { return ($fb.vramTotalGiB - $fb.vramGiB) * 1024 } catch { } }
+    return $null
+}
+function Get-VramGateNeedMiB {
+    # The VRAM a model load needs: the default entry's (models[0] - the preload)
+    # min-free-vram-mib from basalt_config.json when set (the server's own gate
+    # knob, OFF by default - service_core.py), else the companion-side floor
+    # ($script:VramGateFloorMiB). 60 s cache; a broken config degrades to the floor.
+    $now = Get-Date
+    if ($now -lt $script:vramGateNeedAt) { return $script:vramGateNeedCfg }
+    $script:vramGateNeedAt = $now.AddSeconds(60)
+    $cfgNeed = $null
+    try {
+        $cfgPath = Join-Path $BasaltDir 'basalt_config.json'
+        if (Test-Path $cfgPath) {
+            $j = Get-Content $cfgPath -Raw -ErrorAction Stop | ConvertFrom-Json
+            $m0 = @($j.models)[0]
+            if ($m0 -and $m0.PSObject.Properties['min-free-vram-mib']) { try { $cfgNeed = [int]$m0.'min-free-vram-mib' } catch { $cfgNeed = $null } }
+        }
+    } catch { Log-Throttled 'vram-need-config' $_.Exception.Message }
+    $script:vramGateNeedCfg = $cfgNeed
+    return $cfgNeed
+}
+function Get-VramHolderSummary {
+    # Best-effort VRAM holders for the announcement detail: nvidia-smi's compute-app
+    # PIDs mapped to process names. On Windows (WDDM) NVML reports the PIDs but NOT
+    # the per-process amounts (verified 2026-12-19: every row is [N/A]) - the list
+    # still says WHO holds the card, which is what the announcement needs. Top 3 +
+    # a count; the gate window lists them all. $null on failure. The worker owns
+    # this blocking I/O (the UI thread never runs nvidia-smi for the announcement).
+    try {
+        $rows = @(& nvidia-smi --query-compute-apps=pid --format=csv,noheader,nounits 2>$null)
+        if ($rows.Count -eq 0) { return $null }
+        $names = @{}
+        foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) { try { $names[[int]$p.Id] = $p.ProcessName } catch { } }
+        $out = New-Object System.Collections.Generic.List[string]
+        foreach ($r in $rows) {
+            $c = ([string]$r) -split ','
+            $procId = 0
+            if ($c.Count -lt 1 -or -not [int]::TryParse($c[0].Trim(), [ref]$procId)) { continue }
+            $nm = if ($names.ContainsKey($procId)) { $names[$procId] } else { 'pid' }
+            $out.Add("$nm ($procId)")
+        }
+        $all = $out.ToArray()
+        if ($all.Count -eq 0) { return $null }
+        $tail = if ($all.Count -gt 3) { " +$($all.Count - 3) more" } else { '' }
+        return (($all | Select-Object -First 3) -join ', ') + $tail
+    } catch { return $null }
+}
+function Invoke-GateCheck([int]$launchCount) {
+    # Evaluate the three resource gates + drive the announce/release edges. Runs
+    # EVERY tick (the 2 s op / 10 s idle cadence - a gate must not wait on the
+    # 60 s slow path). $launchCount is the launcher count the main loop already
+    # computed (Get-LauncherRoots). Publishes $script:gateRam/gateVram/gateDisk +
+    # $script:gateAnnounce (the message rides the snapshot ONLY on an edge tick,
+    # so the UI toasts + auto-opens exactly once per episode).
+    $now = Get-Date
+    Update-RamGateEvidence
+
+    # --- RAM gate: the launcher's Wait-RamBack (observe-only) ---
+    $ramActive = $false
+    if ($script:ramGateSeenAt -and (($now - $script:ramGateSeenAt).TotalSeconds -lt 25)) {
+        $ramActive = $true   # transcript evidence: the launcher is waiting NOW
+    }
+    elseif ($launchCount -gt 0 -and -not $script:statusOk -and $script:lastLauncherUp -and $null -eq $script:lastServeStart) {
+        # state fallback (transcript unavailable): a launcher is up, the server is
+        # not answering, and the serve loop has NOT started since this launch (the
+        # "==== start" epoch) - the launcher sits before Wait-RamBack's exit. The
+        # free-RAM check below keeps it honest.
+        $freeRam = Get-GateFreeRamGiB
+        if ($null -ne $freeRam -and $freeRam -lt $script:RamGateGiB) {
+            $ramActive = $true
+            $script:ramGateFreeGiB = $freeRam
+            $script:ramGateNeedGiB = $script:RamGateGiB
+        }
+    }
+    if ($ramActive -and $null -ne $script:ramGateFreeGiB) {
+        $script:gateRam = @{ resource = 'ram'; freeAmount = [math]::Round($script:ramGateFreeGiB, 1); neededAmount = $script:ramGateNeedGiB
+                             detail = ('waiting for RAM: {0:N1} of {1:N0} GiB free' -f $script:ramGateFreeGiB, $script:ramGateNeedGiB)
+                             since = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') }
+    }
+    else { $script:gateRam = $null }
+
+    # --- GPU/VRAM gate: free VRAM below the model's need while it is unloaded ---
+    $vramActive = $false
+    $needMiB = Get-VramGateNeedMiB
+    if ($null -eq $needMiB) { $needMiB = $script:VramGateFloorMiB }
+    if ($script:statusOk -and $script:status) {
+        $modelLoaded = $false
+        if ($script:status.PSObject.Properties['loaded']) { $modelLoaded = [bool]$script:status.loaded }
+        if (-not $modelLoaded) {
+            $freeMiB = Get-GateFreeVramMiB
+            if ($null -ne $freeMiB) { $script:vramGateFreeMiB = $freeMiB }
+            $script:vramGateNeedSeenMiB = $needMiB
+            $lineFresh = ($script:vramGateSeenAt -and (($now - $script:vramGateSeenAt).TotalSeconds -lt 120))
+            if (($null -ne $freeMiB -and $freeMiB -lt $needMiB) -or $lineFresh) { $vramActive = $true }
+        }
+    }
+    if ($vramActive) {
+        $script:gateVram = @{ resource = 'vram'
+                              freeAmount = $(if ($null -ne $script:vramGateFreeMiB) { [math]::Round($script:vramGateFreeMiB) } else { $null })
+                              neededAmount = [math]::Round($needMiB)
+                              holders = [string]$script:vramGateHolders
+                              detail = $(if ($script:vramGateHolders) { "GPU held by $($script:vramGateHolders)" } else { 'GPU held by another program' })
+                              since = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') }
+    }
+    else { $script:gateVram = $null }
+
+    # --- disk gate: free space at/below the guard threshold while something wants
+    # to start (the UI's prompt marker in the Ctl - disk.ps1 sets it when the
+    # Confirm-DiskSpace prompt fires - or a launcher coming up with the disk low) ---
+    $diskActive = $false
+    $freeDisk = Get-FreeDiskGiB $Dir
+    if ($null -ne $freeDisk -and $freeDisk -le $script:DiskGuardMinGiB) {
+        $guardPrompt = $null
+        try { $guardPrompt = Get-Ctl 'diskGate' } catch { }
+        $startingUp = ($launchCount -gt 0 -and -not $script:statusOk)
+        if ($guardPrompt -or $startingUp) {
+            $diskActive = $true
+            if ($guardPrompt -and $null -ne $guardPrompt.freeGiB) {
+                try { $freeDisk = [double]$guardPrompt.freeGiB } catch { }
+            }
+            $script:gateDisk = @{ resource = 'disk'; freeAmount = [math]::Round($freeDisk, 1); neededAmount = $script:DiskGuardMinGiB
+                                  detail = ('{0:N1} GiB free - below the {1:N0} GiB headroom the engine wants' -f $freeDisk, $script:DiskGuardMinGiB)
+                                  since = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') }
+        }
+    }
+    if (-not $diskActive) { $script:gateDisk = $null }
+
+    # --- announce edges (the burst/alert pattern: the message rides the snapshot
+    # ONLY on the tick a gate goes active; each latch re-arms when it clears) ---
+    $announces = New-Object System.Collections.Generic.List[string]
+    if ($script:gateRam -and -not $script:gateRamFired) {
+        $script:gateRamFired = $true
+        $announces.Add(('Load held - waiting for memory: {0:N1} of {1:N0} GiB free (the launcher waits up to 3 min, then starts with experts on SSD)' -f $script:gateRam.freeAmount, $script:gateRam.neededAmount))
+        Write-Event 'worker' 'gate.hold' @{ resource = 'ram'; freeGiB = $script:gateRam.freeAmount; needGiB = $script:gateRam.neededAmount; detail = [string]$script:gateRam.detail } ''
+    }
+    if (-not $script:gateRam) { $script:gateRamFired = $false }
+    if ($script:gateVram -and -not $script:gateVramFired) {
+        $script:gateVramFired = $true
+        if (-not $script:vramGateHolders) {
+            $script:vramGateHolders = Get-VramHolderSummary   # blocking I/O rides the worker
+            $script:vramHolderAt = $now
+            if ($script:vramGateHolders) {
+                $script:gateVram.holders = [string]$script:vramGateHolders
+                $script:gateVram.detail = "GPU held by $($script:vramGateHolders)"
+            }
+        }
+        $held = if ($script:vramGateHolders) { "; held by $($script:vramGateHolders)" } else { '' }
+        $announces.Add(("Load held - the GPU is busy: {0:N0} of {1:N0} MiB VRAM free, the model needs that much$held" -f $(if ($null -ne $script:gateVram.freeAmount) { [double]$script:gateVram.freeAmount } else { 0 }), [double]$script:gateVram.neededAmount))
+        Write-Event 'worker' 'gate.hold' @{ resource = 'vram'; freeMiB = $script:gateVram.freeAmount; needMiB = $script:gateVram.neededAmount; holders = [string]$script:vramGateHolders; detail = [string]$script:gateVram.detail } ''
+    }
+    if (-not $script:gateVram) { $script:gateVramFired = $false }
+    if ($script:gateDisk -and -not $script:gateDiskFired) {
+        $script:gateDiskFired = $true
+        $announces.Add(('Load held - disk low: {0:N1} of {1:N0} GiB free (the engine wants that headroom for logs, KV spill and caches)' -f $script:gateDisk.freeAmount, $script:gateDisk.neededAmount))
+        Write-Event 'worker' 'gate.hold' @{ resource = 'disk'; freeGiB = $script:gateDisk.freeAmount; needGiB = $script:gateDisk.neededAmount; detail = [string]$script:gateDisk.detail } ''
+    }
+    if (-not $script:gateDisk) { $script:gateDiskFired = $false }
+    # keep the VRAM gate's holder detail fresh while it stays active (the 60 s
+    # cadence keeps the nvidia-smi call cheap; the window + the events read it)
+    if ($script:gateVram -and (($now - $script:vramHolderAt).TotalSeconds -ge 60)) {
+        $script:vramHolderAt = $now
+        $h = Get-VramHolderSummary
+        if ($h -and $h -ne [string]$script:gateVram.holders) {
+            $script:vramGateHolders = $h
+            $script:gateVram.holders = $h
+            $script:gateVram.detail = "GPU held by $h"
+        }
+    }
+    $script:gateAnnounce = if ($announces.Count -gt 0) { $announces -join '  /  ' } else { $null }
+
+    # --- the release edge: every gate cleared after at least one was active ---
+    $anyActive = [bool]$script:gateRam -or [bool]$script:gateVram -or [bool]$script:gateDisk
+    if ($anyActive) { $script:gateAnyActive = $true }
+    elseif ($script:gateAnyActive) {
+        $script:gateAnyActive = $false
+        Write-Event 'worker' 'gate.release' @{ message = 'all resource gates cleared' } ''
+    }
+}
+
 # ---------- daily analytics aggregates (for the web sparklines + the cost row) ----------
 # One row per retained daily CSV, newest first: gaps = the last gap_today cell (the
 # counter is monotone within a day), decodeAvg = mean of the non-empty decode_tps cells.
@@ -931,6 +1286,18 @@ while ($true) {
         $script:thermal = Get-GpuThermal   # M10: thermal probe on the 10 s cache
         Add-Sample | Out-Null
 
+        # process-tree counts ride the gate checks too (they were snapshot-only;
+        # moving them up costs nothing - the worker owns the CIM queries)
+        $serveCount = 0; $launchCount = 0
+        try { $serveCount = @(Get-ServeRoots).Count } catch { Log-Throttled 'serve-count' $_.Exception.Message }
+        try { $launchCount = @(Get-LauncherRoots).Count } catch { Log-Throttled 'launcher-count' $_.Exception.Message }
+
+        # Resource gates (2026-12-19): the RAM/VRAM/disk gate evaluation + the
+        # announce edge ride EVERY tick (the 2 s op / 10 s idle cadence - a gate
+        # must not wait on the 60 s slow path). The states ride the snapshots as
+        # 'gates'; the announcement rides 'gateAnnounce' on the edge tick only.
+        Invoke-GateCheck $launchCount
+
         $health = Get-HealthNew
         $burst  = Get-BurstMessage
         $alert  = Invoke-AlertCheck   # M3: sustained-level escalation (edge -> snapshot.alert)
@@ -960,10 +1327,6 @@ while ($true) {
             # 'costPower' until the next cycle refreshes it.
             $script:costPowerAgg = Get-CostPowerAgg
         }
-
-        $serveCount = 0; $launchCount = 0
-        try { $serveCount = @(Get-ServeRoots).Count } catch { Log-Throttled 'serve-count' $_.Exception.Message }
-        try { $launchCount = @(Get-LauncherRoots).Count } catch { Log-Throttled 'launcher-count' $_.Exception.Message }
 
         if ((Get-Date) -gt $script:dailyAt.AddMinutes(30) -or $null -eq $script:dailyAgg) {
             $script:dailyAgg = Get-DailyAgg; $script:dailyAt = Get-Date
@@ -997,6 +1360,8 @@ while ($true) {
             gatewayPeers = $script:gatewayPeers           # Wave B S2: $null until the first peer probe
             gatewayAlert = $script:gatewayAlert           # Wave B S5: persistent message, $null = none
             costPower = $script:costPowerAgg              # cost comparison (2026-12-16): today's GPU-energy integration, $null until the first ~60 s cycle
+            gates = @{ ram = $script:gateRam; vram = $script:gateVram; disk = $script:gateDisk }   # resource gates (2026-12-19): each $null (inactive) or the gate state
+            gateAnnounce = $script:gateAnnounce           # the announcement, ONLY on the tick a gate goes active (the burst/alert edge pattern)
         }
         if ($Queue.Count -gt 40) { $Queue.Clear() }   # UI stopped draining - never grow unbounded
         $Queue.Enqueue($snap)

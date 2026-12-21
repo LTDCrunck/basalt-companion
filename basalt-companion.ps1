@@ -28,7 +28,9 @@
 #                               the worker dot-sources its OWN copy and does the writing)
 #   modules\process-tree.ps1    serve-tree / launcher process discovery + stop/start
 #   modules\disk.ps1            free-space measurement + the confirm-gate in front of
-#                               the server-(re)start entry points (M7, 2026-12-13)
+#                               the server-(re)start entry points (M7, 2026-12-13;
+#                               2026-12-19: a fired prompt also marks the Ctl so the
+#                               resource-gate announcement covers the disk gate too)
 #   modules\events.ps1          structured event log (M5, 2026-12-13): one JSON object
 #                               per line to events.jsonl - handoff episodes share a corr
 #                               GUID; health transitions/bursts, model switches,
@@ -75,6 +77,11 @@
 #   modules\models.ps1          model-selector tables + Basalt/Strata selection logic
 #   modules\kv.ps1              KV presets, config writers, fine-tune window
 #   modules\handoff-ui.ps1      handoff result tail, Start-Handoff, base-config lookup
+#   modules\gate-window.ps1     the resource gate window (2026-12-19): what is
+#                               consuming the blocked resource (RAM top-10 / GPU
+#                               holders / disk headroom) + the End buttons to free
+#                               it; auto-opened by the gate announcement (status.ps1)
+#                               and by the tray's 'Memory and resource usage...'
 #   modules\tray.ps1            tray icon, toast (fire-and-forget), context menu; runs
 #                               Rebuild-Menu at load time, so it must follow the dashboards
 #   modules\timers.ps1          2 s UI drain timer (applies snapshots + renders),
@@ -198,6 +205,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\models.ps1"
 . "$PSScriptRoot\modules\kv.ps1"
 . "$PSScriptRoot\modules\handoff-ui.ps1"
+. "$PSScriptRoot\modules\gate-window.ps1"
 . "$PSScriptRoot\modules\tray.ps1"
 . "$PSScriptRoot\modules\timers.ps1"
 

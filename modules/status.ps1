@@ -28,6 +28,12 @@
 # integration from the analytics CSV (@{ rows; powerN; wh; coveredHours; avgW };
 # $null until the first ~60 s cycle). dashboard-wv2.ps1 composes the full
 # cloud-vs-local comparison from it + state.json (modules\cost.ps1 pure functions).
+#
+# Resource gates (2026-12-19): $script:gateState - the worker's RAM/VRAM/disk gate
+# states projected from the snapshot's 'gates' field (each cell $null = inactive;
+# $null itself until the first snapshot). The announce edge ($snap.gateAnnounce,
+# set by the worker only on the tick a gate goes active) toasts + auto-opens the
+# resource window (modules\gate-window.ps1) - once per episode, the burst pattern.
 
 # ---------- gateway/tailnet display state (Wave A G1; written ONLY by Update-FromSnapshot) ----------
 $script:gatewayState = $null
@@ -41,6 +47,12 @@ $script:gatewayAlert  = $null   # S5: the persistent gateway-alert message ($nul
 # (@{ rows; powerN; wh; coveredHours; avgW }), written ONLY by Update-FromSnapshot.
 # $null until the worker's first ~60 s cycle - the dashboard renders '-' until then.
 $script:costPower = $null
+# Resource gates (2026-12-19): $script:gateState - the worker's three gate states
+# (@{ ram; vram; disk }, each cell $null (inactive) or @{ resource; freeAmount;
+# neededAmount; detail; since }), projected from the snapshot's 'gates' field.
+# Written ONLY by Update-FromSnapshot; every consumer MUST tolerate $null cells.
+# The gate window (modules\gate-window.ps1) adapts to whichever gate is active.
+$script:gateState = $null
 
 # ---------- RAM/VRAM/GPU phrase (dashboard head + tray tooltip), from snapshot fields ----------
 function Get-MemTxt {
@@ -138,6 +150,10 @@ function Update-FromSnapshot($snap) {
         # Same unconditional-assign discipline (a missing key projects $null - the
         # pre-first-cycle window and the legacy-shape tolerance).
         $script:costPower = $snap.costPower
+        # Resource gates (2026-12-19): the same unconditional-assign discipline -
+        # a missing key projects $null (the pre-first-snapshot window and the
+        # legacy-shape tolerance). The gate window reads $script:gateState.
+        $script:gateState = $snap.gates
         $script:serveTreeCount = [int]$snap.serveTreeCount
         $script:launcherCount = [int]$snap.launcherCount
         if ($snap.engineLog) { $script:engineLog = [string]$snap.engineLog }
@@ -155,6 +171,17 @@ function Update-FromSnapshot($snap) {
         # returns the message only on the fire edge; re-alerts ride a new edge)
         if ($snap.alert) {
             try { Toast 'Basalt alert' ([string]$snap.alert) 'Warning' } catch {}
+        }
+
+        # Resource gates (2026-12-19): ONE toast + the resource window auto-open
+        # per gate episode (the burst/alert edge pattern - the worker sets
+        # gateAnnounce only on the tick a gate goes active, so this never spams).
+        # Show-GateWindow is modal (the Show-TokenRotated precedent: the modal loop
+        # keeps pumping the poll timer); a second trigger while it is open just
+        # re-activates it (the window guards re-entrancy itself).
+        if ($snap.gateAnnounce) {
+            try { Toast 'Load held' ([string]$snap.gateAnnounce) 'Warning' } catch {}
+            try { Show-GateWindow -autoOpen } catch { CLog "gate window auto-open: $($_.Exception.Message)" }
         }
 
         # redraw the classic charts on the data change: the bitmap cache keys on the
