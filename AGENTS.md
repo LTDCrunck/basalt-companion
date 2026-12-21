@@ -41,7 +41,10 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        overrideable; the prompt is its own stubbable function) in
                        front of Start-Handoff / Restart-BasaltForConfig / the tray
                        Start+Restart handlers; the op-watch follow-through
-                       Start-Launcher is deliberately NOT gated (no double dialogs)
+                       Start-Launcher is deliberately NOT gated (no double dialogs).
+                       Resource gates (2026-12-19): a fired prompt marks the Ctl
+                       ('diskGate') so the worker's gate evaluation announces it
+                       like the RAM/VRAM gates (the prompt itself is unchanged)
   events.ps1           M5 structured event log (2026-12-13 wave 4): Write-Event
                        appends one JSON object per line to events.jsonl (gitignored,
                        >5 MB rotation like companion.log). Written by BOTH the UI
@@ -88,7 +91,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        the snapshot's 'gateway' field - $null until the worker's
                        first ~60 s probe; Wave B adds $script:gatewayAccess /
                        gatewayPeers / gatewayAlert from their snapshot fields -
-                       projection only, the S5 toast lives in timers.ps1);
+                       projection only, the S5 toast lives in timers.ps1). Resource
+                       gates (2026-12-19): $script:gateState from the snapshot's
+                       'gates' field (each cell $null = inactive) + the announce edge
+                       ($snap.gateAnnounce) toasts + auto-opens the gate window
+                       (modules\gate-window.ps1) once per episode (burst pattern);
                        Set-Mode + formatters (110)
   updates.ps1          GitHub engine + Hugging Face pack update checks (50)
   worker-host.ps1      Start-Worker / Read-WorkerSnapshots / Test-Worker (respawn
@@ -102,7 +109,8 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        Get-HealthNew + one-toast-per-episode Get-BurstMessage, serve/
                        launcher counts, daily CSV aggregates; publishes FULL-STATE
                        snapshots (seq'd, queue cleared if the UI stops draining >40)
-                       through a ConcurrentQueue; Ctl keys: mode/op/cancel/pollNow.
+                       through a ConcurrentQueue; Ctl keys: mode/op/cancel/pollNow
+                       (+ the 'diskGate' prompt marker disk.ps1 sets, 2026-12-19).
                        Engine-log cache root is a $Cfg seam since M1 (EngineCacheRoot,
                        defaults to ~/.cache/basalt) so the contract harness can stub
                        discovery; strata serve-line acc = accepted/of (the pre-M1 code
@@ -128,7 +136,23 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        gateway-alert latch (S5 -> 'gatewayAlert',
                        GatewayAlertSustainMin default 5.0) and Sync-GatewayWanted
                        reads $Ctl['gatewayWanted'] before every probe (the S4
-                       UI->worker seam - separate runspaces)
+                       UI->worker seam - separate runspaces). Resource gates
+                       (2026-12-19): Invoke-GateCheck runs EVERY tick and
+                       evaluates the three gates - ramGate tails the newest
+                       launcher transcript (logs\launcher-*-pid*.log) for the
+                       "waiting for RAM" lines (25 s freshness; a
+                       launcher-up/serve-start epoch pair in the run-log drives
+                       a state fallback when the transcript is unavailable),
+                       vramGate compares free VRAM to the model's need
+                       (min-free-vram-mib when set, else the 6144 MiB floor; a
+                       GpuBusy log line enriches best-effort), diskGate reads
+                       the disk.ps1 threshold + the Ctl prompt marker or a
+                       launcher start-up. Each gate rides the snapshots as
+                       'gates'; the announce edge rides 'gateAnnounce' ONCE per
+                       episode (the burst pattern) + a gate.hold/gate.release
+                       event; the active gates join the health reasons
+                       (Add-GateReasons). The worker dot-sources disk.ps1 for
+                       the threshold + Get-FreeDiskGiB.
   dashboard.ps1        classic WinForms dashboard window: cached-bitmap charts
                        (Catmull-Rom splines, gradient fills, gridlines, hover callouts;
                        palette-cached pens/brushes/fonts - callers must NOT dispose
@@ -236,6 +260,20 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        Wave B S6: the op-watch surfaces the remote/local in-flight
                        split during a handoff (the remoteInFlight heuristic; $null =
                        unknown -> total in_flight + the remoteToday context)
+  gate-window.ps1       the resource gate window (2026-12-19): Show-GateWindow -
+                       what is consuming the blocked resource (top-10 RAM by
+                       working set / GPU holders via nvidia-smi / disk headroom)
+                       + the End buttons to free it (taskkill; Basalt's own
+                       serve/launcher processes are marked + confirmed first -
+                       the engine you wait on must not die by accident) + Open
+                       Task Manager + Close; ADAPTS to the blocking gate (the
+                       worker's gate states ride $script:gateState - the holding
+                       panel goes amber); live 4 s refresh while open; the same
+                       window the gate announcement auto-opens AND the tray's
+                       permanent 'Memory and resource usage...' item. On Windows
+                       (WDDM) NVML reports the GPU-holding PIDs but NOT per-
+                       process amounts - the panel says so. Zero load-time side
+                       effects beyond one mirrored constant; functions only.
   tray.ps1             tray icon (multi-size ICO), toast (WinRT via a hidden 5.1
                        subprocess, FIRE-AND-FORGET since 2026-12-13 - no WaitForExit
                        on the UI thread; balloon fallback only if the spawn itself
@@ -247,9 +285,17 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        Wave B 'Rotate token' (runs the repo's rotate-token.ps1 in a
                        hidden runner -> gateway-rotate-result.json + token.rotated
                        event) and 'Remote access on/off' actions (the S4 toggle:
-                       sets $Ctl['gatewayWanted'], stops/starts caddy); runs
-                       Rebuild-Menu at load, so it must follow models/kv/updates/
-                       handoff-ui
+                       sets $Ctl['gatewayWanted'], stops/starts caddy) + the
+                       permanent 'Memory and resource usage...' item (2026-12-19:
+                       opens the gate window any time, the same window the gate
+                       announcement auto-opens) + the permanent 'Basalt on GitHub'
+                       item (2026-12-21: the fixed repo URL - the dynamic
+                       'Release notes' item only exists while an update is
+                       pending); Set-TrayText (here) and the poll tick's tray.Icon
+                       assignment (timers.ps1) assign ONLY on change - the
+                       per-tick churn closed the open context menu (2026-12-21
+                       fix); runs Rebuild-Menu at load, so it
+                       must follow models/kv/updates/handoff-ui/gate-window
   timers.ps1           the UI tick: a 2 s pollTimer drains the worker queue (newest
                        snapshot wins), applies it (Update-FromSnapshot), updates tray/
                        head/menus and pushes to the web dashboard; a 1 s draw timer only
@@ -318,9 +364,10 @@ watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-write
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1 /
-                       verify-companion-cost.ps1
+                       verify-companion-cost.ps1 / test-gate-window.ps1
                        the eight verification harnesses (75 + 39 + 7 + 67 + 30 + 146 +
-                       127 + 53 checks = 544); $PSScriptRoot-based paths with a fixed-path
+                       127 + 53 checks = 544) + the gate probe (38 checks);
+                       $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
                        %TEMP%\opencode. The binder harness (M11) pins the compiled-
@@ -328,7 +375,13 @@ verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-vo
                        pwsh update. The worker harness (M1+M6) dot-sources the real
                        worker.ps1 (cancel pre-set) and pins the log-parsing contracts
                        + health/burst/alert goldens against fixtures recorded from
-                       engine 0.7.3. The doctor harness (M9) builds stub trees in
+                       engine 0.7.3. The gate probe (2026-12-19) does the same for
+                       the resource gates: transcript-tail RAM episodes + edges,
+                       the launcher/serve-start fallback, the VRAM comparison, the
+                       disk Ctl marker, the health reasons, the gate.hold/
+                       release events, the full module chain and the window itself
+                       (open/refresh/End-path/close, headless). The doctor harness
+                       (M9) builds stub trees in
                        %TEMP% and runs doctor.ps1 against them (valid tree /
                        duplicate-model config / corrupt state.json), pinning the
                        exit-code contract + the read-only guarantee; Wave A added
@@ -1095,6 +1148,72 @@ default kWh tariff.
 Harness suite now 75+39+67+7+30+146+127+65 (556), all green on the combined tree;
 the web panel + the per-day row verified live against the mock feed AND the real
 companion (browser render + screen capture, no errors).
+
+## Resource gates: the held-load announcement + the resource window (2026-12-19)
+
+When a resource gate holds the model load, the companion used to sit out in silence
+(the RAM gate especially: the HIDDEN launcher waits up to 3 min with no visible cue -
+the user just stares at a spinner). The three gates are now announced the moment
+they start holding, and a window shows what to free:
+
+- **Detection (worker.ps1, Invoke-GateCheck - every tick):**
+  - **ramGate** - tails the NEWEST launcher transcript (logs\launcher-*-pid*.log -
+    the "waiting for RAM" lines live in the TRANSCRIPT, which the run-log tail never
+    saw; attach-at-EOF so a stale episode can't announce itself, 25 s freshness
+    because the launcher's own cadence is 10 s, the WARNING line ends the episode
+    at once). State fallback when the transcript is unavailable: launcher up +
+    server not answering + free RAM < 35 + no "==== start" since the last
+    "==== launcher up" (the run-log epoch pair). $script:RamGateGiB MIRRORS
+    run-basalt.ps1's constant - OBSERVE-ONLY, the launcher's gate logic is untouched.
+  - **vramGate** - server up + model unloaded + free VRAM below the need: the
+    default entry's min-free-vram-mib when set (OFF by default - service_core.py),
+    else the 6144 MiB floor ($script:VramGateFloorMiB - below it no Basalt load
+    starts on this 16 GiB card). A GpuBusy log line ("the GPU is in use by another
+    program: ...") enriches the numbers best-effort - it is returned as a 503 body,
+    not logged, so the state comparison is the real detector. Holders: nvidia-smi
+    compute-app PIDs -> names (Windows/WDDM: amounts unreadable, the PIDs still say
+    WHO holds the card).
+  - **diskGate** - free space <= $script:DiskGuardMinGiB while the UI's guard prompt
+    is active (disk.ps1 marks the Ctl 'diskGate' when Confirm-DiskSpace fires - the
+    prompt itself is unchanged) or a launcher is coming up with the disk low.
+- **Announcement (edge-triggered, the burst pattern):** each gate latches ONE
+  announcement per episode - the message rides the snapshot's gateAnnounce ONLY on
+  the tick it goes active; status.ps1 toasts it ('Load held') + auto-opens
+  Show-GateWindow; gate.hold/gate.release events close the episode; the active
+  gates join the health reasons (Add-GateReasons - the red "not responding" branch
+  carries them too, so the chip explains the hold).
+- **The window (modules\gate-window.ps1, Show-GateWindow):** dark, FixedDialog,
+  modal (the Show-KvWindow pattern); ADAPTS to the blocking gate (the holding
+  panel goes amber + the header names it; all three panels stay live). Memory:
+  free-vs-gate line + top-10 by working set. GPU: free-vs-need + the holder list
+  (Basalt's own first, then by dedicated VRAM largest-first; per-process amounts
+  come from Windows' "GPU Process Memory" performance counters - Task Manager's
+  own source, 2026-12-21 - with nvidia-smi's compute-app PID list as the fallback
+  when the counters are unavailable). Disk: free-vs-headroom + the
+  proceed-reminder. Every row has an End button (taskkill /F; /T for Basalt's own
+  - confirmed first, the engine you wait on must not die by accident; a permissions
+  failure points at Task Manager) + an 'Open Task Manager' button + Close; a 4 s
+  timer refreshes while open - the row lists update IN PLACE keyed by pid
+  (Fill-GateRowList + a per-panel RowMap; the 2026-12-21 scroll-jump fix: the old
+  wholesale rebuild reset the scroll position every tick); the window is
+  re-entrancy-guarded ($script:gateWin).
+  The tray's permanent 'Memory and resource usage...' item opens the same window
+  any time. Measured HERE on the window's own timer (the Show-CompanionHealth
+  precedent); the 2 s poll tick stays I/O-free.
+- Pitfalls found building it (pinned by test-gate-window.ps1): PowerShell variable
+  names are case-INSENSITIVE - a $script:VramGateNeedMiB CONSTANT would be the same
+  variable as the $script:vramGateNeedMiB state initialization and get wiped by it;
+  ConcurrentDictionary has NO 1-argument Remove on this binder (TryRemove + [ref]);
+  ColumnStyleCollection.Add returns an Int32 index and Application.SetHighDpiMode
+  returns a Boolean on this build - bare calls emit into the pipeline ([void] them).
+
+test-gate-window.ps1 (50 checks): the worker's gate detection against fixtures
+(episode edges, fallback, VRAM comparison, disk marker, health reasons, events) +
+the full module chain + the window itself headless + the 2026-12-21 UX pins
+(Section 3: the GPU Process Memory counter pipeline, Fill-GateRowList's IN-PLACE
+refresh, the permanent GitHub tray item). CI does NOT run it yet (the
+window probe wants an interactive session); the eight verify-*.ps1 harnesses stay
+the CI gate. Harness suite now 75+39+67+7+30+146+127+65+50 (606), all green.
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
