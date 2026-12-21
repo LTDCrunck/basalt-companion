@@ -23,3 +23,5 @@ voice/_tts-cache/
 voice/voice-service.log*
 # OpenChamber agent workspace (screenshots etc. - tool artifacts, not repo content)
 .openchamber/
+# pre-change backups (.bak-<date> convention, e.g. the 2026-12-19 resource-gate build)
+*.bak-*
