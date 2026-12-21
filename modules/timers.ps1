@@ -31,7 +31,11 @@ $script:pollTimer.Add_Tick({
                 elseif ($script:lastDone -and $script:lastDone.tg) { $script:lastDone.tg } else { $null }
             } else { if ($script:liveRate) { $script:liveRate } elseif ($s.last_timings) { $s.last_timings.predicted_per_second } else { $null } }
             $name = if ($script:mode -eq 'strata') { 'Strata' } else { 'Basalt' }
-            Set-TrayText "$name $($s.model)`nDecode $(FmtNum $dec) t/s | gaps today $($script:gapToday)`n$(Get-MemTxt)"
+            # 2026-12-19: persistent update presence on the tray tooltip while an engine
+            # update is pending (menu item + Windows notification are the other surfaces;
+            # Set-TrayText caps at 127 chars).
+            $updTxt = if ($script:state.engine -and $script:state.engine.notified) { "`nUpdate: Basalt $($script:state.engine.notified) available - see menu" } else { '' }
+            Set-TrayText "$name $($s.model)`nDecode $(FmtNum $dec) t/s | gaps today $($script:gapToday)`n$(Get-MemTxt)$updTxt"
             if ($script:miHeader) { $script:miHeader.Text = "$name $($s.model) - decode $(FmtNum $dec) t/s" }
         } else {
             if ($script:op -eq 'handoff') {

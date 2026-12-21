@@ -1,6 +1,14 @@
 # basalt-companion module: GitHub / Hugging Face update checks (entry: basalt-companion.ps1)
 # Moved verbatim from the monolith (original lines 492-538) in the module-split refactor.
 # Dot-sourced by the entry script - never run standalone.
+# 2026-12-19 (user decisions): the fixed stable release link + the reminder cadence.
+# The menu item and every notice cite $script:ReleaseLatestUrl (GitHub's /latest
+# redirect - always the newest release); the DETECTED version stays in the label.
+# A pending update re-notices at most once per $script:RemindIntervalHours - the
+# 6 h check cadence stays the polling rhythm, the timestamp bounds the noise.
+# Reminders stop when basalt.exe --version reports the new version (notified reset).
+$script:ReleaseLatestUrl    = 'https://github.com/jesdga95/basalt/releases/latest'
+$script:RemindIntervalHours = 24
 # ---------- update checks ----------
 function Check-Updates {
     CLog "update check starting"
@@ -14,11 +22,27 @@ function Check-Updates {
             $script:state.engine.url = $rel.html_url
             $lat = [version]$latest
             $inst = [version]($script:state.engine.installed ? $script:state.engine.installed : '0.0.0')
-            if ($lat -gt $inst -and $script:state.engine.notified -ne $latest) {
-                $script:state.engine.notified = $latest
-                Toast "Basalt $latest available" "You run $($script:state.engine.installed). Released $($rel.published_at). Notes: $($rel.html_url)" 'Info'
+            if ($lat -gt $inst) {
+                # 2026-12-19: first sight of this version fires immediately; after that
+                # only re-fire every $script:RemindIntervalHours while still pending
+                # (user decision: re-notify every 24 h until installed).
+                $firstSight = $script:state.engine.notified -ne $latest
+                $due = $firstSight
+                if (-not $due) {
+                    $lastRemind = $null
+                    if ($script:state.engine.lastRemindAt) { try { $lastRemind = [datetime]$script:state.engine.lastRemindAt } catch { $lastRemind = $null } }
+                    if (-not $lastRemind -or ((Get-Date) - $lastRemind).TotalHours -ge $script:RemindIntervalHours) { $due = $true }
+                }
+                if ($due) {
+                    $script:state.engine.notified = $latest
+                    $script:state.engine.lastRemindAt = (Get-Date).ToString('s')
+                    Toast "Basalt $latest available" "You run $($script:state.engine.installed). Released $($rel.published_at). Notes: $script:ReleaseLatestUrl" 'Info'
+                    Write-Event 'ui' 'update.pending' @{ from = [string]$script:state.engine.installed; to = [string]$latest; first = [bool]$firstSight; url = $script:ReleaseLatestUrl }
+                    CLog "update notice fired (first=$firstSight, latest=$latest)"
+                }
             } elseif ($lat -le $inst) {
                 $script:state.engine.notified = $null
+                $script:state.engine.lastRemindAt = $null
             }
             CLog "engine: installed $($script:state.engine.installed), latest $latest"
         }

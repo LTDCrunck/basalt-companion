@@ -957,9 +957,13 @@ function Update-MenuDynamic {
     foreach ($key in @($script:menuUpdates.Keys)) { $script:cms.Items.Remove($script:menuUpdates[$key]) | Out-Null }
     $script:menuUpdates = @{}
     $e = $script:state.engine
-    if ($e.notified -and $e.url) {
-        $mi = New-Object System.Windows.Forms.ToolStripMenuItem("Release notes: Basalt $($e.notified)")
-        $mi.Tag = $e.url
+    if ($e.notified) {
+        # 2026-12-19 (user decision): fixed stable link - /releases/latest always
+        # resolves to the newest release; the detected version stays in the label.
+        # (Was: $e.url, the version-pinned tag captured at detection time.)
+        $updUrl = if ($script:ReleaseLatestUrl) { $script:ReleaseLatestUrl } else { $e.url }
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem(([string][char]0x2B06) + " Update available - Release notes: Basalt $($e.notified)")
+        $mi.Tag = $updUrl
         $mi.Add_Click({ param($s) Start-Process $s.Tag })
         $script:cms.Items.Add($mi) | Out-Null
         $script:menuUpdates['engine'] = $mi

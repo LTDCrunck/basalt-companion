@@ -41,7 +41,9 @@ $Col = @{
 # Save-State additionally keeps ONE daily snapshot (state.json.daily-<yyyyMMdd>,
 # 7 newest kept) so a valid-but-wrong commit is recoverable too: the .bad copies
 # only fire on files that stopped parsing.
-$script:StateSchemaVersion = 3
+# v4 (2026-12-19): engine.lastRemindAt - the 24 h update-reminder throttle
+# (modules\updates.ps1; user decision 2026-12-19). $null = remind on the next check.
+$script:StateSchemaVersion = 4
 
 function Set-StateField($st, [string]$name, $value) {
     # Assign-or-add (Add-Member -Force). Named Set-StateField to stay distinct from
@@ -76,6 +78,13 @@ function Migrate-State($st) {
             fxUsdEur      = 0.85
             dailyTokensM  = 20.0
         })
+    }
+    # v3 -> v4 (2026-12-19): engine.lastRemindAt - the 24 h update-reminder throttle
+    # (modules\updates.ps1; user decision 2026-12-19). Production writers assign the
+    # property directly, and PSCustomObject assignment throws on a missing property,
+    # so the field must exist before the first Check-Updates after an upgrade.
+    if ($st.PSObject.Properties['engine'] -and $st.engine) {
+        if (-not $st.engine.PSObject.Properties['lastRemindAt']) { Set-StateField $st.engine 'lastRemindAt' $null }
     }
     # v1 -> v2 (M4): the explicit schema marker. Missing or unparseable values migrate
     # up; future shape changes add a branch here + bump $script:StateSchemaVersion.
@@ -125,6 +134,15 @@ function Test-StateSchema($st) {
             $issues.Add("$obj must be a JSON object")
         }
     }
+    # v4 (2026-12-19): engine.lastRemindAt - lenient about absence, strict about the type.
+    # LESSON (2026-12-19 22:07 incident): PS7's ConvertFrom-Json parses ISO-8601 strings
+    # ("2026-12-19T21:57:43") into [DateTime] objects - the first version of this check
+    # (-isnot [string]) false-positived on a perfectly valid file, and the .bad+reseed
+    # path wiped the good state. Accept both types; updates.ps1 casts to [datetime]
+    # either way.
+    if ($st.PSObject.Properties['engine'] -and $st.engine -and $st.engine.PSObject.Properties['lastRemindAt'] -and $null -ne $st.engine.lastRemindAt -and $st.engine.lastRemindAt -isnot [string] -and $st.engine.lastRemindAt -isnot [datetime]) {
+        $issues.Add('engine.lastRemindAt must be a string, a DateTime or null')
+    }
     return $issues
 }
 function Load-State {
@@ -158,7 +176,7 @@ function Load-State {
     [PSCustomObject]@{
         schemaVersion = $script:StateSchemaVersion
         mode = 'basalt'; modeSince = $null
-        engine = [PSCustomObject]@{ installed = $null; latest = $null; notified = $null; url = $null }
+        engine = [PSCustomObject]@{ installed = $null; latest = $null; notified = $null; url = $null; lastRemindAt = $null }
         packs  = [PSCustomObject]@{
             'Qwen4-35B-A3B-NVFP4.basalt'   = [PSCustomObject]@{ repo = 'jesdga/Qwen4-35B-A3B-Basalt';     local = '09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0'; published = $null; notified = $null }
             'Qwen3.8-FN-UD-IQ3_XXS.basalt' = [PSCustomObject]@{ repo = 'jesdga/Qwen3.8-Flash-Next-Basalt'; local = $fnLocal;                                                        published = $null; notified = $null }

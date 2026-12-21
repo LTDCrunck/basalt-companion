@@ -760,5 +760,8 @@ function Update-DashboardHead {
     try { $costTxt = Get-CostHeadTxt } catch { $costTxt = '' }
     $script:lblHead2.Text = "$loadTxt  -  $ppTxt  -  $accTxt  -  $hitTxt  -  $(Get-MemTxt)  $expertTxt$(if ($costTxt) { "  -  $costTxt" } else { '' })"
     $why = if ($script:healthWhy) { "  -  $($script:healthWhy)" } else { '' }
-    $script:lblHead3.Text = "requests $($s.activity.requests)  -  last request $(Format-Ago $s.activity.last_request_at)  -  serving $($s.concurrency.serving), queued $($s.concurrency.queued)  -  gaps today $($script:gapToday)  -  RAM alerts $($script:ramToday)  -  $(Get-GatewayHeadTxt)$why"
+    # 2026-12-19: in-app update notice while an engine update is pending (tray tooltip
+    # + menu item + Windows notification are the other surfaces).
+    $updTxt = if ($script:state.engine -and $script:state.engine.notified) { "  -  UPDATE: Basalt $($script:state.engine.notified) available" } else { '' }
+    $script:lblHead3.Text = "requests $($s.activity.requests)  -  last request $(Format-Ago $s.activity.last_request_at)  -  serving $($s.concurrency.serving), queued $($s.concurrency.queued)  -  gaps today $($script:gapToday)  -  RAM alerts $($script:ramToday)  -  $(Get-GatewayHeadTxt)$why$updTxt"
 }
