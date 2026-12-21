@@ -117,7 +117,7 @@ function Start-Handoff([string]$direction, [switch]$leaveDown, [string]$baseConf
     Start-Process -FilePath $PwshExe -ArgumentList $hoArgs -WindowStyle Hidden
     $script:op = 'handoff'; $script:hoDirection = $direction; $script:opT0 = Get-Date; $script:opPhase = 0
     $what = if ($direction -eq 'ToStrata') {
-        $stem = if ($baseConfig) { [System.IO.Path]::GetFileNameWithoutExtension($baseConfig) } else { 'iq3_s-256k' }
+        $stem = if ($baseConfig) { [System.IO.Path]::GetFileNameWithoutExtension($baseConfig) } else { 'balanced-256k' }
         "Basalt drains and stops, Strata $stem starts on port 8081 with aliases. Engine load can take 15-20 min cold; the chat pauses meanwhile."
     } elseif ($direction -eq 'SwitchProfile') {
         "Strata drains, stops the running profile and loads the selected one on port 8081. Cold load can take 15-20 min; the chat pauses meanwhile."
@@ -131,7 +131,7 @@ function Start-Handoff([string]$direction, [switch]$leaveDown, [string]$baseConf
 # The base run config behind the Strata profile the machine last served (state.strataProfile).
 function Get-StrataBaseConfig([string]$stem) {
     if (-not $stem) { $stem = [string]$script:state.strataProfile }
-    if (-not $stem) { $stem = 'iq3_s-256k' }
+    if (-not $stem) { $stem = 'balanced-256k' }
     $p = Join-Path $StrataLaunchDir "$stem.json"
     if (Test-Path $p) { return $p }
     return $null

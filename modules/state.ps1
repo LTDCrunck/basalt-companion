@@ -57,7 +57,7 @@ function Migrate-State($st) {
     if (-not $st.PSObject.Properties['modeSince'])     { Set-StateField $st 'modeSince' $null }
     # model selector: which Strata base profile the last handoff served, and which
     # Basalt entry answers as the pinned chat ID ('' = the official pack's internal name)
-    if (-not $st.PSObject.Properties['strataProfile'])     { Set-StateField $st 'strataProfile' 'iq3_s-256k' }
+    if (-not $st.PSObject.Properties['strataProfile'])     { Set-StateField $st 'strataProfile' 'balanced-256k' }
     if (-not $st.PSObject.Properties['basaltAliasHolder']) { Set-StateField $st 'basaltAliasHolder' '' }
     # default model (issue #5, 2026-12-09): the last-active Basalt entry, tracked from the
     # poll tick + the Models menu. '' = fall back to the alias holder (the chat's pinned pack).
