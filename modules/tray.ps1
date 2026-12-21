@@ -10,7 +10,10 @@ function Set-TrayText([string]$t) {
     # while a handoff progress line was showing.
     try {
         if ($t -and $t.Length -gt 127) { $t = $t.Substring(0, 124) + '...' }
-        $script:tray.Text = $t
+        # 2026-12-21: assign only on change - the 2 s poll tick re-set the text
+        # every tick and the constant tray churn closed the open context menu
+        # (the reported "right-click menu closes every few seconds").
+        if ($script:tray.Text -ne $t) { $script:tray.Text = $t }
     } catch { }
 }
 
@@ -788,11 +791,28 @@ function Rebuild-Menu {
     $script:miKv.Add_DropdownOpened({ try { Build-KvSubmenu $script:miKv } catch { CLog "kv submenu: $($_.Exception.Message)" } })
     $script:cms.Items.Add($script:miKv) | Out-Null
 
+    # Resource gates (2026-12-19): the memory/GPU/disk window - PERMANENT, opens
+    # any time (the same window the gate announcement auto-opens: what is
+    # consuming the blocked resource + the End buttons to free it).
+    $miRes = New-Object System.Windows.Forms.ToolStripMenuItem('Memory and resource usage...')
+    $miRes.Add_Click({
+        try { Show-GateWindow }
+        catch { Toast 'Companion' "Could not open the resource window: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($miRes) | Out-Null
+
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
     $miUpd = New-Object System.Windows.Forms.ToolStripMenuItem('Check for updates now')
     $miUpd.Add_Click({ Check-Updates })
     $script:cms.Items.Add($miUpd) | Out-Null
+
+    # 2026-12-21: permanent GitHub entry. The dynamic "Release notes" item only
+    # exists while an update is pending, which left no way to reach Basalt's
+    # GitHub page when everything is up to date (the 2026-12-21 report).
+    $miGit = New-Object System.Windows.Forms.ToolStripMenuItem('Basalt on GitHub')
+    $miGit.Add_Click({ Start-Process 'https://github.com/jesdga95/basalt' })
+    $script:cms.Items.Add($miGit) | Out-Null
 
     $script:miGaps = New-Object System.Windows.Forms.ToolStripMenuItem('gap warnings today: 0')
     $script:miGaps.Enabled = $false

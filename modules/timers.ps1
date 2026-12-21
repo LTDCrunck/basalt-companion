@@ -23,7 +23,13 @@ $script:pollTimer.Add_Tick({
         # config file and writes it at most once per 60 s debounce - cheap enough to keep
         # on the UI thread (it also drives Save-State + config rewrites, UI-adjacent by design).
         if ($script:statusOk -and $script:status -and $script:mode -eq 'basalt') { Update-BasaltLastActive }
-        $script:tray.Icon = $script:icons[$script:health]
+        # 2026-12-21: assign the tray icon only when the health level changes -
+        # the per-tick reassignment recreated the tray icon every 2 s and closed
+        # the open context menu (the reported menu-closing bug).
+        if ($null -eq $script:lastTrayHealth -or $script:lastTrayHealth -ne $script:health) {
+            $script:tray.Icon = $script:icons[$script:health]
+            $script:lastTrayHealth = $script:health
+        }
         if ($script:statusOk -and $script:status) {
             $s = $script:status
             $dec = if ($script:mode -eq 'strata') {
