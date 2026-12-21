@@ -191,7 +191,9 @@ function Invoke-GatewayHttpCode([string]$url, [string]$token, [int]$timeoutSec =
     # curl.exe -s -m N -o NUL -w %{http_code}; '000' = no connection (curl's own
     # convention, same as verify.ps1 step 5). Stubbable: the harness redefines this.
     try {
-        $cargs = @('-s', '-m', [string]$timeoutSec, '-o', 'NUL', '-w', '%{http_code}')
+        # 2026-12-19: --noproxy '*' (mirrors basalt doctor's #3379 loopback-proxy fix):
+        # a system HTTP_PROXY must never intercept the 127.0.0.1/tailnet probes.
+        $cargs = @('-s', '--noproxy', '*', '-m', [string]$timeoutSec, '-o', 'NUL', '-w', '%{http_code}')
         if ($token) { $cargs += @('-H', "Authorization: Bearer $token") }
         $rc = & curl.exe @cargs $url 2>$null
         $s = ([string]$rc).Trim()
