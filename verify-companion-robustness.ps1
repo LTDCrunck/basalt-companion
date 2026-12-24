@@ -19,6 +19,12 @@
 #         parses; the (vi) rejections and (vii) guard decisions were recorded
 #   (ix)  dashboard geometry preservation (final feature): dashboardGeom migration
 #         + schema rules; Get/Set/Restore-DashboardGeom validity + round-trip
+#   (x)   2026-12-24 (0.11 alignment 1.1+1.2, D2): live kv.supported validation -
+#         nvfp4/k8v5 accepted by the Basalt path + written through Set-BasaltKv
+#         (the G1 regression pin), the Strata path rejects the Basalt-only modes
+#         (qwen4_family.py KV_CHOICES), Get-KvInfo's offline fallback carries the
+#         full 0.8.0+ set, the live probe degrades cleanly, all five table copies
+#         carry the new modes
 # Run:  pwsh -NoProfile -STA -File C:\Users\<user>\AppData\Local\Temp\opencode\verify-companion-robustness.ps1
 # Exit: 0 = all green, 1 = at least one failure (test artifacts kept for inspection).
 
@@ -59,7 +65,9 @@ $HoLogFile        = "$Dir\handoff.log"
 $HoEngineLog      = 'C:\Users\<user>\AppData\Local\Strata\launch\iq3_s-256k-handoff.engine.log'
 $StrataLaunchDir  = Join-Path $TestRoot 'strata-launch'
 $PinnedChatId     = 'Qwen4-35B-A3B'
-$KvBytesPerToken  = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760 }
+# 2026-12-24 (0.11 alignment 1.1): + nvfp4 (q4_0's old Basalt spelling) + k8v5 = 8160
+# PROVISIONAL (mirrors k8v4; experimental, no published per-token cost) - see the entry script.
+$KvBytesPerToken  = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760; nvfp4 = 5760; k8v5 = 8160 }
 $KvIndexerBytes   = 1280
 
 # ---------- dot-source the real modules (load order as in the entry script) ----------
@@ -184,14 +192,17 @@ Write-Host 'Test (v): state schema versioning, migration, validation, daily snap
 @{ mode = 'basalt'; modeSince = $null; strataProfile = 'iq3_s-256k'; basaltAliasHolder = ''; lastActiveModel = '' } |
     ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile
 $stV1 = Load-State
-Check ($stV1.schemaVersion -eq 3) 'v1 file (no schemaVersion) migrates to schemaVersion 3'
+# 2026-12-24: the pins follow $script:StateSchemaVersion = 4 - 61e1855 (2026-12-19)
+# bumped v3 -> v4 (engine.lastRemindAt) and left these literals stale at 3 (found by
+# the phase-1 baseline run: 73/75). Future bumps must update these pins.
+Check ($stV1.schemaVersion -eq 4) 'v1 file (no schemaVersion) migrates to schemaVersion 4'
 Check ($stV1.mode -eq 'basalt' -and $stV1.strataProfile -eq 'iq3_s-256k') 'migration preserves existing values'
 Check ((Test-StateSchema $stV1).Count -eq 0) 'migrated v1 state passes schema validation'
 # (b) structurally valid but schema-invalid JSON -> .bad copy + reseed (same path as corrupt)
 '{"mode": 42, "engine": "not-an-object"}' | Set-Content -Path $StateFile -NoNewline
 $stBad = Load-State
 Check ($stBad.mode -eq 'basalt') 'schema-invalid state (mode=42) reseeds with mode=basalt'
-Check ($stBad.schemaVersion -eq 3) 'reseed carries schemaVersion 3'
+Check ($stBad.schemaVersion -eq 4) 'reseed carries schemaVersion 4'
 $badV = @(Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue)
 Check (($badV | Where-Object { (Get-Content $_.FullName -Raw) -match '"mode": 42' }).Count -ge 1) 'the schema-invalid content was kept as a .bad copy'
 # (c) Save-State keeps ONE daily snapshot per day (state.json.daily-<yyyyMMdd>), 7 newest kept
@@ -349,6 +360,78 @@ $g3 = Get-DashboardGeom 'classic'
 Check (($null -ne $g3) -and ($g3.x -eq 260) -and ($g3.w -eq 820)) 'the debounced save fires through the message loop'
 $tf.Dispose(); $rf.Dispose(); $rf2.Dispose(); $df.Close(); $df.Dispose()
 $script:state.dashboardGeom = $null
+Write-Host ''
+
+# ---------- (x) 2026-12-24 (0.11 alignment 1.1+1.2, D2): live kv.supported validation ----------
+Write-Host 'Test (x): KV mode validation - live kv.supported + the offline fallback (0.11 alignment)'
+# (a) the validator accepts the 0.8.0+ Basalt modes the old table lacked (G1 regression:
+#     Apply with nvfp4 used to throw "KV preset 'nvfp4' unknown"). No probe runs (the
+#     no-cache no-Refresh path never blocks), so this is deterministic with or without
+#     the engine - exactly the poll-tick contract.
+$threw = $false; try { Test-KvPresetInputs 'nvfp4' 0 0 'basalt' } catch { $threw = $true }
+Check (-not $threw) 'Test-KvPresetInputs accepts nvfp4 (basalt, offline-fallback mode)'
+$threw = $false; try { Test-KvPresetInputs 'k8v5' 0 0 'basalt' } catch { $threw = $true }
+Check (-not $threw) 'Test-KvPresetInputs accepts k8v5 (basalt, offline-fallback mode)'
+# (b) the joined-problems message still joins (garbage preset + out-of-range ctx)
+$threw = $false
+try { Set-BasaltKv 'Qwen4-35B-A3B-NVFP4.basalt' 'bogus-kv' 0 100 } catch { $threw = ($_.Exception.Message -match 'unknown' -and $_.Exception.Message -match 'out of range') }
+Check $threw 'a garbage preset + bad ctx throw with BOTH problems joined'
+# (c) Set-BasaltKv writes nvfp4 through the stub tree - the G1 fix end-to-end
+Set-BasaltKv 'Qwen4-35B-A3B-NVFP4.basalt' 'nvfp4' 0 524288
+$j = Get-Content $cfgPath -Raw | ConvertFrom-Json
+$officialX = $j.models | Where-Object { $_.model -eq 'Qwen4-35B-A3B-NVFP4.basalt' }
+Check ([string]$officialX.kv -eq 'nvfp4') 'Set-BasaltKv writes nvfp4 (the G1 regression pin)'
+Check (HasNoBom $cfgPath) 'no BOM after the nvfp4 write'
+Check (-not (Test-Path "$cfgPath.tmp")) 'no .tmp left behind after the nvfp4 write'
+# (d) the Strata writer REJECTS the Basalt-only modes (qwen4_family.py KV_CHOICES:
+#     int8/fp16/k8v4/fp8/q4_0 - verified against the live Strata control bundle
+#     0.1.82 on 2026-12-24; nvfp4/k8v5 are Basalt 0.8.0+ additions)
+$threw = $false; try { Set-StrataKv "$TestRoot\strata-x.json" 'nvfp4' -1 0 } catch { $threw = ($_.Exception.Message -match 'unknown') }
+Check $threw 'Set-StrataKv rejects nvfp4 (Basalt-only mode)'
+$threw = $false; try { Set-StrataKv "$TestRoot\strata-x.json" 'k8v5' -1 0 } catch { $threw = ($_.Exception.Message -match 'unknown') }
+Check $threw 'Set-StrataKv rejects k8v5 (Basalt-only mode)'
+$threw = $false; try { Assert-StrataConfigShape ('{"args": ["--kv", "nvfp4"]}' | ConvertFrom-Json) } catch { $threw = ($_.Exception.Message -match 'known preset') }
+Check $threw 'Assert-StrataConfigShape rejects --kv nvfp4'
+$threw = $false; try { Test-KvPresetInputs 'q4_0' 0 0 'strata' } catch { $threw = $true }
+Check (-not $threw) 'the Strata path still accepts q4_0'
+$threw = $false; try { Test-KvPresetInputs 'fp8' 0 0 'strata' } catch { $threw = $true }
+Check (-not $threw) 'the Strata path still accepts fp8'
+# (e) Get-KvInfo with no live probe (the poll-tick path: no cache -> no probe ->
+#     the offline set) carries the full 0.8.0+ mode list + the experimental marker
+$script:kvModesCache = $null   # deterministic: no cached result, no probe on this path
+$info = Get-KvInfo
+Check ($null -ne $info) 'Get-KvInfo readable from the stub tree'
+Check ((@($info.kvOptions) -contains 'nvfp4') -and (@($info.kvOptions) -contains 'k8v4') -and (@($info.kvOptions) -contains 'k8v5')) 'Get-KvInfo returns the offline set incl. nvfp4/k8v4/k8v5 (engine-unreachable path)'
+Check ((@($info.kvExperimental) -contains 'k8v5') -and (@($info.kvOptions) -notcontains 'k8v5 (experimental)')) 'k8v5 is exposed as experimental separately; the option VALUES stay clean'
+# (f) the live probe itself (tolerant: the engine may be absent on CI)
+$m = Get-KvSupportedModes -Refresh
+if ($m.source -eq 'live') {
+    Check ((@($m.modes) -contains 'nvfp4') -and (@($m.modes) -contains 'k8v5')) 'the live /v1/models probe parses kv.supported (incl. nvfp4/k8v5)'
+    Check ((@($m.experimental) -contains 'k8v5')) 'the live probe parses kv.experimental (k8v5)'
+    # the target projection: the served id IS the config's alias when set
+    $proj = Get-KvSupportedModes -ForId 'Qwen4-35B-A3B'
+    Check (($proj.source -eq 'live') -and (@($proj.modes).Count -gt 0)) 'the -ForId projection returns a mode set for a served id'
+} else {
+    Check ($m.source -eq 'fallback') 'the live probe degrades to the offline fallback when the engine is unreachable (CI)'
+}
+# (g) all five $KvBytesPerToken copies carry the new modes (text pin across the repo)
+$repoRootX = Split-Path $ModDir -Parent
+$allCopiesOk = $true; $missingCopies = @()
+foreach ($c in @('basalt-companion.ps1', 'doctor.ps1', 'test-gate-window.ps1', 'verify-companion-fidelity.ps1', 'verify-companion-robustness.ps1')) {
+    $txt = Get-Content (Join-Path $repoRootX $c) -Raw
+    if ($txt -notmatch 'nvfp4 = 5760' -or $txt -notmatch 'k8v5 = 8160') { $allCopiesOk = $false; $missingCopies += $c }
+}
+Check $allCopiesOk "all five KvBytesPerToken copies carry nvfp4=5760 + k8v5=8160$(if (-not $allCopiesOk) { " (missing: $($missingCopies -join ', '))" })"
+# restore the test (iii) config for any later reader
+@'
+{
+  "models": [
+    { "model": "Qwen4-35B-A3B-NVFP4.basalt", "kv": "int8", "max-context": 1048576 },
+    { "model": "Qwen4-35B-A3B-abliterated-NVFP4.basalt", "kv": "int8", "max-context": 1048576 },
+    { "model": "Qwen3.8-FN-UD-IQ3_XXS.basalt", "kv": "int8" }
+  ]
+}
+'@ | Set-Content -Path $cfgPath -Encoding UTF8
 Write-Host ''
 
 # ---------- summary ----------

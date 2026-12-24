@@ -15,6 +15,90 @@ function Get-KvCostText([string]$stem) {
     }
     return ("KV cost, qwen4 family (incl. the 1.22 MiB/1k indexer):`n" + ($lines -join "`n") + "`nqwen4 .strata max context: 512K released (1M on engine >= 0.1.75).")
 }
+# ---------- 2026-12-24 (0.11 alignment 1.1+1.2, D2): live kv.supported validation ----------
+# The engine publishes the AUTHORITATIVE KV mode list per model in /v1/models
+# (kv.supported + kv.experimental; AGENTS.md "0.8.0 note"). The cached probe below
+# feeds Get-KvInfo (the window's options) and Test-KvPresetInputs (the pre-write
+# validation). Cache discipline mirrors the worker's nvidia-smi 10 s cache + the
+# gateway 60 s probe cadence; the 2 s poll tick NEVER pays the probe (Get-KvInfo's
+# Update-MenuLabels caller serves the cache/offline set - only Show-KvWindow
+# passes -Refresh). The offline set is the engine >= 0.8.0 Basalt set (AGENTS.md +
+# live 2026-12-24: kv.supported = fp16/int8/nvfp4/k8v4/k8v5); k8v5 is the
+# engine-marked experimental mode (kv.experimental = ["k8v5"]) - a stable fact of
+# the 0.8.0+ family, carried by the fallback so the window still marks it.
+$script:KvModesTtlSec         = 60
+$script:KvModelsUrl           = 'http://127.0.0.1:8081/v1/models'   # the port-8081 invariant (AGENTS.md)
+$script:KvOfflineModes        = @('int8', 'fp16', 'nvfp4', 'k8v4', 'k8v5')
+$script:KvOfflineExperimental = @('k8v5')
+# The Strata engine's OWN preset set - qwen4_family.py KV_CHOICES (Strata control
+# 0.1.82, verified 2026-12-24): int8/fp16/k8v4/fp8/q4_0. nvfp4/k8v5 are Basalt
+# 0.8.0+ additions the Strata engine does NOT take, so the Strata validation paths
+# (Test-KvPresetInputs backend=strata + Assert-StrataConfigShape) key on THIS list,
+# never on $KvBytesPerToken (which now also carries nvfp4/k8v5 for the Basalt
+# fallback path + the cost table).
+$script:StrataKvModes         = @('int8', 'fp16', 'k8v4', 'fp8', 'q4_0')
+$script:kvModesCache          = $null   # @{ ts; val = @{ modes; experimental; source; perModel } }
+function Get-KvNormId([string]$s) { return ($s -replace '[^A-Za-z0-9]', '').ToLower() }
+function Get-KvModesFor($modes, [string]$ForId) {
+    # Project a cached probe onto ONE model id (the KV window's target entry): the
+    # target's own kv block when the engine publishes per-model blocks and the id
+    # matches (the served id IS the config's alias when set - exact, then normalised
+    # match); else the union across data[] (all entries share the kv set on the
+    # engines verified 2026-12-24).
+    if (-not $ForId -or $modes.source -ne 'live') {
+        return @{ modes = @($modes.modes); experimental = @($modes.experimental); source = $modes.source }
+    }
+    $normFor = Get-KvNormId $ForId
+    foreach ($k in $modes.perModel.Keys) {
+        if (($k -eq $ForId) -or ((Get-KvNormId $k) -eq $normFor)) {
+            $hit = $modes.perModel[$k]
+            return @{ modes = @($hit.modes); experimental = @($hit.experimental); source = 'live' }
+        }
+    }
+    return @{ modes = @($modes.modes); experimental = @($modes.experimental); source = 'live' }
+}
+function Get-KvSupportedModes {
+    param([switch]$Refresh, [string]$ForId)
+    # Returns @{ modes; experimental; source = 'live'|'fallback' }. -Refresh probes
+    # when the cache is missing or past the TTL (window open; the up-to-2 s HTTP
+    # cost is acceptable there, repeats within the TTL are free); without it the
+    # cache is served as-is (stale included) and with NO cache the offline fallback
+    # stands in - the poll tick never blocks on HTTP.
+    $now = Get-Date
+    $c = $script:kvModesCache
+    if ($c -and (($now - $c.ts).TotalSeconds -lt $script:KvModesTtlSec)) { return (Get-KvModesFor $c.val $ForId) }
+    if (-not $Refresh) {
+        if ($c) { return (Get-KvModesFor $c.val $ForId) }
+        return @{ modes = @($script:KvOfflineModes); experimental = @($script:KvOfflineExperimental); source = 'fallback' }
+    }
+    # One HTTP GET, 2 s timeout - the same Invoke-RestMethod pattern as Test-Status
+    # (worker.ps1) / doctor.ps1. Failures are cached like successes (the nvidia-smi
+    # pattern: no spawn-storm): source='fallback' + the offline set.
+    $res = @{ modes = @(); experimental = @(); source = 'fallback'; perModel = @{} }
+    try {
+        $j = Invoke-RestMethod $script:KvModelsUrl -TimeoutSec 2
+        $seenM = @{}; $seenE = @{}
+        foreach ($m in @($j.data)) {
+            if (-not $m.PSObject.Properties['kv'] -or -not $m.PSObject.Properties['id']) { continue }
+            $sup = @(); foreach ($s in @($m.kv.supported)) { $sup += [string]$s }
+            $exp = @(); if ($m.kv.PSObject.Properties['experimental']) { foreach ($e in @($m.kv.experimental)) { $exp += [string]$e } }
+            if ($sup.Count -eq 0) { continue }
+            $id = [string]$m.id
+            $res.perModel[$id] = @{ modes = $sup; experimental = $exp }
+            foreach ($s in $sup) { if (-not $seenM.ContainsKey($s)) { $seenM[$s] = $true; $res.modes += $s } }
+            foreach ($e in $exp) { if (-not $seenE.ContainsKey($e)) { $seenE[$e] = $true; $res.experimental += $e } }
+        }
+        if ($res.modes.Count -gt 0) { $res.source = 'live' }
+    } catch { }
+    if ($res.source -ne 'live') {
+        # The offline set stands in for ANY failed probe (engine down / no kv
+        # blocks published): the window + the validation always have a mode list.
+        $res.modes = @($script:KvOfflineModes)
+        $res.experimental = @($script:KvOfflineExperimental)
+    }
+    $script:kvModesCache = @{ ts = $now; val = $res }
+    return (Get-KvModesFor $res $ForId)
+}
 function Get-KvInfo {
     try {
         if ($script:mode -eq 'strata') {
@@ -40,6 +124,7 @@ function Get-KvInfo {
                      resident = $(if ($res) { $res } else { 'auto' })
                      ctx = $(if ($ctx) { $ctx } else { '(engine default)' })
                      kvOptions = @('int8', 'fp16', 'k8v4', 'fp8', 'q4_0')
+                     kvExperimental = @()   # the Strata set has no experimental modes (qwen4_family.py KV_CHOICES)
                      costText = (Get-KvCostText $family); cfgPath = $base; entryModel = $null }
         }
         $cfg = Get-Content "$BasaltDir\basalt_config.json" -Raw | ConvertFrom-Json
@@ -51,14 +136,29 @@ function Get-KvInfo {
         $cj = Get-Content "$BasaltDir\basalt_config.json" -Raw | ConvertFrom-Json
         $raw = @($cj.models | Where-Object { $_.model -eq $entry.file }) | Select-Object -First 1
         $label = if ($script:modelPretty.ContainsKey($entry.name)) { $script:modelPretty[$entry.name] } else { $entry.name }
+        # 2026-12-24 (0.11 alignment 1.1+1.2, D2): kvOptions come from the engine's
+        # authoritative live list (/v1/models kv.supported, AGENTS.md) via the 60 s
+        # cached probe; the offline 0.8.0+ set stands in when the probe is absent.
+        # THIS function also runs on the 2 s poll tick (Update-MenuLabels), so the
+        # no-Refresh path serves the cache/offline set and never probes - only
+        # Show-KvWindow passes -Refresh. The target entry's own modes win when the
+        # engine publishes per-model kv blocks; else the union across data[].
+        $targetId = if ($entry.alias) { $entry.alias } else { $entry.name }
+        $kvModes = Get-KvSupportedModes -ForId $targetId
         return @{ backend = 'basalt'; modelLabel = $label; stem = $entry.name
                  kv = $(if ($raw.PSObject.Properties['kv']) { [string]$raw.kv } else { '(engine default)' })
                  resident = $(if ($raw.PSObject.Properties['kv-resident']) { [string]$raw.'kv-resident' } else { 'auto' })
                  ctx = $(if ($raw.PSObject.Properties['max-context']) { [string]$raw.'max-context' } else { '(engine default)' })
                  # 0.8.0: Basalt Qwen4/FN accept fp16/int8/nvfp4/k8v4/k8v5 (q4_0 removed = nvfp4's old
     # spelling); /v1/models kv.supported is the authoritative list. nvfp4 halves the KV
-    # footprint vs int8 - offered here since 2026-12-15.
-    kvOptions = @('int8', 'fp16', 'nvfp4')
+    # footprint vs int8 - offered here since 2026-12-15. LIVE-validated since
+    # 2026-12-24 (0.11 alignment 1.1+1.2): the options come from the cached probe
+    # above, not from this hardcoded list.
+    kvOptions = @($kvModes.modes)
+    # k8v5 is the engine-marked experimental mode (kv.experimental): exposed
+    # separately so the window marks it "(experimental)" - the combobox VALUES
+    # stay clean strings (the value is written to config).
+    kvExperimental = @($kvModes.experimental)
                  costText = $null   # Basalt's engine-managed elastic KV: no published per-token table
                  cfgPath = "$BasaltDir\basalt_config.json"; entryModel = $entry.file }
     } catch { CLog "Get-KvInfo: $($_.Exception.Message)"; return $null }
@@ -69,9 +169,25 @@ function Get-KvInfo {
 # name or an out-of-range context written SILENTLY = a server that refuses to start.
 # Validate the inputs and the resulting object BEFORE every write; throw with all
 # problems joined so the caller's toast/log carries the truth.
-function Test-KvPresetInputs([string]$kv, [int]$resident, [int]$ctx) {
+function Test-KvPresetInputs([string]$kv, [int]$resident, [int]$ctx, [string]$backend = 'basalt') {
+    # 2026-12-24 (0.11 alignment 1.1+1.2, D2): the BASALT path validates $kv against
+    # the engine's authoritative live list (Get-KvSupportedModes - the window-open
+    # path has refreshed the cache by the time Apply runs) when the probe succeeded;
+    # the $KvBytesPerToken table (which now carries nvfp4/k8v5) is the fallback. The
+    # STRATA path validates against $script:StrataKvModes ONLY (qwen4_family.py
+    # KV_CHOICES - the Strata engine does not take the Basalt-only nvfp4/k8v5; live
+    # Basalt modes must never leak into Strata validation).
     $problems = New-Object System.Collections.Generic.List[string]
-    if (-not $KvBytesPerToken.ContainsKey($kv)) { $problems.Add("KV preset '$kv' unknown (known: $($KvBytesPerToken.Keys -join ', '))") }
+    if ($backend -eq 'strata') {
+        if ($script:StrataKvModes -notcontains $kv) { $problems.Add("KV preset '$kv' unknown (known: $($script:StrataKvModes -join ', '))") }
+    } else {
+        $km = Get-KvSupportedModes
+        if ($km.source -eq 'live' -and @($km.modes).Count -gt 0) {
+            if ($km.modes -notcontains $kv) { $problems.Add("KV preset '$kv' unknown (known: $(@($km.modes) -join ', '))") }
+        } elseif (-not $KvBytesPerToken.ContainsKey($kv)) {
+            $problems.Add("KV preset '$kv' unknown (known: $($KvBytesPerToken.Keys -join ', '))")
+        }
+    }
     if ($ctx -gt 0 -and ($ctx -lt 32768 -or $ctx -gt 1048576)) { $problems.Add("max-context $ctx out of range 32768..1048576 (0 = keep)") }
     if ($resident -gt 1048576) { $problems.Add("resident-KV $resident out of range 0..1048576 (-1 = keep, 0 = auto)") }
     if ($problems.Count) {
@@ -112,7 +228,7 @@ function Assert-StrataConfigShape($j) {
             $val = if (($i + 1) -lt $a.Count) { [string]$a[$i + 1] } else { '' }
             $numOk = $false
             switch ($flag) {
-                '--kv'          { if (-not $KvBytesPerToken.ContainsKey($val)) { $problems.Add("--kv '$val' is not a known preset") } }
+                '--kv'          { if ($script:StrataKvModes -notcontains $val) { $problems.Add("--kv '$val' is not a known preset") } }   # 2026-12-24 (0.11 alignment 1.1): the Strata preset set - nvfp4/k8v5 are Basalt-only
                 '--kv-resident' { try { $numOk = ([int]$val -ge 0 -and [int]$val -le 1048576) } catch { }; if (-not $numOk) { $problems.Add("--kv-resident '$val' out of range 0..1048576") } }
                 '--max-context' { try { $numOk = ([int]$val -ge 32768 -and [int]$val -le 1048576) } catch { }; if (-not $numOk) { $problems.Add("--max-context '$val' out of range 32768..1048576") } }
                 '--max-ctx'     { try { $numOk = ([int]$val -ge 32768 -and [int]$val -le 1048576) } catch { }; if (-not $numOk) { $problems.Add("--max-ctx '$val' out of range 32768..1048576") } }
@@ -125,7 +241,7 @@ function Assert-StrataConfigShape($j) {
     }
 }
 function Set-StrataKv([string]$cfgPath, [string]$kv, [int]$resident, [int]$ctx) {
-    Test-KvPresetInputs $kv $resident $ctx   # M12 (wave 3): fail loudly BEFORE touching the file
+    Test-KvPresetInputs $kv $resident $ctx 'strata'   # M12 (wave 3): fail loudly BEFORE touching the file
     $j = Get-Content $cfgPath -Raw | ConvertFrom-Json
     $list = New-Object 'System.Collections.Generic.List[string]'
     $list.AddRange([string[]]@($j.args))
@@ -155,7 +271,7 @@ function Set-StrataKv([string]$cfgPath, [string]$kv, [int]$resident, [int]$ctx) 
     CLog "strata KV written: $cfgPath kv=$kv resident=$resident ctx=$ctx"
 }
 function Set-BasaltKv([string]$modelFile, [string]$kv, [int]$resident, [int]$ctx) {
-    Test-KvPresetInputs $kv $resident $ctx   # M12 (wave 3): fail loudly BEFORE touching the file
+    Test-KvPresetInputs $kv $resident $ctx 'basalt'   # M12 (wave 3): fail loudly BEFORE touching the file
     $path = "$BasaltDir\basalt_config.json"
     $j = Get-Content $path -Raw | ConvertFrom-Json
     $entry = @($j.models | Where-Object { $_.model -eq $modelFile }) | Select-Object -First 1
@@ -235,6 +351,12 @@ function Build-KvSubmenu($mi) {
     $mi.DropDownItems.Add($ft) | Out-Null
 }
 function Show-KvWindow {
+    # 2026-12-24 (0.11 alignment 1.1+1.2, D2): refresh the live kv.supported probe
+    # on window open - the up-to-2 s HTTP cost is acceptable HERE (a deliberate
+    # user action), never on the 2 s poll tick (Get-KvInfo's other callers -
+    # Update-MenuLabels, the wv2 KV chip - serve the cache/offline set). Get-KvInfo
+    # then reads the fresh cache; Test-KvPresetInputs validates Apply against it.
+    try { Get-KvSupportedModes -Refresh | Out-Null } catch { }
     $info = Get-KvInfo
     if (-not $info) { Toast 'KV' 'Cannot read the KV configuration.' 'Error'; return }
     $f = New-Object System.Windows.Forms.Form
@@ -259,8 +381,22 @@ function Show-KvWindow {
     $lblT = New-Object System.Windows.Forms.Label; $lblT.Text = 'KV type:'; $lblT.AutoSize = $true; $lblT.Margin = New-Object System.Windows.Forms.Padding(0, 10, 6, 3)
     $cb = New-Object System.Windows.Forms.ComboBox
     $cb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-    $cb.Items.AddRange([string[]]$info.kvOptions) | Out-Null
-    if ($info.kvOptions -contains $info.kv) { $cb.SelectedItem = $info.kv } else { $cb.SelectedIndex = 0 }
+    # 2026-12-24 (0.11 alignment 1.2): the combobox VALUES stay clean strings (the
+    # value is written to the config); experimental modes (k8v5) carry a display-only
+    # "  (experimental)" suffix via a per-item ToString - $this-based, no closure
+    # (the AGENTS.md closure trap: a function-local would resolve $null later).
+    $kvExp = @($info.kvExperimental)
+    foreach ($m in @($info.kvOptions)) {
+        $it = [PSCustomObject]@{ Value = [string]$m; Exp = ($kvExp -contains [string]$m) }
+        $it | Add-Member -Force ScriptMethod ToString {
+            param()
+            if ($this.Exp) { "$($this.Value)  (experimental)" } else { [string]$this.Value }
+        }
+        $cb.Items.Add($it) | Out-Null
+    }
+    $selIdx = -1
+    for ($i = 0; $i -lt $cb.Items.Count; $i++) { if ([string]$cb.Items[$i].Value -eq [string]$info.kv) { $selIdx = $i; break } }
+    if ($selIdx -ge 0) { $cb.SelectedIndex = $selIdx } elseif ($cb.Items.Count -gt 0) { $cb.SelectedIndex = 0 }
     $cb.Margin = New-Object System.Windows.Forms.Padding(0, 10, 0, 3)
     $tbl.Controls.Add($lblT, 0, 1); $tbl.Controls.Add($cb, 1, 1)
 
@@ -299,7 +435,7 @@ function Show-KvWindow {
     $f.AcceptButton = $bApply
     $applyAction = {
         param($restartNow)
-        $kv = [string]$cb.SelectedItem
+        $kv = if ($cb.SelectedItem) { [string]$cb.SelectedItem.Value } else { '' }   # 2026-12-24: clean value, display suffix stays out of the config
         $res = [int]$numR.Value; $ctx = [int]$numC.Value
         try {
             if ($info.backend -eq 'strata') { Set-StrataKv $info.cfgPath $kv $res $ctx }

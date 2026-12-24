@@ -14,6 +14,8 @@
 #   D) gateway-down (Wave A G5): token file gone + Caddyfile drift IP + startup-log
 #      error -> the ONLY problems are gateway-side, so the exit code must be DEGRADED
 #      (1), never DOWN (2) - the composite verdict semantics from the plan.
+#   E) empty strataProfile -> the doctor fallback names balanced-256k (the 2026-12-21
+#      IQ3_S retirement, 7592bd8; doctor.ps1 carried the stale stem until 2026-12-24).
 # Exit 0 = green.
 $ErrorActionPreference = 'Stop'
 $Repo   = $PSScriptRoot
@@ -181,6 +183,23 @@ http://100.99.99.99:8443 {
     Check ($rd.out -match 'gateway:tailscale.*(drift|not assigned)') 'D: the drifted/absent IP is named'
     Check ($rd.out -match 'gateway:startup-log.*error') 'D: the startup-log error is surfaced'
     Check ($rd.out -match 'remote access: (down|degraded)') 'D: the composite verdict reads down/degraded'
+
+    # ---------------------------------------------------------------- scenario E
+    Write-Host ''
+    Write-Host 'Scenario E: empty strataProfile -> the doctor fallback names balanced-256k'
+    # 2026-12-24 (0.11 alignment 1.3): the 2026-12-21 IQ3_S retirement (7592bd8) moved
+    # the strataProfile default + the handoff base-config fallback to balanced-256k;
+    # doctor.ps1 carried the stale iq3_s-256k stem until this fix. An empty
+    # strataProfile exercises the fallback path (the stub tree is otherwise valid).
+    $e = New-StubTree 'e'
+    $stE = Get-Content "$($e.cdir)\state.json" -Raw | ConvertFrom-Json
+    $stE.strataProfile = ''
+    ($stE | ConvertTo-Json -Depth 6) | Set-Content "$($e.cdir)\state.json" -Encoding UTF8
+    $re = Invoke-Doctor $e
+    Write-Host ($re.out -split "`n" | Where-Object { $_ -match 'config:strata|state|RESULT' } | Out-String)
+    Check ($re.out -match '\[INFO\] config:strata:balanced-256k') 'E: the empty strataProfile falls back to balanced-256k (not the retired iq3_s-256k)'
+    Check ($re.out -match '\[INFO\] config:strata:balanced-256k-handoff') 'E: the handoff stem mirrors the fallback'
+    Check ($re.out -notmatch 'iq3_s-256k') 'E: the stale iq3_s-256k stem is gone from the doctor output'
 } finally {
     if ($stubProc -and -not $stubProc.HasExited) { Stop-Process -Id $stubProc.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue

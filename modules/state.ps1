@@ -184,7 +184,8 @@ function Load-State {
         # the optional fields Migrate-State adds to older files - the reseed is
         # already current-schema, so it carries them too (PSCustomObject property
         # assignment throws on a missing property; production writers assign these)
-        strataProfile = 'iq3_s-256k'; basaltAliasHolder = ''; lastActiveModel = ''
+        # iq3_s-256k retired 2026-12-21 (7592bd8); the reseed default was a leftover of that wave
+        strataProfile = 'balanced-256k'; basaltAliasHolder = ''; lastActiveModel = ''
         alertNtfyTopic = ''
         dashboardGeom = $null
         costCompare = [PSCustomObject]@{ selectedModel = ''; kwhRateEur = 0.34; fxUsdEur = 0.85; dailyTokensM = 20.0 }

@@ -284,20 +284,34 @@ function Get-MemFallback {
 }
 
 function Get-GpuThermal {
-    # M10 (2026-12-13 wave 4): GPU temperature + power draw. The engine's /v1/status
-    # machine block does NOT report thermal - nvidia-smi does - so this probe runs
-    # REGARDLESS of the status path, on the same 10 s cache discipline as the mem
-    # fallback. Failures are cached too: a GPU-less host (CI) must not spawn-storm.
+    # M10 (2026-12-13 wave 4): GPU temperature + power draw, on the same 10 s cache
+    # discipline as the mem fallback. Failures are cached too: a GPU-less host (CI)
+    # must not spawn-storm.
+    # 2026-12-24 (0.11 alignment 1.4): the stale M10 claim is WRONG - the engine's
+    # /v1/status machine block DOES report thermal (machine.gpu.temp_c + power_w,
+    # live-verified on 0.10.0). The engine-reported values are preferred when the
+    # status path answered on THIS tick ($script:statusOk - $script:status is then
+    # fresh, never a stale survivor); nvidia-smi stays the fallback and the ONLY
+    # thermal source when the engine is down. The sample/CSV contract
+    # (gpu_temp_c/gpu_power_w) is unchanged.
     $now = Get-Date
     if ($script:thermalCache -and (($now - $script:thermalCache.ts).TotalSeconds -lt 10)) { return $script:thermalCache.val }
     $val = $null
-    try {
-        $row = (& nvidia-smi --query-gpu=temperature.gpu,power.draw --format=csv,noheader,nounits | Select-Object -First 1)
-        $f = ($row -split ',')
-        $temp = $null; try { $temp = [double]$f[0].Trim() } catch { }
-        $power = $null; try { $power = [double]$f[1].Trim() } catch { }   # 'N/A' on some drivers
-        if ($null -ne $temp -or $null -ne $power) { $val = @{ gpuTempC = $temp; gpuPowerW = $power } }
-    } catch { }
+    if ($script:statusOk -and $script:status -and $script:status.PSObject.Properties['machine'] -and $script:status.machine -and $script:status.machine.PSObject.Properties['gpu'] -and $script:status.machine.gpu) {
+        $t = $null; $p = $null
+        if ($script:status.machine.gpu.PSObject.Properties['temp_c']) { try { $t = [double]$script:status.machine.gpu.temp_c } catch { } }
+        if ($script:status.machine.gpu.PSObject.Properties['power_w']) { try { $p = [double]$script:status.machine.gpu.power_w } catch { } }
+        if ($null -ne $t -or $null -ne $p) { $val = @{ gpuTempC = $t; gpuPowerW = $p } }
+    }
+    if ($null -eq $val) {
+        try {
+            $row = (& nvidia-smi --query-gpu=temperature.gpu,power.draw --format=csv,noheader,nounits | Select-Object -First 1)
+            $f = ($row -split ',')
+            $temp = $null; try { $temp = [double]$f[0].Trim() } catch { }
+            $power = $null; try { $power = [double]$f[1].Trim() } catch { }   # 'N/A' on some drivers
+            if ($null -ne $temp -or $null -ne $power) { $val = @{ gpuTempC = $temp; gpuPowerW = $power } }
+        } catch { }
+    }
     $script:thermalCache = @{ ts = $now; val = $val }
     return $val
 }

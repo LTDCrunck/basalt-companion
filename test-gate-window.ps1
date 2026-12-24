@@ -192,7 +192,9 @@ $HoLogFile        = "$Dir\handoff.log"
 $HoEngineLog      = 'C:\Users\<user>\AppData\Local\Strata\launch\iq3_s-256k-handoff.engine.log'
 $StrataLaunchDir  = 'C:\Users\<user>\AppData\Local\Strata\launch'
 $PinnedChatId     = 'Qwen4-35B-A3B'
-$KvBytesPerToken  = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760 }
+# 2026-12-24 (0.11 alignment 1.1): + nvfp4 (q4_0's old Basalt spelling) + k8v5 = 8160
+# PROVISIONAL (mirrors k8v4; experimental, no published per-token cost) - see the entry script.
+$KvBytesPerToken  = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760; nvfp4 = 5760; k8v5 = 8160 }
 $KvIndexerBytes   = 1280
 $GatewayRepoDir    = 'D:\_code\basalt-tailnet-gateway'
 $GatewayCaddyfile  = "$GatewayRepoDir\gateway\Caddyfile"

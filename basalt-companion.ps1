@@ -107,13 +107,19 @@ $PwshExe     = 'C:\Program Files\PowerShell\7\pwsh.exe'
 $HandoffPs1   = "$Dir\handoff.ps1"
 $HoResultFile = "$Dir\handoff-result.json"
 $HoLogFile    = "$Dir\handoff.log"
-$HoEngineLog  = 'C:\Users\<user>\AppData\Local\Strata\launch\iq3_s-256k-handoff.engine.log'
+# matches handoff.ps1's baseStem default (iq3_s-256k retired 2026-12-21, 7592bd8)
+$HoEngineLog  = 'C:\Users\<user>\AppData\Local\Strata\launch\balanced-256k-handoff.engine.log'
 # model selector + KV pieces
 $StrataLaunchDir   = 'C:\Users\<user>\AppData\Local\Strata\launch'
 $PinnedChatId      = 'Qwen4-35B-A3B'          # the model ID this chat pins in opencode.jsonc (provider basalt)
 # Strata qwen4 family KV sizes (strata_control\qwen4_fit.py): bytes/token + the sparse-attention
 # indexer (always on top). Per-1k-token costs in the KV window derive from these.
-$KvBytesPerToken   = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760 }
+# 2026-12-24 (0.11 alignment 1.1): + nvfp4 (= q4_0's old spelling in Basalt 0.8.0+, AGENTS.md)
+# and k8v5 = 8160 PROVISIONAL (mirrors k8v4 - experimental, no published per-token cost). These
+# two feed the Basalt FALLBACK validation path (the live path validates against /v1/models
+# kv.supported); the Strata engine takes fp16/int8/fp8/k8v4/q4_0 only (qwen4_family.py
+# KV_CHOICES - the Strata paths key on modules\kv.ps1 $script:StrataKvModes instead).
+$KvBytesPerToken   = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760; nvfp4 = 5760; k8v5 = 8160 }
 $KvIndexerBytes    = 1280
 # tailnet gateway pieces (Wave A, 2026-12-14): the repo D:\_code\basalt-tailnet-gateway
 # stays the SOURCE OF TRUTH (orchestrate, never re-implement); these are the

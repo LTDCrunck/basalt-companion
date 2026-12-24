@@ -21,7 +21,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('ToStrata', 'ToBasalt', 'RestartStrata', 'SwitchProfile')][string]$Direction,
     [switch]$LeaveDown,          # ToBasalt: stop Strata but do NOT start Basalt back
     [switch]$GenerateOnly,       # ToStrata: write the handoff config/profile, touch no servers
-    [string]$BaseConfig,         # Strata base run config to serve ($LaunchDir\<stem>.json; default iq3_s-256k)
+    [string]$BaseConfig,         # Strata base run config to serve ($LaunchDir\<stem>.json; default balanced-256k)
     [string]$FromProfile,        # SwitchProfile: saved profile running now (drain/stop target + rollback)
     [string]$Corr                # M8: correlation GUID from the companion's handoff.start event;
                                  # '' on manual runs - milestones then live in handoff.log only
@@ -34,8 +34,9 @@ $StrataCmd    = "$StrataHome\terminal\current\bin\strata.cmd"
 $LaunchDir    = "$StrataHome\launch"
 # The base run config decides the handoff's profile names: <stem>-handoff.{json,.engine.log}.
 # The companion passes -BaseConfig for the Strata model the tray's Models menu selected;
-# the default keeps the historical iq3_s-256k handoff.
-if (-not $BaseConfig) { $BaseConfig = "$LaunchDir\iq3_s-256k.json" }
+# the default is the surviving balanced-256k base (iq3_s-256k retired 2026-12-21, 7592bd8 -
+# this manual-run default was a leftover of that wave; the old base file no longer exists).
+if (-not $BaseConfig) { $BaseConfig = "$LaunchDir\balanced-256k.json" }
 $baseStem     = [System.IO.Path]::GetFileNameWithoutExtension($BaseConfig)
 $BaseCfgFile  = $BaseConfig
 $HoCfgFile    = "$LaunchDir\$baseStem-handoff.json"
@@ -333,7 +334,7 @@ elseif ($Direction -eq 'RestartStrata') {
 elseif ($Direction -eq 'SwitchProfile') {
     # Strata -> Strata with a DIFFERENT base run config (the tray's Models menu): regenerate
     # the target config + profile, drain and stop the running profile's instance, start the
-    # new one. Rollback on any failure: the old profile (or the iq3_s default if unknown).
+    # new one. Rollback on any failure: the old profile (or the balanced-256k default if unknown).
     if (-not $FromProfile) { Finish $false 'strata' 'SwitchProfile needs -FromProfile (the saved profile running now)' }
     Write-HandoffConfig
     Ensure-HandoffProfile
@@ -356,7 +357,9 @@ elseif ($Direction -eq 'SwitchProfile') {
     $r = Run-Strata @('runtime', 'start', '--profile', $HoProfile, '--wait', "$StartWaitS", '--json', '--quiet')
     $j = Parse-JsonOrNone $r.out
     $state = if ($j) { [string]$j.state } else { '' }
-    $rollbackProfile = if ($FromProfile) { $FromProfile } else { 'iq3_s-256k-handoff' }
+    # iq3_s-256k-handoff retired 2026-12-21 (its GGUF is deleted); balanced-256k-handoff comes
+    # into existence on the first ToStrata handoff with the balanced base.
+    $rollbackProfile = if ($FromProfile) { $FromProfile } else { 'balanced-256k-handoff' }
     if ($r.code -ne 0 -or $state -ne 'ready') {
         HLog "strata start ($HoProfile) not ready (exit $($r.code), state '$state') - rolling back to $rollbackProfile"
         Wait-MemFree 'before strata rollback start' | Out-Null

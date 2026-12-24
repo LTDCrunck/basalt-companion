@@ -28,8 +28,9 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        (companion.log.1/.2/.3) (29)
   state.ps1            palette (fidelity-refined, additive chip/border keys), atomic
                        state.json load/save (.bad copies on corrupt, pruned to 3),
-                       schema versioning (M4: schemaVersion=2 - Migrate-State +
-                       Test-StateSchema; JSON that parses but breaks the schema
+                       schema versioning (M4: schemaVersion=4 - Migrate-State +
+                       Test-StateSchema; v4 adds engine.lastRemindAt 2026-12-19;
+                       JSON that parses but breaks the schema
                        routes through .bad + reseed) + daily snapshots
                        (state.json.daily-<yyyyMMdd>, 7 kept), all $script: runtime
                        vars (128)
@@ -365,8 +366,8 @@ verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1 /
                        verify-companion-cost.ps1 / test-gate-window.ps1
-                       the eight verification harnesses (75 + 39 + 7 + 67 + 30 + 146 +
-                       127 + 53 checks = 544) + the gate probe (38 checks);
+                       the eight verification harnesses (93 + 39 + 7 + 67 + 33 + 146 +
+                       127 + 65 checks = 577) + the gate probe (50 checks);
                        $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
@@ -451,7 +452,7 @@ free RAM), `C:\Basalt\logs\` (run-log + engine.log), `%LOCALAPPDATA%\Strata\laun
 `handoff.ps1 -Direction {ToStrata|ToBasalt|RestartStrata|SwitchProfile}` plus switches
 `-LeaveDown` (ToBasalt: stop Strata, don't start basalt back), `-GenerateOnly`
 (write the handoff config/profile, touch no servers), `-BaseConfig`
-(`%LOCALAPPDATA%\Strata\launch\<stem>.json`, default `iq3_s-256k`), `-FromProfile`,
+(`%LOCALAPPDATA%\Strata\launch\<stem>.json`, default `balanced-256k`), `-FromProfile`,
 `-Corr` (M8: the episode GUID from the companion's handoff.start event - milestones
 then also land in events.jsonl under that correlation; '' on manual runs).
 
@@ -497,11 +498,13 @@ then also land in events.jsonl under that correlation; '' on manual runs).
   a re-selection inside the window is ignored with a throttled `model-debounce` log
   line (no toast, no write; the poll-tick reorder is deferred, never lost). Start /
   Restart / Stop, handoff and KV paths are deliberately unguarded.
-  Live `basalt_config.json` entries (2026-12-09): `Qwen4-35B-A3B-NVFP4` (alias
-  `Qwen4-35B-A3B`), `Qwen4-35B-A3B-abliterated-NVFP4` (own conversation-cache-dir),
-  `Qwen3.8-FN-UD-IQ3_XXS` (no alias). All `max-context 1048576`, `kv int8`,
-  `max-running 2`. `Inkling 2 Mini` exists but is deliberately not exposed remotely
-  (tailnet-gateway ADR-6).
+  Live `basalt_config.json` entries (2026-12-24): `Qwen4-35B-A3B-NVFP4` (official),
+  `Qwen4-35B-A3B-abliterated-NVFP4` (ALIAS HOLDER for `Qwen4-35B-A3B`, own
+  conversation-cache-dir), `Qwen3.8-FN-UD-IQ3_XXS` (no alias), `Qwen4-35B-A3B STQ`
+  (E:\models\ pack, 256K cap, NOT default). Qwen4 entries `max-context 524288`,
+  `kv nvfp4`, `max-running 2`; FN + STQ `262144`, `kv int8`.
+  `engine.vram-reserve-mib 512`. `Inkling 2 Mini` exists but is deliberately not
+  exposed remotely (tailnet-gateway ADR-6).
 
 ## KV presets
 
@@ -511,7 +514,12 @@ The KV window derives per-1k-token costs from these; `Set-StrataKv` / `Set-Basal
 patch the respective configs, then `Restart-BackendForKv` reloads (basalt ~1-4 min).
 0.8.0 note: Basalt Qwen4/FN accept fp16/int8/nvfp4/k8v4/k8v5 (`q4_0` removed - it was
 nvfp4's old spelling); `/v1/models` `kv.supported` is the authoritative list and the
-fine-tune window offers nvfp4 since 2026-12-15.
+fine-tune window offers nvfp4 since 2026-12-15; since 2026-12-24 the window builds
+its option list from the live `kv.supported` of the target entry (a cached 60 s probe;
+offline fallback = the five Basalt modes) and validation is per-backend - the Strata
+paths key on Strata's own `KV_CHOICES` set (int8/fp16/k8v4/fp8/q4_0; nvfp4/k8v5 are
+Basalt-only). The `$KvBytesPerToken` table (five copies) carries nvfp4=5760 +
+k8v5=8160 (provisional, mirrors k8v4 - experimental, no published cost).
 2026-12-16 profile rule (see RUNBOOK "EXPERT PROFILE RULES"): 0.8.0 serve FATALLY requires
 `data/profiles/<arch>-<geom>.prof` next to the exe dir for every loaded model
 (Qwen4-family=qwen4exp-40x256.prof, FN=qwen4exp-48x512.prof); missing OR wrong-geometry
@@ -796,16 +804,25 @@ landed:
   worker-side ACL code must not trust Get-Acl's rule properties - use icacls, or
   detect the null IdentityReference first.
 
-## Current status (2026-12-14)
+## Current status (2026-12-24)
 
-Engine **0.8.0 installed and running** (applied 2026-12-15 ~20:32; pre-update files kept as
-`*.bak-0.7.3` incl. `data\`; version zips in `C:\Basalt`; full record in the RUNBOOK's
-"Upgraded to 0.8.0 on 2026-12-15"). Mode `basalt`; alias holder = the abliterated pack
-(models[0]); a FOURTH config entry is the STQ lane (alias "Qwen4-35B-A3B STQ", pack at
-E:\models\, 256K cap, NOT default). Config reviewed 2026-12-15: max-running 2 on both Qwen4
-entries, vram-reserve 1024, expert-profile-save -> qwen4exp-40x256.prof. Strata backup
-updated 2026-12-15 to 0.2.32 / control 0.1.82 and verified via test-handoff.ps1 (no
-rollback). Companion runs from git and autostarts (Run key). The 2026-12-09 kanban chain
+Engine **0.11.0 installed and running** (applied 2026-12-24 04:21-04:22 via
+`update-0.11.0\do-swap-0.11.0.ps1`; the direct 0.8.0->0.10.0 jump landed 2026-12-19;
+pre-update trees kept as `*.bak-0.10.0` / `*.bak-0.11.0`; version zips + signed
+manifests in `C:\Basalt`; full records in the RUNBOOK's upgrade sections + the plan
+`C:\Users\<user>\.opencode\plan\basalt-0.11-feature-alignment.md`). Mode `basalt`;
+alias holder = the abliterated pack (models[0]); the STQ lane (alias "Qwen4-35B-A3B STQ",
+pack at E:\models\, 256K cap) is NOT default. Live config 2026-12-24: Qwen4 entries
+max-context 524288 / kv nvfp4 / max-running 2; FN + STQ 262144 / kv int8;
+engine.vram-reserve-mib 512; expert-profile-save -> qwen4exp-48x512-workload.prof.
+The 2026-12-24 alignment wave (live kv.supported validation + backend-aware KV
+validators incl. the G1 nvfp4 fix, doctor/reseed/handoff iq3_s staleness fixes, thermal
+status source, AGENTS.md refresh) landed the same day: harness suite green on 0.11.0
+(worker 67, gateway 146, robustness 93, doctor 33, fidelity 39, binder 7, cost 65, gate
+probe 50; voice 125/127 - the 2 known flaky window-probe drag fails, engine-side green)
+and the test-handoff re-run green the same morning (both directions, no rollback;
+warm Strata handoff ~100 s end-to-end; basalt reloaded on 0.11.0).
+Companion runs from git and autostarts (Run key). The 2026-12-09 kanban chain
 landed as `063f994` + `d0c096d` (module split), `bc05851` (analytics CSVs), `9c6f092`
 (model-switch debounce); the 2026-12-13 hardening + fidelity pass landed as `bbe5682` and
 `846538d`; the 2026-12-15 kv/ops updates follow. The 2026-12-13 UI-thread split + web dashboard (worker pipeline,

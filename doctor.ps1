@@ -51,7 +51,10 @@ $StatusUrl       = 'http://127.0.0.1:8081/v1/status'
 $AnalyticsDir    = "$Dir\analytics"
 $EvFile          = "$Dir\events.jsonl"
 # mirror of the entry script's KV tables (the kv.ps1 validators key on them)
-$KvBytesPerToken = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760 }
+# 2026-12-24 (0.11 alignment 1.1): + nvfp4 (q4_0's old Basalt spelling) + k8v5 = 8160
+# PROVISIONAL (mirrors k8v4; experimental, no published per-token cost) - see the entry
+# script's table note; the Strata paths validate against kv.ps1 $script:StrataKvModes.
+$KvBytesPerToken = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760; nvfp4 = 5760; k8v5 = 8160 }
 $KvIndexerBytes  = 1280
 $ModDir = Join-Path $PSScriptRoot 'modules'
 try {
@@ -142,7 +145,10 @@ if (-not (Test-Path $cfgPath)) {
     } catch { Doc 'FAIL' 'config:basalt' $_.Exception.Message }
 }
 $profStem = [string]$script:state.strataProfile
-if (-not $profStem) { $profStem = 'iq3_s-256k' }
+# 2026-12-24 (0.11 alignment 1.3): the 2026-12-21 IQ3_S retirement (7592bd8) moved the
+# strataProfile default + the handoff base-config fallback to balanced-256k everywhere
+# EXCEPT here - the stale stem made doctor probe a config the machine no longer carries.
+if (-not $profStem) { $profStem = 'balanced-256k' }
 $stems = @($profStem); $hoStem = "$profStem-handoff"; if ($hoStem -ne $profStem) { $stems += $hoStem }
 foreach ($stem in $stems) {
     $p = Join-Path $StrataLaunchDir "$stem.json"

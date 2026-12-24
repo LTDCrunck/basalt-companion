@@ -204,10 +204,12 @@ Write-Host 'Test (vi): state.json schema v3 (costCompare migration + validation)
    basaltAliasHolder = ''; lastActiveModel = ''; alertNtfyTopic = ''; dashboardGeom = $null } |
     ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile
 $stV2 = Load-State
-Check ($stV2.schemaVersion -eq 3) 'v2 file migrates to schemaVersion 3'
+# 2026-12-24: 61e1855 (2026-12-19) bumped $script:StateSchemaVersion v3 -> v4
+# (engine.lastRemindAt); this pin was stale at 3 (found by the phase-1 grep).
+Check ($stV2.schemaVersion -eq 4) 'v2 file migrates to schemaVersion 4'
 Check ($null -ne $stV2.PSObject.Properties['costCompare'] -and $stV2.costCompare -is [PSCustomObject]) 'migration adds the costCompare block'
 Check ([string]$stV2.costCompare.selectedModel -eq '' -and (Near ([double]$stV2.costCompare.kwhRateEur) 0.34 1e-9)) 'the migrated block carries the defaults (empty selectedModel = table default)'
-Check ((Test-StateSchema $stV2).Count -eq 0) 'the migrated v3 state passes schema validation'
+Check ((Test-StateSchema $stV2).Count -eq 0) 'the migrated state passes schema validation'
 # (b) a garbage numeric knob is a schema violation (routes through .bad + reseed)
 @{ schemaVersion = 3; mode = 'basalt'; costCompare = [PSCustomObject]@{ selectedModel = ''; kwhRateEur = 'abc'; fxUsdEur = 0.85; dailyTokensM = 20.0 } } |
     ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile
