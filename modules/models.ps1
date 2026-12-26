@@ -13,9 +13,11 @@ $script:modelPretty = @{
     'Qwen3.8-FN-UD-IQ3_XXS.basalt'           = 'Qwen3.8-FN UD-IQ3_XXS'
 }
 $script:strataPretty = @{
-    # iq3_s-256k / iq3_s-128k retired 2026-12-21 (IQ3_S GGUFs deleted; configs archived in
-    # C:\PolyStrata\.retired-iq3s). The surviving profile (balanced-256k) takes its label from
-    # its launch config's display_name - no entry needed here.
+    # iq3_s-256k / iq3_s-128k retired 2026-12-21. The remaining FN Strata assets (turbo-unc
+    # GGUFs, swift/turbo packs, dflash2, mtp) retired 2026-12-26 - records archived in
+    # C:\Strata-archive\retire-fn-20261226 (the C:\PolyStrata repo incl. .retired-iq3s is gone).
+    # The surviving profile (balanced-256k) takes its label from its launch config's
+    # display_name - no entry needed here.
 }
 # file-stem (normalised) -> reported ID (normalised): the FN pack's internal name abbreviates
 function Get-NormKey([string]$s) { return ($s -replace '[^A-Za-z0-9]', '').ToLower() }
