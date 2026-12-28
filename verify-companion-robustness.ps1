@@ -195,14 +195,24 @@ $stV1 = Load-State
 # 2026-12-24: the pins follow $script:StateSchemaVersion = 4 - 61e1855 (2026-12-19)
 # bumped v3 -> v4 (engine.lastRemindAt) and left these literals stale at 3 (found by
 # the phase-1 baseline run: 73/75). Future bumps must update these pins.
-Check ($stV1.schemaVersion -eq 4) 'v1 file (no schemaVersion) migrates to schemaVersion 4'
+# 2026-12-28 (quickwins W1): v4 -> v5 (the notifications + voice blocks) - the
+# pins follow again.
+Check ($stV1.schemaVersion -eq 5) 'v1 file (no schemaVersion) migrates to schemaVersion 5'
 Check ($stV1.mode -eq 'basalt' -and $stV1.strataProfile -eq 'iq3_s-256k') 'migration preserves existing values'
 Check ((Test-StateSchema $stV1).Count -eq 0) 'migrated v1 state passes schema validation'
+# v4 -> v5 (quickwins W1, 2026-12-28): a v4 file gains the notifications + voice
+# blocks with defaults (test-notify-policy.ps1 pins the full v5 contract; these
+# are the section-(v) pins)
+@{ mode = 'basalt'; modeSince = $null; schemaVersion = 4; strataProfile = 'balanced-256k'; basaltAliasHolder = ''; lastActiveModel = ''; alertNtfyTopic = '' } |
+    ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile
+$stV4 = Load-State
+Check ($stV4.schemaVersion -eq 5 -and $null -ne $stV4.notifications -and $stV4.notifications.gateMinHoldSec -eq 30 -and $stV4.voice.hotkey.vk -eq 112) 'a v4 file migrates to v5 carrying the notifications + voice blocks'
+Check ((Test-StateSchema $stV4).Count -eq 0) 'the migrated v4 state passes schema validation'
 # (b) structurally valid but schema-invalid JSON -> .bad copy + reseed (same path as corrupt)
 '{"mode": 42, "engine": "not-an-object"}' | Set-Content -Path $StateFile -NoNewline
 $stBad = Load-State
 Check ($stBad.mode -eq 'basalt') 'schema-invalid state (mode=42) reseeds with mode=basalt'
-Check ($stBad.schemaVersion -eq 4) 'reseed carries schemaVersion 4'
+Check ($stBad.schemaVersion -eq 5) 'reseed carries schemaVersion 5'
 $badV = @(Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue)
 Check (($badV | Where-Object { (Get-Content $_.FullName -Raw) -match '"mode": 42' }).Count -ge 1) 'the schema-invalid content was kept as a .bad copy'
 # (c) Save-State keeps ONE daily snapshot per day (state.json.daily-<yyyyMMdd>), 7 newest kept

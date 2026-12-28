@@ -11,6 +11,10 @@
 #             'op'      bool           (true while handoff/restart/stop runs -> 2 s cadence)
 #             'cancel'  bool           (exit the loop)
 #             'pollNow' anything       (skips the remaining sleep - immediate next sample)
+#             'intentionalStop' bool   (quickwins W1 #7: the UI's tray Stop handler
+#                                       set it - the S4 gatewayWanted pattern; the
+#                                       red-episode suppression in Invoke-AlertCheck
+#                                       reads it via Get-Ctl)
 #   $Queue  ConcurrentQueue[object] - snapshots published here; the UI keeps only the
 #           newest and discards older ones (a snapshot is always the FULL state, never a
 #           diff, so discarding can never lose data).
@@ -23,7 +27,11 @@
 #           modules\gateway.ps1 sets at load), GatewayAlertSustainMin (Wave B S5;
 #           ContainsKey-guarded - default 5 min, M3-consistent per design decision 5;
 #           the S5 re-alert window reuses AlertRealertMin and the ntfy channel
-#           reuses AlertNtfyTopic - deliberate M3 plumbing reuse)
+#           reuses AlertNtfyTopic - deliberate M3 plumbing reuse),
+#           GateMinHoldSec/GateCooldownMin/StopAwareAlerts/QuietHours (quickwins
+#           W1 2026-12-28; ContainsKey-guarded - ABSENT keys = the pre-Wave-1
+#           shape = every damper inert + stop-awareness off; production forwards
+#           them from state.json's notifications block via worker-host.ps1)
 #
 # Snapshot shape (plain values / hashtables / PSCustomObjects - created once per sample
 # and never mutated after publishing, so crossing the runspace boundary is safe):
@@ -55,7 +63,11 @@
 #           adapts to whichever gate holds the load)
 #   gateAnnounce(string|$null - the gate announcement, set ONLY on the tick a gate
 #           goes active (the burst/alert edge pattern); the UI toasts it + auto-
-#           opens the resource window exactly once per episode)
+#           opens the resource window exactly once per episode. Quickwins W1 #8
+#           (2026-12-28): the edge is DAMPED - the announcement waits for the
+#           hold (>= GateMinHoldSec continuously active) + the cooldown (>=
+#           GateCooldownMin since the gate's last release); the gate STATES,
+#           the health reasons and the gate.hold/release events stay exact)
 
 param([object]$Ctl, [object]$Queue, [hashtable]$Cfg)
 $ErrorActionPreference = 'Continue'
@@ -95,6 +107,22 @@ foreach ($gk in @('GatewayRepoDir','GatewayCaddyfile','GatewayTokenFile','Gatewa
 # The S5 re-alert window reuses $script:AlertRealertMin (30) and the ntfy channel
 # reuses $script:AlertNtfyTopic - both already forwarded by worker-host.
 $script:GatewayAlertSustainMin = if ($Cfg.ContainsKey('GatewayAlertSustainMin')) { [double]$Cfg.GatewayAlertSustainMin } else { 5.0 }
+# Quickwins W1 (2026-12-28): the notification-policy knobs (plan
+# basalt-companion-quickwins-2026-12-28.md) - the gate-announce damper (#8)
+# and the stop-aware alerts (#7). The same ContainsKey-guarded seam: ABSENT
+# keys = the pre-Wave-1 $Cfg shape = every damper inert and stop-awareness
+# off (the harness stubs in test-gate-window.ps1 / verify-companion-worker.ps1
+# pin those exact shapes); production forwards them from state.json's
+# notifications block via worker-host.ps1 (Get-NotifyPolicy normalizes -
+# defaults on garbage). 0 is a VALID damper value (0 = that half is inert).
+$script:GateMinHoldSec   = if ($Cfg.ContainsKey('GateMinHoldSec'))  { [double]$Cfg.GateMinHoldSec }  else { 0 }
+$script:GateCooldownMin  = if ($Cfg.ContainsKey('GateCooldownMin')) { [double]$Cfg.GateCooldownMin } else { 0 }
+$script:StopAwareAlerts  = if ($Cfg.ContainsKey('StopAwareAlerts')) { [bool]$Cfg.StopAwareAlerts }   else { $false }
+# The quiet-hours block rides along for the contract's completeness (the plan
+# lists it among the forwarded keys); the worker never toasts, so nothing
+# consumes it here - the UI (status.ps1/timers.ps1) enforces quiet hours
+# from state.json directly via modules\notify.ps1.
+$script:NotifyQuietHours = if ($Cfg.ContainsKey('QuietHours')) { $Cfg.QuietHours } else { $null }
 # Resource gates (2026-12-19): the companion announces + surfaces the moment a
 # resource gate holds the model load. $script:RamGateGiB MIRRORS run-basalt.ps1's
 # $RamGateGiB (OBSERVE-ONLY - the launcher's gate logic is never touched); the
@@ -148,7 +176,10 @@ function Log-Throttled([string]$tag, [string]$msg) {
 # provides Get-GatewayStatus + the probe helpers; its path defaults only fill what
 # the $Cfg seam above did not set. cost.ps1 (2026-12-16) provides the pure
 # cost-comparison functions; the worker uses Get-GpuEnergyFromSamples for the
-# daily GPU-energy integration only.
+# daily GPU-energy integration only. notify.ps1 (quickwins W1, 2026-12-28)
+# provides the pure notification-policy functions; the worker uses
+# Test-GateAnnounce for the damped announce edge (#8) - the quiet-hours and
+# stop-aware sides live in the UI / the Ctl seam respectively.
 $script:mode       = [string]$Cfg.Mode
 $script:statusOk   = $false
 $script:status     = $null
@@ -159,6 +190,7 @@ $script:gapToday   = 0
 . "$ModulesDir\events.ps1"
 . "$ModulesDir\gateway.ps1"
 . "$ModulesDir\cost.ps1"
+. "$ModulesDir\notify.ps1"
 WLog "worker started (pid $PID, own runspace, mode=$($script:mode))"
 
 # ---------- sampling / telemetry state (worker-owned) ----------
@@ -233,7 +265,9 @@ $script:costPowerAt  = [datetime]::MinValue
 # or $null (inactive); they ride every snapshot as 'gates' and the announce edge
 # rides 'gateAnnounce' (the burst/alert pattern: set ONLY on the tick a gate goes
 # inactive->active, so the UI toasts + auto-opens the resource window once per
-# episode). The RAM gate's evidence is the launcher transcript's "waiting for RAM"
+# episode). Quickwins W1 #8 damps the announce edge (hold + cooldown - see the
+# $Cfg knobs above); the states + the events stay exact. The RAM gate's evidence
+# is the launcher transcript's "waiting for RAM"
 # lines (Update-RamGateEvidence; a launcher-up/serve-start epoch pair in the
 # run-log drives the state fallback); the VRAM gate compares free VRAM to the
 # model's need (a GpuBusy log line enriches it best-effort); the disk gate reads
@@ -246,6 +280,19 @@ $script:gateVramFired = $false
 $script:gateDiskFired = $false
 $script:gateAnyActive = $false
 $script:gateAnnounce  = $null
+# Quickwins W1 #8 (2026-12-28): the announce damper's per-gate tracking.
+# gateHoldSince[g] = the CURRENT continuous episode's start (set on every
+# inactive->active edge - flapping restarts the hold clock); gateLastRelease[g]
+# = the previous episode's end (the cooldown clock); gateAnnounced[g] = the
+# announce fired for the current episode (the re-announce guard). The event
+# latch (gateXFired) stays exact and undamped: the gate.hold/gate.release
+# events and the health reasons fire on EVERY episode regardless - only the
+# toast + the gate-window auto-open wait (the plan). Reset on worker respawn
+# is fine - announce state is best-effort by design (the plan). NB: these
+# names are case-insensitively distinct from $script:gateAnnounce above.
+$script:gateHoldSince   = @{ ram = $null; vram = $null; disk = $null }
+$script:gateLastRelease = @{ ram = $null; vram = $null; disk = $null }
+$script:gateAnnounced   = @{ ram = $false; vram = $false; disk = $false }
 $script:ramGateSeenAt   = $null   # last "waiting for RAM" transcript line (25 s freshness)
 $script:ramGateFreeGiB  = $null
 $script:ramGateNeedGiB  = $null
@@ -536,6 +583,13 @@ function Add-Sample {
 # M5 (2026-12-13 wave 4): New-HealthResult emits a transition event whenever the level
 # CHANGES - the worker is the only evaluator (the UI projects snapshots and never
 # re-evaluates), so every transition lands in events.jsonl exactly once.
+function Test-IntentionalStop {
+    # Quickwins W1 #7 (2026-12-28): the stop-aware marker (the S4 gatewayWanted
+    # pattern - the UI's tray Stop handler sets it; the worker is a SEPARATE
+    # runspace, so the Ctl key is the seam, never a $script: assignment). An
+    # ABSENT key (never toggled; harness stubs) is $false - inert.
+    try { return [bool](Get-Ctl 'intentionalStop') } catch { return $false }
+}
 function New-HealthResult([string]$level, [string[]]$whyList) {
     if ($null -ne $script:lastHealthLevel -and $script:lastHealthLevel -ne $level) {
         Write-Event 'worker' 'health.transition' @{ from = $script:lastHealthLevel; to = $level; why = (@($whyList) -join ' - ') } ''
@@ -564,6 +618,11 @@ function Get-HealthNew {
         $whyRed = New-Object System.Collections.Generic.List[string]
         $whyRed.Add('server not responding on 8081')
         Add-GateReasons $whyRed
+        # Quickwins W1 #7: an intentional stop is a user-created state - the
+        # reason carries it so the chip explains itself. The CHIP stays red
+        # (the health logic is untouched; the plan: least invasive) - only the
+        # ESCALATION is suppressed (Invoke-AlertCheck), never the colour.
+        if ($script:StopAwareAlerts -and (Test-IntentionalStop)) { $whyRed[0] = [string]$whyRed[0] + ' (stopped by user)' }
         return New-HealthResult 'red' @($whyRed)
     }
     $s = $script:status
@@ -631,8 +690,12 @@ function Send-AlertNtfy([string]$title, [string]$body) {
         Invoke-RestMethod -Method Post -Uri ('https://ntfy.sh/' + $script:AlertNtfyTopic) -Body $body -TimeoutSec 5 -Headers @{ Title = $title; Priority = '3'; Tags = 'rotating_light' } | Out-Null
     } catch { try { Log-Throttled 'ntfy' $_.Exception.Message } catch { } }
 }
-function Invoke-AlertCheck {
+function Invoke-AlertCheck([int]$launchCount) {
     # Returns the alert MESSAGE on the fire edge (one per episode), else $null.
+    # $launchCount: the launcher count the main loop already computed - the
+    # stop-aware suppression needs it. A harness calling without it gets 0
+    # (the PowerShell default); the marker gate makes the value irrelevant
+    # whenever no intentional stop is set.
     $lvl = [string]$script:healthLevel
     $now = Get-Date
     if ($lvl -ne $script:alertLevel) { $script:alertLevel = $lvl; $script:alertSince = $now; $script:alertLastFire = $null }
@@ -640,6 +703,18 @@ function Invoke-AlertCheck {
     $opInFlight = $false
     try { $opInFlight = [bool](Get-Ctl 'op') } catch { }
     if ($opInFlight) { return $null }
+    # Quickwins W1 #7 (stop-aware alerts, 2026-12-28): while the user's
+    # intentional-stop marker is set AND the server is down with no launcher
+    # coming up AND no op runs (the check above), the red episode does NOT
+    # escalate - no alert.fire, no ntfy, no toast. Evidence: the 2026-12-28
+    # 21:24 intentional Stop produced "Sustained red for 5 min" + "35 min"
+    # alerts about a state the user created. The chip stays red; healthWhy
+    # carries " (stopped by user)" (Get-HealthNew). Start/Restart clear the
+    # marker and re-arm escalation. The knob is inert without production
+    # forwarding ($Cfg absent = the pre-Wave-1 shape).
+    if ($script:StopAwareAlerts -and (Test-IntentionalStop) -and (-not $script:statusOk) -and ($launchCount -le 0)) {
+        return $null
+    }
     if ($script:alertSuppressUntil -and $now -lt $script:alertSuppressUntil) { return $null }
     if (-not $script:alertSince) { $script:alertSince = $now }
     $sustain = ($now - $script:alertSince).TotalMinutes
@@ -1128,15 +1203,39 @@ function Invoke-GateCheck([int]$launchCount) {
 
     # --- announce edges (the burst/alert pattern: the message rides the snapshot
     # ONLY on the tick a gate goes active; each latch re-arms when it clears) ---
+    # Quickwins W1 #8 (2026-12-28): the ANNOUNCE edge is DAMPED - the
+    # gate.hold/gate.release EVENTS (the transition + release edges below) and
+    # the health reasons (Add-GateReasons) stay EXACT and fire on every
+    # episode regardless; only the toast + the gate-window auto-open wait for
+    # (a) the gate to be CONTINUOUSLY active >= $script:GateMinHoldSec (the
+    # hold must prove itself - today's flap episodes mostly lasted 7-40 s) and
+    # (b) the cooldown since the gate's LAST release >= $script:GateCooldownMin
+    # (free VRAM hovering around the floor must not re-pop the window every
+    # flap). Test-GateAnnounce (modules\notify.ps1) is the pure decision. The
+    # knobs arrive via $Cfg; absent = 0 = inert (the pre-Wave-1 shape - the
+    # harness stubs pin the undamped edges). The event latch (gateXFired) and
+    # the announce latch (gateAnnounced) are SEPARATE from here on.
     $announces = New-Object System.Collections.Generic.List[string]
     if ($script:gateRam -and -not $script:gateRamFired) {
         $script:gateRamFired = $true
-        $announces.Add(('Load held - waiting for memory: {0:N1} of {1:N0} GiB free (the launcher waits up to 3 min, then starts with experts on SSD)' -f $script:gateRam.freeAmount, $script:gateRam.neededAmount))
+        $script:gateHoldSince['ram'] = $now
+        $script:gateAnnounced['ram'] = $false
         Write-Event 'worker' 'gate.hold' @{ resource = 'ram'; freeGiB = $script:gateRam.freeAmount; needGiB = $script:gateRam.neededAmount; detail = [string]$script:gateRam.detail } ''
     }
-    if (-not $script:gateRam) { $script:gateRamFired = $false }
+    if ($script:gateRam -and -not $script:gateAnnounced['ram'] -and
+        (Test-GateAnnounce 'ram' $script:gateHoldSince['ram'] $script:gateLastRelease['ram'] $now $script:GateMinHoldSec $script:GateCooldownMin)) {
+        $script:gateAnnounced['ram'] = $true
+        $announces.Add(('Load held - waiting for memory: {0:N1} of {1:N0} GiB free (the launcher waits up to 3 min, then starts with experts on SSD)' -f $script:gateRam.freeAmount, $script:gateRam.neededAmount))
+    }
+    if (-not $script:gateRam) {
+        if ($script:gateRamFired) { $script:gateLastRelease['ram'] = $now }
+        $script:gateRamFired = $false
+        $script:gateAnnounced['ram'] = $false
+    }
     if ($script:gateVram -and -not $script:gateVramFired) {
         $script:gateVramFired = $true
+        $script:gateHoldSince['vram'] = $now
+        $script:gateAnnounced['vram'] = $false
         if (-not $script:vramGateHolders) {
             $script:vramGateHolders = Get-VramHolderSummary   # blocking I/O rides the worker
             $script:vramHolderAt = $now
@@ -1145,17 +1244,46 @@ function Invoke-GateCheck([int]$launchCount) {
                 $script:gateVram.detail = "GPU held by $($script:vramGateHolders)"
             }
         }
-        $held = if ($script:vramGateHolders) { "; held by $($script:vramGateHolders)" } else { '' }
-        $announces.Add(("Load held - the GPU is busy: {0:N0} of {1:N0} MiB VRAM free, the model needs that much$held" -f $(if ($null -ne $script:gateVram.freeAmount) { [double]$script:gateVram.freeAmount } else { 0 }), [double]$script:gateVram.neededAmount))
         Write-Event 'worker' 'gate.hold' @{ resource = 'vram'; freeMiB = $script:gateVram.freeAmount; needMiB = $script:gateVram.neededAmount; holders = [string]$script:vramGateHolders; detail = [string]$script:gateVram.detail } ''
     }
-    if (-not $script:gateVram) { $script:gateVramFired = $false }
+    if ($script:gateVram -and -not $script:gateAnnounced['vram'] -and
+        (Test-GateAnnounce 'vram' $script:gateHoldSince['vram'] $script:gateLastRelease['vram'] $now $script:GateMinHoldSec $script:GateCooldownMin)) {
+        $script:gateAnnounced['vram'] = $true
+        # the announce composes HERE (a damped episode announces on a later
+        # tick): the holder detail the transition/60 s-refresh kept fresh is
+        # the same copy the undamped edge produces.
+        if (-not $script:vramGateHolders) {
+            $script:vramGateHolders = Get-VramHolderSummary
+            $script:vramHolderAt = $now
+            if ($script:vramGateHolders) {
+                $script:gateVram.holders = [string]$script:vramGateHolders
+                $script:gateVram.detail = "GPU held by $($script:vramGateHolders)"
+            }
+        }
+        $held = if ($script:vramGateHolders) { "; held by $($script:vramGateHolders)" } else { '' }
+        $announces.Add(("Load held - the GPU is busy: {0:N0} of {1:N0} MiB VRAM free, the model needs that much$held" -f $(if ($null -ne $script:gateVram.freeAmount) { [double]$script:gateVram.freeAmount } else { 0 }), [double]$script:gateVram.neededAmount))
+    }
+    if (-not $script:gateVram) {
+        if ($script:gateVramFired) { $script:gateLastRelease['vram'] = $now }
+        $script:gateVramFired = $false
+        $script:gateAnnounced['vram'] = $false
+    }
     if ($script:gateDisk -and -not $script:gateDiskFired) {
         $script:gateDiskFired = $true
-        $announces.Add(('Load held - disk low: {0:N1} of {1:N0} GiB free (the engine wants that headroom for logs, KV spill and caches)' -f $script:gateDisk.freeAmount, $script:gateDisk.neededAmount))
+        $script:gateHoldSince['disk'] = $now
+        $script:gateAnnounced['disk'] = $false
         Write-Event 'worker' 'gate.hold' @{ resource = 'disk'; freeGiB = $script:gateDisk.freeAmount; needGiB = $script:gateDisk.neededAmount; detail = [string]$script:gateDisk.detail } ''
     }
-    if (-not $script:gateDisk) { $script:gateDiskFired = $false }
+    if ($script:gateDisk -and -not $script:gateAnnounced['disk'] -and
+        (Test-GateAnnounce 'disk' $script:gateHoldSince['disk'] $script:gateLastRelease['disk'] $now $script:GateMinHoldSec $script:GateCooldownMin)) {
+        $script:gateAnnounced['disk'] = $true
+        $announces.Add(('Load held - disk low: {0:N1} of {1:N0} GiB free (the engine wants that headroom for logs, KV spill and caches)' -f $script:gateDisk.freeAmount, $script:gateDisk.neededAmount))
+    }
+    if (-not $script:gateDisk) {
+        if ($script:gateDiskFired) { $script:gateLastRelease['disk'] = $now }
+        $script:gateDiskFired = $false
+        $script:gateAnnounced['disk'] = $false
+    }
     # keep the VRAM gate's holder detail fresh while it stays active (the 60 s
     # cadence keeps the nvidia-smi call cheap; the window + the events read it)
     if ($script:gateVram -and (($now - $script:vramHolderAt).TotalSeconds -ge 60)) {
@@ -1310,11 +1438,17 @@ while ($true) {
         # announce edge ride EVERY tick (the 2 s op / 10 s idle cadence - a gate
         # must not wait on the 60 s slow path). The states ride the snapshots as
         # 'gates'; the announcement rides 'gateAnnounce' on the edge tick only.
+        # Quickwins W1 #8 (2026-12-28): the announce edge is DAMPED (hold +
+        # cooldown via the $Cfg knobs) - the gate states, the health reasons
+        # and the gate.hold/release events stay exact on every tick.
         Invoke-GateCheck $launchCount
 
         $health = Get-HealthNew
         $burst  = Get-BurstMessage
-        $alert  = Invoke-AlertCheck   # M3: sustained-level escalation (edge -> snapshot.alert)
+        # M3: sustained-level escalation (edge -> snapshot.alert). Quickwins
+        # W1 #7: $launchCount feeds the stop-aware suppression (an intentional
+        # stop with no launcher up does not escalate).
+        $alert  = Invoke-AlertCheck $launchCount
 
         # Wave A: the slow-cadence gateway/tailnet probe (~60 s; the 2 s fast path
         # above never waits on it). First run ~15 s after start so the first
@@ -1375,7 +1509,7 @@ while ($true) {
             gatewayAlert = $script:gatewayAlert           # Wave B S5: persistent message, $null = none
             costPower = $script:costPowerAgg              # cost comparison (2026-12-16): today's GPU-energy integration, $null until the first ~60 s cycle
             gates = @{ ram = $script:gateRam; vram = $script:gateVram; disk = $script:gateDisk }   # resource gates (2026-12-19): each $null (inactive) or the gate state
-            gateAnnounce = $script:gateAnnounce           # the announcement, ONLY on the tick a gate goes active (the burst/alert edge pattern)
+            gateAnnounce = $script:gateAnnounce           # the announcement, ONLY on the tick a gate goes active (the burst/alert edge pattern); quickwins W1 #8 damps it (hold + cooldown) - the states/events stay exact
         }
         if ($Queue.Count -gt 40) { $Queue.Clear() }   # UI stopped draining - never grow unbounded
         $Queue.Enqueue($snap)

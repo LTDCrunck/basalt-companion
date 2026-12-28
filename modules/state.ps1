@@ -43,7 +43,12 @@ $Col = @{
 # only fire on files that stopped parsing.
 # v4 (2026-12-19): engine.lastRemindAt - the 24 h update-reminder throttle
 # (modules\updates.ps1; user decision 2026-12-19). $null = remind on the next check.
-$script:StateSchemaVersion = 4
+# v5 (2026-12-28, quickwins W1): the notifications block (the notification-policy
+# subsystem: gate-announce damper knobs, quiet hours, stop-aware alerts; plan
+# basalt-companion-quickwins-2026-12-28.md) + the voice block (the push-to-talk
+# hotkey - Wave 4 consumes it; it rides the SAME migration so there is no v6
+# churn). The defaults mirror $script:NotifyDefaults in modules\notify.ps1.
+$script:StateSchemaVersion = 5
 
 function Set-StateField($st, [string]$name, $value) {
     # Assign-or-add (Add-Member -Force). Named Set-StateField to stay distinct from
@@ -85,6 +90,56 @@ function Migrate-State($st) {
     # so the field must exist before the first Check-Updates after an upgrade.
     if ($st.PSObject.Properties['engine'] -and $st.engine) {
         if (-not $st.engine.PSObject.Properties['lastRemindAt']) { Set-StateField $st.engine 'lastRemindAt' $null }
+    }
+    # v4 -> v5 (2026-12-28, quickwins W1): the notifications block - the
+    # notification-policy subsystem (the gate-announce damper knobs, quiet
+    # hours, stop-aware alerts). The defaults mirror $script:NotifyDefaults in
+    # modules\notify.ps1. Partial-block completion (the v3->v4
+    # engine.lastRemindAt pattern): a block that exists but lost a nested key
+    # (hand edit) is completed, never rejected - the schema stays lenient about
+    # absence and strict about the types present.
+    if (-not $st.PSObject.Properties['notifications']) {
+        Set-StateField $st 'notifications' ([PSCustomObject]@{
+            quietHours       = [PSCustomObject]@{ enabled = $false; start = '22:00'; end = '08:00' }
+            gateMinHoldSec   = 30
+            gateCooldownMin  = 10
+            stopAwareAlerts  = $true
+            stoppedAtUser    = $null
+            scheduledStart   = $null
+        })
+    }
+    if ($st.PSObject.Properties['notifications'] -and $st.notifications) {
+        $nn = $st.notifications
+        if (-not $nn.PSObject.Properties['quietHours'])      { Set-StateField $nn 'quietHours'      ([PSCustomObject]@{ enabled = $false; start = '22:00'; end = '08:00' }) }
+        if (-not $nn.PSObject.Properties['gateMinHoldSec'])  { Set-StateField $nn 'gateMinHoldSec'  30 }
+        if (-not $nn.PSObject.Properties['gateCooldownMin']) { Set-StateField $nn 'gateCooldownMin' 10 }
+        if (-not $nn.PSObject.Properties['stopAwareAlerts']) { Set-StateField $nn 'stopAwareAlerts' $true }
+        if (-not $nn.PSObject.Properties['stoppedAtUser'])   { Set-StateField $nn 'stoppedAtUser'   $null }
+        if (-not $nn.PSObject.Properties['scheduledStart'])  { Set-StateField $nn 'scheduledStart'  $null }
+        $qh = $nn.quietHours
+        if ($qh -and $qh -is [PSCustomObject]) {
+            if (-not $qh.PSObject.Properties['enabled']) { Set-StateField $qh 'enabled' $false }
+            if (-not $qh.PSObject.Properties['start'])   { Set-StateField $qh 'start' '22:00' }
+            if (-not $qh.PSObject.Properties['end'])     { Set-StateField $qh 'end' '08:00' }
+        }
+    }
+    # v4 -> v5: the voice block - the push-to-talk hotkey knob (Wave 4 consumes
+    # it; the plan ships the block + validators NOW in the same v4->v5 pass).
+    # Default vk 0x70 = 112 = F1 (safe: no app claims a bare F1 hold;
+    # remappable via the tray - Wave 4).
+    if (-not $st.PSObject.Properties['voice']) {
+        Set-StateField $st 'voice' ([PSCustomObject]@{
+            hotkey = [PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' }
+        })
+    }
+    if ($st.PSObject.Properties['voice'] -and $st.voice) {
+        if (-not $st.voice.PSObject.Properties['hotkey']) { Set-StateField $st.voice 'hotkey' ([PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' }) }
+        $hk = $st.voice.hotkey
+        if ($hk -and $hk -is [PSCustomObject]) {
+            if (-not $hk.PSObject.Properties['enabled'])   { Set-StateField $hk 'enabled' $true }
+            if (-not $hk.PSObject.Properties['vk'])        { Set-StateField $hk 'vk' 112 }
+            if (-not $hk.PSObject.Properties['modifiers']) { Set-StateField $hk 'modifiers' 'Ctrl' }
+        }
     }
     # v1 -> v2 (M4): the explicit schema marker. Missing or unparseable values migrate
     # up; future shape changes add a branch here + bump $script:StateSchemaVersion.
@@ -143,6 +198,86 @@ function Test-StateSchema($st) {
     if ($st.PSObject.Properties['engine'] -and $st.engine -and $st.engine.PSObject.Properties['lastRemindAt'] -and $null -ne $st.engine.lastRemindAt -and $st.engine.lastRemindAt -isnot [string] -and $st.engine.lastRemindAt -isnot [datetime]) {
         $issues.Add('engine.lastRemindAt must be a string, a DateTime or null')
     }
+    # v5 (2026-12-28, quickwins W1): the notifications + voice blocks - lenient
+    # about absence (older files migrate), strict about the types production
+    # dereferences (the same discipline as costCompare above). A wrong type
+    # routes through the .bad + reseed path like every schema break; Get-NotifyPolicy
+    # additionally normalizes garbage at READ time (the cost.ps1 pattern), so the
+    # two layers agree on what "valid" means.
+    if ($st.PSObject.Properties['notifications']) {
+        if ($null -ne $st.notifications -and $st.notifications -isnot [System.Management.Automation.PSCustomObject]) {
+            $issues.Add('notifications must be a JSON object or null')
+        } elseif ($st.notifications) {
+            $nn = $st.notifications
+            if ($nn.PSObject.Properties['quietHours']) {
+                if ($null -ne $nn.quietHours -and $nn.quietHours -isnot [System.Management.Automation.PSCustomObject]) {
+                    $issues.Add('notifications.quietHours must be a JSON object or null')
+                } elseif ($nn.quietHours) {
+                    if ($nn.quietHours.PSObject.Properties['enabled'] -and $null -ne $nn.quietHours.enabled -and $nn.quietHours.enabled -isnot [bool]) {
+                        $issues.Add('notifications.quietHours.enabled must be a bool or null')
+                    }
+                    foreach ($tk in @('start', 'end')) {
+                        if ($nn.quietHours.PSObject.Properties[$tk] -and $null -ne $nn.quietHours.$tk -and $nn.quietHours.$tk -isnot [string]) {
+                            $issues.Add("notifications.quietHours.$tk must be a string or null")
+                        }
+                    }
+                }
+            }
+            foreach ($num in @('gateMinHoldSec', 'gateCooldownMin')) {
+                if ($nn.PSObject.Properties[$num] -and $null -ne $nn.$num) {
+                    $okNum = $false
+                    try { $null = [double]$nn.$num; $okNum = $true } catch { }
+                    if (-not $okNum) { $issues.Add("notifications.$num must be a number or null") }
+                }
+            }
+            if ($nn.PSObject.Properties['stopAwareAlerts'] -and $null -ne $nn.stopAwareAlerts -and $nn.stopAwareAlerts -isnot [bool]) {
+                $issues.Add('notifications.stopAwareAlerts must be a bool or null')
+            }
+            # stoppedAtUser: the lastRemindAt lesson (2026-12-19) - PS7's
+            # ConvertFrom-Json parses ISO-8601 strings into DateTime; accept
+            # string, DateTime or null.
+            if ($nn.PSObject.Properties['stoppedAtUser'] -and $null -ne $nn.stoppedAtUser -and $nn.stoppedAtUser -isnot [string] -and $nn.stoppedAtUser -isnot [datetime]) {
+                $issues.Add('notifications.stoppedAtUser must be a string, a DateTime or null')
+            }
+            # scheduledStart: the one-shot schedule ({date,time} object or null;
+            # Wave 1 optional phase 2). date/time carry the same string/DateTime/
+            # null tolerance (the tray writes 'yyyy-MM-dd' / 'HH:mm'; the ISO
+            # date may come back parsed as a DateTime).
+            if ($nn.PSObject.Properties['scheduledStart']) {
+                if ($null -ne $nn.scheduledStart -and $nn.scheduledStart -isnot [System.Management.Automation.PSCustomObject]) {
+                    $issues.Add('notifications.scheduledStart must be a JSON object or null')
+                } elseif ($nn.scheduledStart) {
+                    foreach ($sf in @('date', 'time')) {
+                        if ($nn.scheduledStart.PSObject.Properties[$sf] -and $null -ne $nn.scheduledStart.$sf -and $nn.scheduledStart.$sf -isnot [string] -and $nn.scheduledStart.$sf -isnot [datetime]) {
+                            $issues.Add("notifications.scheduledStart.$sf must be a string, a DateTime or null")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ($st.PSObject.Properties['voice']) {
+        if ($null -ne $st.voice -and $st.voice -isnot [System.Management.Automation.PSCustomObject]) {
+            $issues.Add('voice must be a JSON object')
+        } elseif ($st.voice -and $st.voice.PSObject.Properties['hotkey'] -and $null -ne $st.voice.hotkey) {
+            $hk = $st.voice.hotkey
+            if ($hk -isnot [System.Management.Automation.PSCustomObject]) {
+                $issues.Add('voice.hotkey must be a JSON object or null')
+            } else {
+                if ($hk.PSObject.Properties['enabled'] -and $null -ne $hk.enabled -and $hk.enabled -isnot [bool]) {
+                    $issues.Add('voice.hotkey.enabled must be a bool or null')
+                }
+                if ($hk.PSObject.Properties['vk'] -and $null -ne $hk.vk) {
+                    $okNum = $false
+                    try { $null = [int]$hk.vk; $okNum = $true } catch { }
+                    if (-not $okNum) { $issues.Add('voice.hotkey.vk must be a number or null') }
+                }
+                if ($hk.PSObject.Properties['modifiers'] -and $null -ne $hk.modifiers -and $hk.modifiers -isnot [string]) {
+                    $issues.Add('voice.hotkey.modifiers must be a string or null')
+                }
+            }
+        }
+    }
     return $issues
 }
 function Load-State {
@@ -189,6 +324,19 @@ function Load-State {
         alertNtfyTopic = ''
         dashboardGeom = $null
         costCompare = [PSCustomObject]@{ selectedModel = ''; kwhRateEur = 0.34; fxUsdEur = 0.85; dailyTokensM = 20.0 }
+        # v5 (2026-12-28, quickwins W1): the notification-policy + voice blocks -
+        # the defaults mirror $script:NotifyDefaults in modules\notify.ps1 and
+        # the Migrate-State branches above (the reseed is already
+        # current-schema, so it carries them too).
+        notifications = [PSCustomObject]@{
+            quietHours       = [PSCustomObject]@{ enabled = $false; start = '22:00'; end = '08:00' }
+            gateMinHoldSec   = 30
+            gateCooldownMin  = 10
+            stopAwareAlerts  = $true
+            stoppedAtUser    = $null
+            scheduledStart   = $null
+        }
+        voice = [PSCustomObject]@{ hotkey = [PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' } }
     }
 }
 function Save-State {
@@ -246,6 +394,14 @@ $script:AlertRealertMin  = 30.0
 $script:AlertRedMin      = 5.0
 $script:AlertYellowMin   = 30.0
 $script:AlertYellowOn    = $false
+# Quickwins W1 #7 (2026-12-28): stop-aware alerts - the intentional-stop
+# marker survives a companion restart (the tray Stop handler persists it to
+# notifications.stoppedAtUser; the Start/Restart handlers + the timers.ps1
+# self-heal clear it). The per-tick mirror (timers.ps1) forwards it to the
+# worker's Ctl - the S4 gatewayWanted pattern (separate runspaces: a
+# $script: assignment in the UI does NOT propagate). The worker's
+# Invoke-AlertCheck suppresses the red escalation while it is set.
+$script:IntentionalStop  = [bool]($script:state.notifications.stoppedAtUser)
 $script:health     = 'red'
 $script:healthWhy  = ''          # human reason for yellow/red (chip tooltip, head line 3)
 $script:samples    = New-Object System.Collections.Generic.List[object]

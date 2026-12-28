@@ -116,6 +116,56 @@ $script:pollTimer.Add_Tick({
         # restarts - the marker-backed UI copy (tray.ps1) is the source of truth.
         # A dictionary set every 2 s costs microseconds; it must never throw.
         try { if ($script:workerCtl) { $script:workerCtl['gatewayWanted'] = $(if ($null -ne $script:GatewayWanted) { [bool]$script:GatewayWanted } else { $true }) } } catch {}
+        # Quickwins W1 #7 (2026-12-28): the stop-aware marker - the S4
+        # gatewayWanted pattern: the tray Stop handler sets $script:IntentionalStop
+        # (+ persists notifications.stoppedAtUser), the per-tick mirror forwards
+        # it to the worker's Ctl (separate runspaces), and the self-heal clears
+        # it when the server is back UP with no op in flight (a manual start
+        # outside the companion voids the "stays down until you start it"
+        # premise). The worker's Invoke-AlertCheck suppresses the red escalation
+        # while it is set; Start/Restart clear it (tray.ps1 Set-IntentionalStop).
+        try {
+            if ($script:IntentionalStop -and -not $script:op -and $script:statusOk) {
+                Set-IntentionalStop $false 'server back up (self-heal)'
+            }
+            if ($script:workerCtl) { $script:workerCtl['intentionalStop'] = [bool]$script:IntentionalStop }
+        } catch { Log-Throttled 'intentional stop mirror' $_.Exception.Message }
+        # Quickwins W1 #7 OPTIONAL phase 2 (2026-12-28): the one-shot scheduled
+        # start. When notifications.scheduledStart's clock has passed AND no op
+        # runs, fire the Start path ONCE - the marker clears BEFORE the start
+        # (the date-latch: one fire, ever; a crash mid-start cannot re-fire it,
+        # and the modal disk prompt re-entering this tick finds it cleared),
+        # the Start path toasts its own outcome, and server.scheduled-start
+        # records the episode. A past-due schedule fires immediately (the user
+        # wanted the server up); an already-running server degrades to the
+        # Start path's "already running" toast.
+        try {
+            $sched = $null
+            if ($script:state -and $script:state.PSObject.Properties['notifications'] -and
+                $script:state.notifications -and $script:state.notifications.PSObject.Properties['scheduledStart']) {
+                $sched = $script:state.notifications.scheduledStart
+            }
+            if ($sched -and -not $script:op) {
+                $schedTarget = $null
+                $dTxt = ''; $tTxt = ''
+                try { $dTxt = [string]$sched.date } catch { }
+                try { $tTxt = [string]$sched.time } catch { }
+                if ($dTxt -match '^(\d{4})-(\d{2})-(\d{2})$') {
+                    try {
+                        $schedTarget = (Get-Date -Year ([int]$Matches[1]) -Month ([int]$Matches[2]) -Day ([int]$Matches[3])).Date
+                        if ($tTxt -match '^(\d{1,2}):(\d{2})$') {
+                            $schedTarget = $schedTarget.AddHours([int]$Matches[1]).AddMinutes([int]$Matches[2])
+                        }
+                    } catch { $schedTarget = $null }
+                }
+                if ($schedTarget -and (Get-Date) -ge $schedTarget) {
+                    # clear the marker FIRST (the date-latch), then fire
+                    $script:state.notifications.scheduledStart = $null; Save-State
+                    Write-Event 'ui' 'server.scheduled-start' @{ target = ($schedTarget.ToString('yyyy-MM-dd HH:mm')); firedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); alreadyRunning = [bool]$script:statusOk } ''
+                    try { Invoke-StartServer 'scheduled' } catch { Toast 'Basalt' "Scheduled start failed: $($_.Exception.Message)" 'Error' }
+                }
+            }
+        } catch { Log-Throttled 'scheduled start' $_.Exception.Message }
         # Wave A (G4): the gateway-restart runner writes gateway-restart-result.json and
         # exits (fire-and-forget - the STA thread never blocks; the handoff pattern). One
         # correlation GUID from gateway.restart through gateway.restart.result/.stuck.
@@ -181,14 +231,25 @@ $script:pollTimer.Add_Tick({
         # the gateway.down/up events; this is the surface-side edge - the same one-toast-
         # per-episode pattern as the health/burst toasts). The first observation only
         # seeds the baseline (pending -> X stays silent).
+        # Quickwins W1 #11 (2026-12-28): quiet hours HOLD the transition edge -
+        # the tracker only advances when the toast actually fires, so the
+        # verdict change surfaces after the window (the worker's gateway.down/
+        # up events + the tray item stay exact meanwhile; the baseline seeding
+        # stays silent as before).
         try {
             $gv = if ($script:gatewayState -and $script:gatewayState.verdict) { [string]$script:gatewayState.verdict } else { $null }
             if ($gv -and $gv -ne $script:gwLastVerdict) {
                 if ($script:gwLastVerdict) {
-                    $gvKind = if ($gv -eq 'working') { 'Info' } else { 'Warning' }
-                    Toast 'Gateway' "Remote access: $script:gwLastVerdict -> $gv - $($script:gatewayState.detail)" $gvKind
+                    if (Test-NotifyQuiet) {
+                        Log-Throttled 'quiet' 'gateway transition toast held (quiet hours / mute)'
+                    } else {
+                        $gvKind = if ($gv -eq 'working') { 'Info' } else { 'Warning' }
+                        Toast 'Gateway' "Remote access: $script:gwLastVerdict -> $gv - $($script:gatewayState.detail)" $gvKind
+                        $script:gwLastVerdict = $gv
+                    }
+                } else {
+                    $script:gwLastVerdict = $gv
                 }
-                $script:gwLastVerdict = $gv
             }
         } catch { Log-Throttled 'gateway verdict edge' $_.Exception.Message }
         # Wave B (S5): ONE toast per gateway-alert episode. $script:gatewayAlert is
@@ -200,11 +261,18 @@ $script:pollTimer.Add_Tick({
         # the tracker when it clears so the next episode toasts again. The alert.fire
         # event + ntfy POST are the worker's (M3 channel); this is the surface-side
         # toast only - the same one-toast-per-episode pattern as the burst/alert above.
+        # Quickwins W1 #11: quiet hours HOLD this edge too (the tracker only
+        # advances on a fired toast - the alert surfaces after the window;
+        # the worker's alert.fire event + ntfy POST keep firing regardless).
         try {
             $gaMsg = if ($script:gatewayAlert) { [string]$script:gatewayAlert } else { $null }
             if ($gaMsg -and $gaMsg -ne $script:gwAlertLast) {
-                Toast 'Gateway alert' $gaMsg 'Warning'
-                $script:gwAlertLast = $gaMsg
+                if (Test-NotifyQuiet) {
+                    Log-Throttled 'quiet' 'gateway alert toast held (quiet hours / mute)'
+                } else {
+                    Toast 'Gateway alert' $gaMsg 'Warning'
+                    $script:gwAlertLast = $gaMsg
+                }
             } elseif (-not $gaMsg -and $script:gwAlertLast) {
                 $script:gwAlertLast = $null
             }

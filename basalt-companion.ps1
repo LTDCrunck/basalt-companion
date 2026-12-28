@@ -45,6 +45,13 @@
 #                               math (Get-CostSettings/Get-CostComparison/
 #                               Get-GpuEnergyFromSamples). Zero load-time side effects;
 #                               dot-sourced by the UI AND by the worker pipeline.
+#   modules\notify.ps1          the notification policy (quickwins W1, 2026-12-28):
+#                               the pure gate-announce damper decision (Test-GateAnnounce,
+#                               the worker's Invoke-GateCheck), quiet hours (Get-NotifyPolicy
+#                               /Test-QuietNow/Test-NotifyQuiet - the UI's toast sites) +
+#                               the one-shot mute marker. Zero load-time side effects;
+#                               dot-sourced by the UI AND by the worker pipeline. MUST
+#                               precede status/tray/timers/worker-host.
 #   modules\dashboard-geom.ps1  dashboard window size+place preservation (final feature,
 #                               2026-12-13): state.json's dashboardGeom record per window;
 #                               debounced LocationChanged/SizeChanged save, window
@@ -200,6 +207,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\events.ps1"
 . "$PSScriptRoot\modules\gateway.ps1"
 . "$PSScriptRoot\modules\cost.ps1"
+. "$PSScriptRoot\modules\notify.ps1"
 . "$PSScriptRoot\modules\dashboard-geom.ps1"
 . "$PSScriptRoot\modules\status.ps1"
 . "$PSScriptRoot\modules\updates.ps1"

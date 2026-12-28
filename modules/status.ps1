@@ -34,6 +34,13 @@
 # $null itself until the first snapshot). The announce edge ($snap.gateAnnounce,
 # set by the worker only on the tick a gate goes active) toasts + auto-opens the
 # resource window (modules\gate-window.ps1) - once per episode, the burst pattern.
+#
+# Quickwins W1 (2026-12-28): the notification policy (modules\notify.ps1) gates
+# the LOCAL toast consumption below - Test-NotifyQuiet suppresses the burst /
+# alert / gate-announce toasts + the gate-window auto-open during quiet hours
+# (or the one-shot mute). The projection itself is unchanged: every $script:
+# field below stays exact regardless (the events + the ntfy POSTs keep firing;
+# a remote alert is for the phone, not the room).
 
 # ---------- gateway/tailnet display state (Wave A G1; written ONLY by Update-FromSnapshot) ----------
 $script:gatewayState = $null
@@ -162,15 +169,25 @@ function Update-FromSnapshot($snap) {
         $script:healthWhy = [string]$snap.healthWhy
         if ($script:health -ne $prevHealth) { CLog "health: $prevHealth -> $script:health$(if ($script:healthWhy) { " ($($script:healthWhy))" })" }
 
+        # Quickwins W1 #11 (2026-12-28): quiet hours (modules\notify.ps1 -
+        # Test-NotifyQuiet is THE consumption helper; no site re-implements the
+        # window test) suppress the LOCAL toasts + the gate-window auto-open.
+        # The worker's events + the ntfy POSTs keep firing regardless (a remote
+        # alert is for the phone, not the room - the plan's decision); the
+        # health chip + the tray items stay exact. Prompted (click-driven)
+        # toasts - the tray's own - are NOT suppressed (the user asked for
+        # that feedback); the unprompted status-driven edges below are.
         # one toast per gap-burst episode (the worker fires the episode edge only)
         if ($snap.burst) {
-            try { Toast 'Engine gaps' ([string]$snap.burst) 'Warning' } catch {}
+            if (Test-NotifyQuiet) { Log-Throttled 'quiet' 'burst toast suppressed (quiet hours / mute)' }
+            else { try { Toast 'Engine gaps' ([string]$snap.burst) 'Warning' } catch {} }
         }
 
         # M3: one toast per sustained-alert episode - same edge pattern (the worker
         # returns the message only on the fire edge; re-alerts ride a new edge)
         if ($snap.alert) {
-            try { Toast 'Basalt alert' ([string]$snap.alert) 'Warning' } catch {}
+            if (Test-NotifyQuiet) { Log-Throttled 'quiet' 'alert toast suppressed (quiet hours / mute) - the alert.fire event + ntfy keep firing' }
+            else { try { Toast 'Basalt alert' ([string]$snap.alert) 'Warning' } catch {} }
         }
 
         # Resource gates (2026-12-19): ONE toast + the resource window auto-open
@@ -179,9 +196,16 @@ function Update-FromSnapshot($snap) {
         # Show-GateWindow is modal (the Show-TokenRotated precedent: the modal loop
         # keeps pumping the poll timer); a second trigger while it is open just
         # re-activates it (the window guards re-entrancy itself).
+        # Quickwins W1 #11: quiet hours suppress BOTH the toast and the
+        # auto-open here (the tray's 'Memory and resource usage...' item opens
+        # the window any time); quickwins W1 #8 damps the edge upstream (hold +
+        # cooldown) - one consumption point covers both.
         if ($snap.gateAnnounce) {
-            try { Toast 'Load held' ([string]$snap.gateAnnounce) 'Warning' } catch {}
-            try { Show-GateWindow -autoOpen } catch { CLog "gate window auto-open: $($_.Exception.Message)" }
+            if (Test-NotifyQuiet) { Log-Throttled 'quiet' 'gate announce toast + auto-open suppressed (quiet hours / mute)' }
+            else {
+                try { Toast 'Load held' ([string]$snap.gateAnnounce) 'Warning' } catch {}
+                try { Show-GateWindow -autoOpen } catch { CLog "gate window auto-open: $($_.Exception.Message)" }
+            }
         }
 
         # redraw the classic charts on the data change: the bitmap cache keys on the

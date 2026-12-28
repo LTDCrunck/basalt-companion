@@ -36,6 +36,25 @@ function Start-Worker {
         WorkerScript = Join-Path $PSScriptRoot 'worker.ps1'
         Mode         = [string]$script:mode
     }
+    # Quickwins W1 (2026-12-28): the notification-policy knobs (plan
+    # basalt-companion-quickwins-2026-12-28.md) - the worker's gate-announce
+    # damper (#8) + the stop-aware alerts (#7) read these; the quiet-hours
+    # block rides along for the contract (the worker never toasts - the UI
+    # enforces quiet hours from state.json directly via modules\notify.ps1).
+    # Get-NotifyPolicy normalizes whatever state.json carries (defaults on
+    # garbage); the worker reads the keys through a ContainsKey-guarded seam,
+    # so a tree without notify.ps1 (older harness stubs) degrades to the
+    # inert pre-Wave-1 behavior. The knobs only change across companion
+    # restarts (state.json edits follow the alertNtfyTopic pattern - no Ctl
+    # seam needed; the 'intentionalStop' Ctl key IS the S4-pattern seam and
+    # the poll tick re-mirrors it every tick regardless).
+    try {
+        $np = Get-NotifyPolicy $script:state
+        $cfg.GateMinHoldSec  = $np.gateMinHoldSec
+        $cfg.GateCooldownMin = $np.gateCooldownMin
+        $cfg.StopAwareAlerts = $np.stopAwareAlerts
+        $cfg.QuietHours = @{ enabled = [bool]$np.quietEnabled; start = [string]$np.quietStart; end = [string]$np.quietEnd }
+    } catch { CLog "worker-host: notify policy unavailable - the worker runs the inert pre-Wave-1 shape ($($_.Exception.Message))" }
     try {
         $ps = [powershell]::Create()
         [void]$ps.AddScript('param($c, $q, $cfg) & $cfg.WorkerScript -Ctl $c -Queue $q -Cfg $cfg')

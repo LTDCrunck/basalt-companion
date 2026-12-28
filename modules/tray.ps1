@@ -679,6 +679,196 @@ function Set-GatewayWanted([bool]$wanted, [string]$trigger) {
     CLog "remote access wanted -> $wanted (trigger $trigger; caddy was $(if ($caddyUp) { 'up' } else { 'down' }))"
 }
 
+# ---------- stop-aware alerts (quickwins W1 #7, 2026-12-28) ----------
+function Set-IntentionalStop([bool]$stopped, [string]$trigger) {
+    # The intentional-stop marker - ALL THREE pieces in one place (the plan:
+    # "sets $script:IntentionalStop + persists notifications.stoppedAtUser +
+    # forwards a Ctl key"; the Start/Restart handlers + the timers.ps1
+    # self-heal clear them). The Ctl key is the S4-pattern seam (the UI and
+    # the worker are SEPARATE runspaces - a $script: assignment does NOT
+    # propagate); the per-tick mirror (timers.ps1) re-forwards it across
+    # worker respawns. The timestamp persists so the marker survives a
+    # companion restart (the watchdog restarts it every 5 min when it dies).
+    $script:IntentionalStop = $stopped
+    try {
+        if ($script:state -and $script:state.PSObject.Properties['notifications'] -and $script:state.notifications) {
+            Set-StateField $script:state.notifications 'stoppedAtUser' $(if ($stopped) { Get-Date -Format 'yyyy-MM-dd HH:mm:ss' } else { $null })
+            Save-State
+        }
+    } catch { Log-Throttled 'intentional stop persist' $_.Exception.Message }
+    try { if ($script:workerCtl) { $script:workerCtl['intentionalStop'] = $stopped } } catch { Log-Throttled 'intentional stop ctl' $_.Exception.Message }
+    CLog "intentional stop -> $stopped (trigger $trigger)"
+}
+
+# ---------- the tray Start path (shared with the scheduled start) ----------
+function Invoke-StartServer([string]$trigger) {
+    # The tray 'Start server' click path, extracted verbatim so the scheduled
+    # start (the timers.ps1 poll tick, quickwins W1 #7 phase 2) fires the SAME
+    # code: mode-aware (strata -> handoff), disk-guarded (M7), launcher + op
+    # tracking + the toast. $trigger is for the log only. The modal disk
+    # prompt re-enters the poll tick (the Show-GateWindow precedent: the modal
+    # loop keeps pumping it) - the scheduled start's date-latch clears its
+    # marker BEFORE calling this, so the re-entry cannot double-fire.
+    CLog "start server (trigger $trigger)"
+    if ($script:mode -eq 'strata') {
+        if ($script:statusOk) { Toast 'Strata' 'The server is already running.' 'Info'; return }
+        if ($script:IntentionalStop) { Set-IntentionalStop $false "start (trigger $trigger)" }
+        Start-Handoff 'ToStrata' -baseConfig (Get-StrataBaseConfig); return
+    }
+    if (((Get-ServeRoots).Count -gt 0) -or $script:statusOk) { Toast 'Basalt' 'The server is already running.' 'Info'; return }
+    if (-not (Confirm-DiskSpace 'the server start')) { return }   # M7 disk guard (wave 3)
+    if ($script:IntentionalStop) { Set-IntentionalStop $false "start (trigger $trigger)" }
+    $def = Get-BasaltDefaultEntry
+    $defLbl = if ($def -and $script:modelPretty.ContainsKey($def.name)) { $script:modelPretty[$def.name] } elseif ($def) { $def.name } else { '' }
+    Start-Launcher
+    $script:op = 'restart'; $script:opT0 = Get-Date; $script:opPhase = 0
+    Toast 'Basalt' $(if ($defLbl) { "Starting the server - $defLbl preloads first (the default model); load takes a few minutes." } else { 'Starting the server (run-basalt.ps1)... model load takes a few minutes.' }) 'Info'
+}
+
+# ---------- notification policy UI (quickwins W1 #11 + #7 phase 2) ----------
+function Show-QuietHoursSettings {
+    # The quiet-hours settings form: enable checkbox + two time selectors
+    # (DateTimePicker spin boxes pinned to HH:mm - the Show-TokenRotated
+    # pattern: FixedDialog, ShowDialog blocks so the controls stay alive, the
+    # result rides the form (Add-Member - the closure-over-locals trap), OK/
+    # Cancel resolve through the sender). OK persists to
+    # notifications.quietHours + Save-State + a notify.quiet event; the tray
+    # label refreshes immediately.
+    try {
+        $pol = Get-NotifyPolicy $script:state
+        $f = New-Object System.Windows.Forms.Form
+        $f.Text = 'Quiet hours'
+        $f.BackColor = $Col.bg
+        $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+        $f.ClientSize = New-Object System.Drawing.Size(320, 190)
+        $f.StartPosition = 'CenterScreen'
+        $f.ShowInTaskbar = $false
+        $chk = New-Object System.Windows.Forms.CheckBox
+        $chk.Text = 'Quiet hours on'
+        $chk.Checked = [bool]$pol.quietEnabled
+        $chk.AutoSize = $true
+        $chk.ForeColor = $Col.text
+        $chk.Location = New-Object System.Drawing.Point(16, 14)
+        $f.Controls.Add($chk)
+        $mkTimePicker = {
+            param($initTs)
+            $p = New-Object System.Windows.Forms.DateTimePicker
+            $p.Format = [System.Windows.Forms.DateTimePickerFormat]::Custom
+            $p.CustomFormat = 'HH:mm'
+            $p.ShowUpDown = $true
+            $p.Value = (Get-Date).Date.Add($initTs)
+            return $p
+        }
+        $lblS = New-Object System.Windows.Forms.Label
+        $lblS.Text = 'From'; $lblS.AutoSize = $true; $lblS.ForeColor = $Col.muted
+        $lblS.Location = New-Object System.Drawing.Point(16, 52)
+        $f.Controls.Add($lblS)
+        $spkS = & $mkTimePicker (Parse-NotifyTime $pol.quietStart)
+        $spkS.Location = New-Object System.Drawing.Point(80, 48)
+        $f.Controls.Add($spkS)
+        $lblE = New-Object System.Windows.Forms.Label
+        $lblE.Text = 'To'; $lblE.AutoSize = $true; $lblE.ForeColor = $Col.muted
+        $lblE.Location = New-Object System.Drawing.Point(16, 86)
+        $f.Controls.Add($lblE)
+        $spkE = & $mkTimePicker (Parse-NotifyTime $pol.quietEnd)
+        $spkE.Location = New-Object System.Drawing.Point(80, 82)
+        $f.Controls.Add($spkE)
+        $note = New-Object System.Windows.Forms.Label
+        $note.Text = 'Local toasts + the gate-window auto-open wait until the window ends. ntfy keeps firing.'
+        $note.MaximumSize = New-Object System.Drawing.Size(288, 0)
+        $note.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+        $note.ForeColor = $Col.muted
+        $note.Location = New-Object System.Drawing.Point(16, 116)
+        $f.Controls.Add($note)
+        $f | Add-Member -NotePropertyName QuietOk -NotePropertyValue $false -Force
+        $btnOk = New-Object System.Windows.Forms.Button
+        $btnOk.Text = 'OK'
+        $btnOk.Size = New-Object System.Drawing.Size(84, 26)
+        $btnOk.Location = New-Object System.Drawing.Point(128, 150)
+        $btnOk.Add_Click({ param($s) $frm = $s.FindForm(); $frm.QuietOk = $true; $frm.Close() })
+        $f.Controls.Add($btnOk)
+        $btnCancel = New-Object System.Windows.Forms.Button
+        $btnCancel.Text = 'Cancel'
+        $btnCancel.Size = New-Object System.Drawing.Size(84, 26)
+        $btnCancel.Location = New-Object System.Drawing.Point(220, 150)
+        $btnCancel.Add_Click({ param($s) $s.FindForm().Close() })
+        $f.Controls.Add($btnCancel)
+        $f.AcceptButton = $btnOk
+        $f.CancelButton = $btnCancel
+        [void]$f.ShowDialog()
+        if ($f.QuietOk) {
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
+            $newStart = $spkS.Value.ToString('HH:mm', $inv)
+            $newEnd   = $spkE.Value.ToString('HH:mm', $inv)
+            $newOn    = [bool]$chk.Checked
+            Set-StateField $script:state.notifications 'quietHours' ([PSCustomObject]@{ enabled = $newOn; start = $newStart; end = $newEnd })
+            Save-State
+            Write-Event 'ui' 'notify.quiet' @{ enabled = $newOn; start = $newStart; end = $newEnd; trigger = 'tray-settings' } ''
+            try { Update-MenuLabels } catch {}
+            Toast 'Companion' $(if ($newOn) { "Quiet hours on ($newStart-$newEnd) - local toasts wait; ntfy keeps firing." } else { 'Quiet hours off.' }) 'Info'
+        }
+        $f.Dispose()
+    } catch { CLog "quiet-hours settings failed: $($_.Exception.Message)" }
+}
+
+function Show-ScheduleStartDialog {
+    # The one-shot scheduled start (quickwins W1 #7 phase 2): a date+time
+    # picker -> notifications.scheduledStart {date,time}. The poll tick
+    # (timers.ps1) fires the Start path ONCE when the clock passes
+    # (date-latched: the marker clears before the start fires) and emits
+    # server.scheduled-start. A past time fires on the next tick (the user
+    # wanted the server up); re-scheduling overwrites the marker.
+    try {
+        $f = New-Object System.Windows.Forms.Form
+        $f.Text = 'Schedule server start'
+        $f.BackColor = $Col.bg
+        $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+        $f.ClientSize = New-Object System.Drawing.Size(330, 160)
+        $f.StartPosition = 'CenterScreen'
+        $f.ShowInTaskbar = $false
+        $note = New-Object System.Windows.Forms.Label
+        $note.Text = 'Starts the server ONCE when the clock passes (one-shot). A past time fires immediately.'
+        $note.MaximumSize = New-Object System.Drawing.Size(300, 0)
+        $note.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+        $note.ForeColor = $Col.muted
+        $note.Location = New-Object System.Drawing.Point(14, 12)
+        $f.Controls.Add($note)
+        $dtp = New-Object System.Windows.Forms.DateTimePicker
+        $dtp.Format = [System.Windows.Forms.DateTimePickerFormat]::Custom
+        $dtp.CustomFormat = 'yyyy-MM-dd HH:mm'
+        $dtp.Value = (Get-Date).AddHours(1)
+        $dtp.Location = New-Object System.Drawing.Point(80, 52)
+        $f.Controls.Add($dtp)
+        $f | Add-Member -NotePropertyName SchedOk -NotePropertyValue $false -Force
+        $btnOk = New-Object System.Windows.Forms.Button
+        $btnOk.Text = 'OK'
+        $btnOk.Size = New-Object System.Drawing.Size(84, 26)
+        $btnOk.Location = New-Object System.Drawing.Point(130, 118)
+        $btnOk.Add_Click({ param($s) $frm = $s.FindForm(); $frm.SchedOk = $true; $frm.Close() })
+        $f.Controls.Add($btnOk)
+        $btnCancel = New-Object System.Windows.Forms.Button
+        $btnCancel.Text = 'Cancel'
+        $btnCancel.Size = New-Object System.Drawing.Size(84, 26)
+        $btnCancel.Location = New-Object System.Drawing.Point(222, 118)
+        $btnCancel.Add_Click({ param($s) $s.FindForm().Close() })
+        $f.Controls.Add($btnCancel)
+        $f.AcceptButton = $btnOk
+        $f.CancelButton = $btnCancel
+        [void]$f.ShowDialog()
+        if ($f.SchedOk) {
+            $inv = [System.Globalization.CultureInfo]::InvariantCulture
+            $sDate = $dtp.Value.ToString('yyyy-MM-dd', $inv)
+            $sTime = $dtp.Value.ToString('HH:mm', $inv)
+            Set-StateField $script:state.notifications 'scheduledStart' ([PSCustomObject]@{ date = $sDate; time = $sTime })
+            Save-State
+            Write-Event 'ui' 'server.scheduled' @{ date = $sDate; time = $sTime; trigger = 'tray' } ''
+            try { Update-MenuLabels } catch {}
+            Toast 'Basalt' "Scheduled start: $sDate $sTime (one-shot)." 'Info'
+        }
+        $f.Dispose()
+    } catch { CLog "schedule dialog failed: $($_.Exception.Message)" }
+}
+
 # ---------- tray + menu ----------
 $script:cms = New-Object System.Windows.Forms.ContextMenuStrip
 
@@ -730,27 +920,26 @@ function Rebuild-Menu {
     $script:cms.Items.Add($miWeb) | Out-Null
 
     # Start/Restart/Stop are mode-aware: in Strata mode they route through handoff.ps1
-    # (the engine-aware tree filters never touch the other backend).
+    # (the engine-aware tree filters never touch the other backend). The Start
+    # path lives in Invoke-StartServer (shared with the scheduled start -
+    # quickwins W1 #7 phase 2); Start/Restart clear the stop-aware marker,
+    # Stop sets it (quickwins W1 #7: the red episode about a user-created
+    # down state must not escalate).
     $script:miStart = New-Object System.Windows.Forms.ToolStripMenuItem('Start server')
     $script:miStart.Add_Click({
-        if ($script:mode -eq 'strata') {
-            if ($script:statusOk) { Toast 'Strata' 'The server is already running.' 'Info'; return }
-            Start-Handoff 'ToStrata' -baseConfig (Get-StrataBaseConfig); return
-        }
-        if (((Get-ServeRoots).Count -gt 0) -or $script:statusOk) { Toast 'Basalt' 'The server is already running.' 'Info'; return }
-        if (-not (Confirm-DiskSpace 'the server start')) { return }   # M7 disk guard (wave 3)
-        $def = Get-BasaltDefaultEntry
-        $defLbl = if ($def -and $script:modelPretty.ContainsKey($def.name)) { $script:modelPretty[$def.name] } elseif ($def) { $def.name } else { '' }
-        Start-Launcher
-        $script:op = 'restart'; $script:opT0 = Get-Date; $script:opPhase = 0
-        Toast 'Basalt' $(if ($defLbl) { "Starting the server - $defLbl preloads first (the default model); load takes a few minutes." } else { 'Starting the server (run-basalt.ps1)... model load takes a few minutes.' }) 'Info'
+        try { Invoke-StartServer 'tray' }
+        catch { Toast 'Companion' "Could not start the server: $($_.Exception.Message)" 'Error' }
     })
     $script:cms.Items.Add($script:miStart) | Out-Null
 
     $script:miRestart = New-Object System.Windows.Forms.ToolStripMenuItem('Restart server')
     $script:miRestart.Add_Click({
-        if ($script:mode -eq 'strata') { Start-Handoff 'RestartStrata' -baseConfig (Get-StrataBaseConfig); return }
+        if ($script:mode -eq 'strata') {
+            if ($script:IntentionalStop) { Set-IntentionalStop $false 'tray restart' }
+            Start-Handoff 'RestartStrata' -baseConfig (Get-StrataBaseConfig); return
+        }
         if (-not (Confirm-DiskSpace 'the server restart')) { return }   # M7 disk guard (wave 3)
+        if ($script:IntentionalStop) { Set-IntentionalStop $false 'tray restart' }
         Set-BasaltDefaultOrder   # the resurrection re-reads the config: default model preloads, not FN
         Stop-ServeTree | Out-Null
         $script:op = 'restart'; $script:opT0 = Get-Date; $script:opPhase = 0
@@ -760,6 +949,11 @@ function Rebuild-Menu {
 
     $script:miStop = New-Object System.Windows.Forms.ToolStripMenuItem('Stop server')
     $script:miStop.Add_Click({
+        # The stop-aware marker FIRST (quickwins W1 #7): the worker sees the
+        # user-created down state the moment it lands and suppresses the red
+        # escalation. Both modes - a Strata -LeaveDown handoff is the same
+        # "stays down until you start it" intent.
+        Set-IntentionalStop $true 'tray stop'
         if ($script:mode -eq 'strata') { Start-Handoff 'ToBasalt' -LeaveDown -baseConfig (Get-StrataBaseConfig); return }
         # Launcher FIRST (handoff.ps1's order): its crash-guard loop resurrects the serve tree with
         # backoff, so killing the tree alone never stays stopped (issue #1, 2026-12-09).
@@ -769,6 +963,17 @@ function Rebuild-Menu {
         Toast 'Basalt' 'Stopping the server and its launcher - it stays stopped; the chat pauses meanwhile.' 'Info'
     })
     $script:cms.Items.Add($script:miStop) | Out-Null
+
+    # Quickwins W1 #7 phase 2 (2026-12-28): the one-shot scheduled start -
+    # the dialog writes notifications.scheduledStart {date,time}; the poll
+    # tick (timers.ps1) fires Invoke-StartServer once when the clock passes
+    # (date-latched, op-guarded) and emits server.scheduled-start.
+    $script:miSchedStart = New-Object System.Windows.Forms.ToolStripMenuItem('Schedule start...')
+    $script:miSchedStart.Add_Click({
+        try { Show-ScheduleStartDialog }
+        catch { Toast 'Companion' "Could not open the schedule dialog: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($script:miSchedStart) | Out-Null
 
     $script:miHandoff = New-Object System.Windows.Forms.ToolStripMenuItem('Handoff to Strata (port 8081)')
     $script:miHandoff.Add_Click({
@@ -800,6 +1005,31 @@ function Rebuild-Menu {
         catch { Toast 'Companion' "Could not open the resource window: $($_.Exception.Message)" 'Error' }
     })
     $script:cms.Items.Add($miRes) | Out-Null
+
+    # Quickwins W1 #11 (2026-12-28): quiet hours - the state item (label
+    # projected by Update-MenuLabels; the click opens the settings form:
+    # enable + two time selectors) + the one-shot mute (a dated marker the
+    # policy test honours; the marker lives OUTSIDE the repo, the
+    # GwOffMarker precedent).
+    $script:miQuiet = New-Object System.Windows.Forms.ToolStripMenuItem('Quiet hours: off')
+    $script:miQuiet.Add_Click({
+        try { Show-QuietHoursSettings }
+        catch { Toast 'Companion' "Could not open the quiet-hours settings: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($script:miQuiet) | Out-Null
+
+    $script:miMute = New-Object System.Windows.Forms.ToolStripMenuItem('Mute for 1 hour')
+    $script:miMute.Add_Click({
+        try {
+            if (Set-NotifyMute 60) {
+                $until = (Get-Date).AddMinutes(60)
+                Write-Event 'ui' 'notify.mute' @{ minutes = 60; until = $until.ToString('yyyy-MM-dd HH:mm:ss'); trigger = 'tray' } ''
+                Toast 'Companion' "Muted for 1 hour - local toasts + the gate-window auto-open wait until $($until.ToString('HH:mm')). ntfy keeps firing." 'Info'
+                try { Update-MenuLabels } catch {}
+            } else { Toast 'Companion' 'Could not write the mute marker.' 'Warning' }
+        } catch { Toast 'Companion' "Mute failed: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($script:miMute) | Out-Null
 
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
@@ -968,6 +1198,52 @@ function Update-MenuLabels {
                 $script:miGwRemote.ToolTipText = 'Turn remote access back ON (starts caddy via autostart.vbs)'
             }
         } catch { Log-Throttled 'remote toggle item' $_.Exception.Message }
+    }
+    # Quickwins W1 #11 (2026-12-28): the quiet-hours state item + the mute
+    # item's expiry label. Null-tolerant like every other projection (an
+    # absent policy - e.g. a harness tree without notify.ps1 - degrades to
+    # the built label via the catch; the state item never throws the tick).
+    if ($script:miQuiet) {
+        try {
+            $pol = Get-NotifyPolicy $script:state
+            if ($pol.quietEnabled) {
+                $script:miQuiet.Text = "Quiet hours: on ($($pol.quietStart)-$($pol.quietEnd))"
+                $script:miQuiet.ToolTipText = 'Click to change. Local toasts + the gate-window auto-open wait until the window ends; ntfy keeps firing.'
+            } else {
+                $script:miQuiet.Text = 'Quiet hours: off'
+                $script:miQuiet.ToolTipText = 'Click to set a quiet window (e.g. 22:00-08:00, midnight wrap included).'
+            }
+        } catch { Log-Throttled 'quiet menu item' $_.Exception.Message }
+    }
+    if ($script:miMute) {
+        try {
+            $muteUntil = Get-NotifyMuteUntil (Get-Date)
+            if ($muteUntil) {
+                $script:miMute.Text = "Muted until $($muteUntil.ToString('HH:mm'))"
+                $script:miMute.ToolTipText = 'The one-shot mute is active - local toasts wait. Click to mute for another hour.'
+            } else {
+                $script:miMute.Text = 'Mute for 1 hour'
+                $script:miMute.ToolTipText = 'One-shot: local toasts + the gate-window auto-open wait for an hour. ntfy keeps firing.'
+            }
+        } catch { Log-Throttled 'mute menu item' $_.Exception.Message }
+    }
+    # Quickwins W1 #7 phase 2: the schedule item reflects a pending
+    # one-shot (null-tolerant; the marker clears when it fires).
+    if ($script:miSchedStart) {
+        try {
+            $sched = $null
+            if ($script:state -and $script:state.PSObject.Properties['notifications'] -and
+                $script:state.notifications -and $script:state.notifications.PSObject.Properties['scheduledStart']) {
+                $sched = $script:state.notifications.scheduledStart
+            }
+            if ($sched -and $sched.date -and $sched.time) {
+                $script:miSchedStart.Text = "Scheduled start: $([string]$sched.date) $([string]$sched.time)"
+                $script:miSchedStart.ToolTipText = 'Fires once when the clock passes. Click to change (or let it fire - it clears itself).'
+            } else {
+                $script:miSchedStart.Text = 'Schedule start...'
+                $script:miSchedStart.ToolTipText = 'One-shot: starts the server at a date+time you pick.'
+            }
+        } catch { Log-Throttled 'schedule menu item' $_.Exception.Message }
     }
     foreach ($it in @($script:miStart, $script:miRestart, $script:miStop)) { if ($it) { $it.Enabled = -not $script:op } }
 }
