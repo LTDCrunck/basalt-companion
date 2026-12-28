@@ -55,9 +55,9 @@ $PwshExe     = 'C:\Program Files\PowerShell\7\pwsh.exe'
 $HandoffPs1   = "$Dir\handoff.ps1"
 $HoResultFile = "$Dir\handoff-result.json"
 $HoLogFile    = "$Dir\handoff.log"
-$HoEngineLog  = 'C:\Users\<user>\AppData\Local\Strata\launch\iq3_s-256k-handoff.engine.log'
+$HoEngineLog  = "$env:USERPROFILE\AppData\Local\Strata\launch\iq3_s-256k-handoff.engine.log"
 # model selector + KV pieces
-$StrataLaunchDir   = 'C:\Users\<user>\AppData\Local\Strata\launch'
+$StrataLaunchDir   = "$env:USERPROFILE\AppData\Local\Strata\launch"
 $PinnedChatId      = 'Qwen4-35B-A3B'
 # 2026-12-24 (0.11 alignment 1.1): + nvfp4 (q4_0's old Basalt spelling) + k8v5 = 8160
 # PROVISIONAL (mirrors k8v4; experimental, no published per-token cost) - see the entry script.

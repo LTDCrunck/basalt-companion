@@ -138,9 +138,9 @@ $HandoffPs1   = "$Dir\handoff.ps1"
 $HoResultFile = "$Dir\handoff-result.json"
 $HoLogFile    = "$Dir\handoff.log"
 # matches handoff.ps1's baseStem default (iq3_s-256k retired 2026-12-21, 7592bd8)
-$HoEngineLog  = 'C:\Users\<user>\AppData\Local\Strata\launch\balanced-256k-handoff.engine.log'
+$HoEngineLog  = "$env:USERPROFILE\AppData\Local\Strata\launch\balanced-256k-handoff.engine.log"
 # model selector + KV pieces
-$StrataLaunchDir   = 'C:\Users\<user>\AppData\Local\Strata\launch'
+$StrataLaunchDir   = "$env:USERPROFILE\AppData\Local\Strata\launch"
 $PinnedChatId      = 'Qwen4-35B-A3B'          # the model ID this chat pins in opencode.jsonc (provider basalt)
 # Strata qwen4 family KV sizes (strata_control\qwen4_fit.py): bytes/token + the sparse-attention
 # indexer (always on top). Per-1k-token costs in the KV window derive from these.
@@ -176,8 +176,7 @@ $VoiceHealthScript = Join-Path $PSScriptRoot 'modules\voice-health.ps1'
 $VoiceSvcPort   = 8378
 $VoiceWebDir    = "$Dir\web\voice"
 $VoiceModelsDir = "$Dir\models\stt"
-$TtsSetupExe    = 'C:\Users\<user>\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe'
-
+$TtsSetupExe    = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
 # WinForms wants an STA thread; if launched without -STA, relaunch ourselves correctly.
 if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) {
     $reArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',$PSCommandPath)

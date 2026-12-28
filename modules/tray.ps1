@@ -595,7 +595,7 @@ function Show-TokenRotated {
         $rem.Font = New-Object System.Drawing.Font('Segoe UI', 9)
         $rem.ForeColor = $Col.text
         $rem.Location = New-Object System.Drawing.Point(14, 46)
-        $rem.Text = 'Update every client machine''s apiKey to the new token (e.g. .config/opencode/opencode.json on peer-01).' + $(if ($copied) { ' It is on the clipboard.' } else { ' (Clipboard copy failed - select the token above manually.)' })
+        $rem.Text = 'Update every client machine''s apiKey to the new token (e.g. .config/opencode/opencode.json on your client machine).' + $(if ($copied) { ' It is on the clipboard.' } else { ' (Clipboard copy failed - select the token above manually.)' })
         $f.Controls.Add($rem)
         $btnCopy = New-Object System.Windows.Forms.Button
         $btnCopy.Text = 'Copy token'

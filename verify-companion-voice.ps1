@@ -79,7 +79,7 @@ Check (Test-Path "$Repo\start-voice-companion.cmd") 'start-voice-companion.cmd p
 Check (Test-Path "$Repo\test-voice-overlay-window.ps1") 'test-voice-overlay-window.ps1 present'
 Check (Test-Path "$Repo\models\stt\sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8-2026-06-11\tokens.txt") 'Nemotron streaming model hardlink present'
 Check (Test-Path "$Repo\models\stt\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8\tokens.txt") 'Parakeet offline model hardlink present'
-$ttsExe = 'C:\Users\<user>\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe'
+$ttsExe = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
 if (Test-Path $ttsExe) { Check $true 'kokoro-sapi setup.exe present' }
 else { Note 'kokoro-sapi setup.exe absent (TTS checks below will degrade)' }
 

@@ -40,8 +40,7 @@ $VoiceSvcPort  = 8378
 $VoiceHealthScript = "$Dir\modules\voice-health.ps1"
 $VoiceWebDir   = "$Dir\web\voice"
 $VoiceModelsDir = "$Dir\models\stt"
-$TtsSetupExe   = 'C:\Users\<user>\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe'
-
+$TtsSetupExe   = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

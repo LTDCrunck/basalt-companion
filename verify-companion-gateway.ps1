@@ -637,10 +637,10 @@ $peerFixture = @"
 {
   "Version": "1.104.7-tfb3b9b296-g0651cc45e",
   "BackendState": "Running",
-  "Self": { "HostName": "<machine>", "DNSName": "<machine>.example.ts.net.", "Online": true },
+  "Self": { "HostName": "SELF-EXAMPLE", "DNSName": "self.example.ts.net.", "Online": true },
   "Peer": {
     "nodekey:b5ea881b9a76a5814feda51ff43f27568ba3800e18267bb696fa9119d602f756": {
-      "HostName": "peer-01",
+      "HostName": "PEER-01",
       "DNSName": "peer-01.example.ts.net.",
       "TailscaleIPs": ["100.66.247.86"],
       "Online": true,
@@ -661,10 +661,10 @@ Check (@($peerJson.Peer).Count -eq 1 -and $null -eq @($peerJson.Peer)[0].DNSName
 # ---- G2: a non-zero LastSeen wins over the older handshake ----
 $peerFixture2 = @"
 {
-  "Self": { "HostName": "<machine>" },
+  "Self": { "HostName": "SELF-EXAMPLE" },
   "Peer": {
     "nodekey:aaa": {
-      "HostName": "peer-01",
+      "HostName": "PEER-01",
       "DNSName": "peer-01.example.ts.net.",
       "Online": false,
       "LastSeen": "$( (Get-Date).AddMinutes(-2).ToString('o') )",

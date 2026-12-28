@@ -29,7 +29,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
-$StrataHome   = 'C:\Users\<user>\AppData\Local\Strata'
+$StrataHome   = "$env:USERPROFILE\AppData\Local\Strata"
 $StrataCmd    = "$StrataHome\terminal\current\bin\strata.cmd"
 $LaunchDir    = "$StrataHome\launch"
 # The base run config decides the handoff's profile names: <stem>-handoff.{json,.engine.log}.
@@ -45,7 +45,7 @@ $HoEngineLog  = "$LaunchDir\$baseStem-handoff.engine.log"
 $HoResult     = 'C:\Basalt\companion\handoff-result.json'
 $HoLog        = 'C:\Basalt\companion\handoff.log'
 $BasaltDir    = 'C:\Basalt'
-$OpenCodeJson = 'C:\Users\<user>\.config\opencode\opencode.jsonc'
+$OpenCodeJson = "$env:USERPROFILE\.config\opencode\opencode.jsonc"
 $StrataPort   = 8081                                  # handoff: Strata takes Basalt's port so pinned clients survive
 $PwshExe      = 'C:\Program Files\PowerShell\7\pwsh.exe'
 $StartWaitS   = 1500                                  # runtime start budget (ceiling 1800; recorded ready ~1008 s cold)

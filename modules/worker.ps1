@@ -749,7 +749,7 @@ function Invoke-AlertCheck([int]$launchCount) {
     $script:alertSentLevel = $lvl
     $msg = "Sustained $lvl for $([math]::Round($sustain)) min - $why"
     Write-Event 'worker' 'alert.fire' @{ level = $lvl; sustainedMin = [math]::Round($sustain); why = $why; channel = [string]$script:AlertNtfyTopic } ''
-    Send-AlertNtfy 'Basalt companion' "Sustained $lvl on <machine>: $why"
+    Send-AlertNtfy 'Basalt companion' "Sustained $lvl on ${env:COMPUTERNAME}: $why"
     return $msg
 }
 
@@ -1006,7 +1006,7 @@ function Invoke-GatewayAlertCheck([string]$verdict, [string]$detail) {
     $msg = "Gateway {0} sustained {1} min - {2}" -f $verdict, $mins, $detail
     $script:gatewayAlert = $msg
     Write-Event 'worker' 'alert.fire' @{ domain = 'gateway'; verdict = $verdict; sustainedMin = $mins; why = [string]$detail; channel = [string]$script:AlertNtfyTopic } ''
-    Send-AlertNtfy 'Basalt gateway' "Remote access $verdict on <machine> (sustained $mins min): $detail"
+    Send-AlertNtfy 'Basalt gateway' "Remote access $verdict on $env:COMPUTERNAME (sustained $mins min): $detail"
     return $msg
 }
 # ---------- Wave B S4 seam: the remote enable/disable control key (2026-12-14) ----------

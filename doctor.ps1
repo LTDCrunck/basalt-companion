@@ -492,7 +492,7 @@ $voicePy    = "$Dir\voice\server.py"
 $voiceHtml  = "$Dir\web\voice\index.html"
 $voiceNemo  = "$Dir\models\stt\sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8-2026-06-11\tokens.txt"
 $voicePara  = "$Dir\models\stt\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8\tokens.txt"
-$voiceTts   = 'C:\Users\<user>\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe'
+$voiceTts   = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
 if (Test-Path $voicePy) { Doc 'PASS' 'voice:server' 'voice\server.py present' }
 else { Doc 'WARN' 'voice:server' 'voice\server.py missing (the overlay cannot run without it)' }
 if (Test-Path $voiceHtml) { Doc 'PASS' 'voice:overlay' 'web\voice\index.html present' }
