@@ -404,8 +404,8 @@ verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-vo
                        the verification harnesses (113 + 39 + 7 + 112 + 45 + 146 +
                        127 + 65 checks = 654) + the gate probe (50) + the notify
                        policy probe (106) + the visibility probe (100) + the mcp
-                       probe (126) + the digest page probe (21) = 1057 across
-                       13 harnesses;
+                       probe (126) + the digest page probe (21) + voice 174 =
+                       1104 across 13 harnesses;
                        $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
@@ -1302,8 +1302,12 @@ voice flake at its root); Waves 3 and 5 run in parallel; Wave 4 queues next.
 live smoke passed through the real MCP client path - companion_status +
 list_models return live data). **Wave 3 landed as `1f3015d`** (daily digest with
 the marker-latch-restore semantics + client-alignment doctor checks; suite
-1057 across 13 harnesses) and **Wave 4 (voice PTT hotkey + quick-prompt
-macros) is building**; the live companion restart applies W3's digest channel.
+1057 across 13 harnesses). **Wave 4 landed as `7a0a610`** (PTT hotkey Ctrl+F1
+hold-to-talk + quick-prompt macros; voice 174; suite 1104) and the program is
+COMPLETE: all five waves plus the lead fixes (voice-probe UDF, wv2 UDF +
+ghost guards, config-history tie-break, midnight analytics scope). The daily
+digest verified in production at 00:30:07 on 2026-12-29. Deferred: MCP-3,
+the timers mtime watcher, and the wishlist's L/XL items.
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
