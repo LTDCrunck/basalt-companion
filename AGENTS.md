@@ -400,11 +400,12 @@ verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1 /
                        verify-companion-cost.ps1 / test-gate-window.ps1 /
                        test-notify-policy.ps1 / test-visibility.ps1 /
-                       test-mcp-server.ps1
+                       test-mcp-server.ps1 / test-digest-page.ps1
                        the verification harnesses (113 + 39 + 7 + 112 + 45 + 146 +
-                       127 + 65 checks) + the gate probe (50) + the notify policy
-                       probe (106) + the visibility probe (100) + the mcp probe
-                       (126) = 991; W3's commit may move worker/doctor again;
+                       127 + 65 checks = 654) + the gate probe (50) + the notify
+                       policy probe (106) + the visibility probe (100) + the mcp
+                       probe (126) + the digest page probe (21) = 1057 across
+                       13 harnesses;
                        $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
@@ -1299,8 +1300,10 @@ voice flake at its root); Waves 3 and 5 run in parallel; Wave 4 queues next.
 **Wave 5 landed as `80d8d84`** (mcp-server.ps1 stdio MCP server + modules\ops.ps1
 + test-mcp-server 126 checks; registered in opencode.jsonc's mcp section;
 live smoke passed through the real MCP client path - companion_status +
-list_models return live data). Wave 3 (digest + doctor client checks) still
-building; Wave 4 queues next.
+list_models return live data). **Wave 3 landed as `1f3015d`** (daily digest with
+the marker-latch-restore semantics + client-alignment doctor checks; suite
+1057 across 13 harnesses) and **Wave 4 (voice PTT hotkey + quick-prompt
+macros) is building**; the live companion restart applies W3's digest channel.
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
