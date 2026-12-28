@@ -1,0 +1,78 @@
+# Basalt Companion
+
+A single-machine **tray companion, live dashboard, voice assistant and MCP server** for a
+local LLM server (the Basalt engine, with an optional Strata handoff backend) on Windows.
+PowerShell 7 + WinForms/WebView2 + one Python sidecar — **zero external dependencies**
+beyond what Windows already ships.
+
+It watches whichever backend currently owns port 8081, offers model and KV-cache switching
+from the tray, gates model loads on RAM/VRAM/disk headroom, sees the tailnet remote-access
+path, speaks and listens through a floating voice overlay, and exposes all of that to
+MCP clients as typed tools.
+
+## What it does
+
+- **Tray companion** — health chip (green/yellow/red with a human-readable reason),
+  start/stop/restart, server handoff between backends, models and KV menus, quiet hours,
+  alerts, scheduled starts, doctor, event viewer, crash bundles, config history.
+- **Live dashboard** — a WebView2 web dashboard (charts, today timeline, daily cost row,
+  remote-access panel, digest line) with a classic GDI+ fallback that always works.
+- **Voice companion** — a floating frameless overlay: streaming STT (EN/NL), sentence-
+  pipelined TTS, push-to-talk from anywhere, quick-prompt macros, vision tools (look at
+  your screen, drive windows) and read-only session-memory search.
+- **Resource gates** — RAM / VRAM / disk gates hold model loads and announce themselves
+  with a window that shows exactly what is consuming the blocked resource.
+- **Remote access awareness** — a composite verdict (working / degraded / down / off) for
+  the Caddy + Tailscale gateway in front of the engine, with restart and token rotation.
+- **Daily digest + analytics** — a once-a-day money/quality report (local energy cost vs
+  hosted APIs), daily sample CSVs with 14-day retention.
+- **MCP server** — a stdio JSON-RPC server (`mcp-server.ps1`) exposing 16 tools and
+  4 resources so any MCP client (OpenCode, OpenChamber, …) can operate the companion
+  with typed calls instead of shell archaeology.
+- **Self-diagnosis and resilience** — `doctor.ps1` (read-only, exit code = health),
+  a watchdog (self-spawn + scheduled task), atomic state writes with schema migration,
+  a structured event log (`events.jsonl`) with correlation GUIDs.
+
+## Quick start
+
+Prerequisites: Windows 11, PowerShell 7, the Edge WebView2 runtime, and a Basalt engine
+tree at `C:\Basalt` (see [Getting Started](https://github.com/LTDCrunck/basalt-companion/wiki/Getting-Started)).
+
+```powershell
+# run it (self-relaunches with -STA when needed)
+pwsh -NoProfile -ExecutionPolicy Bypass -STA -File C:\Basalt\companion\basalt-companion.ps1
+# …or start it hidden, exactly as autostart does
+wscript.exe C:\Basalt\companion\start-hidden.vbs
+# …or with the dashboard and voice overlay open at start
+pwsh -NoProfile -STA -File C:\Basalt\companion\basalt-companion.ps1 -ShowDashboard -ShowVoiceOverlay
+```
+
+Left-click the tray icon = dashboard; right-click = the menu. The watchdog brings it back
+if it dies; a deliberate tray Exit writes `.exited` so it stays down until you start it.
+
+## Documentation
+
+The full feature wiki lives at
+**[github.com/LTDCrunck/basalt-companion/wiki](https://github.com/LTDCrunck/basalt-companion/wiki)** —
+one page per feature with usage, semantics and gotchas. `AGENTS.md` in this repo documents
+the internal architecture and the house traps for anyone extending it; `C:\Basalt\RUNBOOK.md`
+(on the machine this was built for) carries the operational history.
+
+## Repository layout
+
+```
+basalt-companion.ps1   entry point (STA relaunch, mutex, dot-source order, safety nets)
+modules\               dot-sourced modules (state, worker, tray, dashboard, voice, gates,
+                       notification policy, MCP ops layer, …) — see AGENTS.md for the map
+web\                   self-contained web dashboard (index.html) + voice overlay page
+voice\                 Python sidecar (STT/TTS/LLM proxy/vision/session memory)
+lib\webview2\          vendored Microsoft.Web.WebView2 SDK (MIT)
+handoff.ps1            the backend handoff runner
+doctor.ps1             read-only self-diagnostic (exit code = health)
+test-*.ps1 / verify-*.ps1   13 harnesses, 1104 checks — the contract
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE). Third-party components keep their own licenses
+(see `THIRD_PARTY_LICENSES` and `lib\webview2\README.txt`).
