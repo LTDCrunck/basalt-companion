@@ -104,7 +104,7 @@ function Get-ConfigHistory {
         $histDir = Get-ConfigHistoryDir   # $histDir, NOT $dir (the case-insensitive $Dir shadow)
         if (-not (Test-Path $histDir)) { return $out }
         foreach ($f in @(Get-ChildItem $histDir -Filter 'basalt_config.*.json' -ErrorAction Stop |
-                Sort-Object LastWriteTime -Descending)) {
+                Sort-Object @{ Expression = 'LastWriteTime'; Descending = $true }, @{ Expression = 'Name'; Descending = $true })) {
             $trigger = '(no trigger)'
             try {
                 $tf = "$($f.FullName).trigger"
