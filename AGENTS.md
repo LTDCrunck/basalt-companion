@@ -67,6 +67,17 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        visibility - .Peer is keyed by public key, enumerate
                        .PSObject.Properties) + $script:GatewayWanted (the S4 toggle
                        target, initialised $true at load)
+  notify.ps1           notification policy (quickwins W1, 2026-12-28): the pure
+                       layer between "something happened" and "the user is
+                       disturbed" - Get-NotifyPolicy (normalized knobs),
+                       Test-QuietNow (midnight-wrap quiet window + the
+                       mute-until marker), Test-NotifyQuiet (the single UI
+                       consumption helper), Test-GateAnnounce (the gate-flap
+                       damper decision: hold >= gateMinHoldSec + cooldown since
+                       the same gate's last release). Zero load-time side
+                       effects; dot-sourced by the UI chain AND the worker.
+                       Only the ANNOUNCE edge is damped - gate states, health
+                       reasons and gate.hold/release events stay exact.
   cost.ps1             cloud-vs-local cost comparison (2026-12-16): the curated
                         hosted-agentic-model table ($script:CloudModels - 8 rows across
                         OpenAI/Anthropic/Google/xAI, benchmark citations + as-of dates,
@@ -365,9 +376,11 @@ watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-write
 verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1 /
-                       verify-companion-cost.ps1 / test-gate-window.ps1
-                       the eight verification harnesses (93 + 39 + 7 + 67 + 33 + 146 +
-                       127 + 65 checks = 577) + the gate probe (50 checks);
+                       verify-companion-cost.ps1 / test-gate-window.ps1 /
+                       test-notify-policy.ps1
+                       the verification harnesses (95 + 39 + 7 + 67 + 33 + 146 +
+                       127 + 65 checks = 579) + the gate probe (50 checks) +
+                       the notify policy probe (106 checks) = 735;
                        $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
@@ -803,6 +816,17 @@ landed:
   `icacls` (native, adapter-independent) when it detects the broken adapter. Any new
   worker-side ACL code must not trust Get-Acl's rule properties - use icacls, or
   detect the null IdentityReference first.
+- **A Form whose WebView2 browser children are killed stays ALIVE as an empty
+  husk** (2026-12-28 empty-dashboard bug): the form's BackColor renders as a
+  blank dark window with no error, and `FormClosing` cancels `Close()` into a
+  `Hide()`, so neither the user's X nor `Fail-Wv2`'s teardown removes it. Guard
+  any re-show path with a per-window-generation liveness handshake (the page
+  posts a cmd on load; no cmd = dead renderer = dispose + rebuild -
+  `$script:wv2PageAlive` in dashboard-wv2.ps1), and tear husks down with
+  `Dispose()`, never `Close()`. Related: two WebView2 hosts sharing ONE UDF
+  (`%LOCALAPPDATA%\BasaltCompanion\webview2`) can fail concurrent
+  `EnsureCoreWebView2Async` with 0x8007139F - the dashboard now owns
+  `webview2-dash`, the voice overlay keeps `webview2`.
 
 ## Current status (2026-12-24)
 
@@ -1231,6 +1255,20 @@ the full module chain + the window itself headless + the 2026-12-21 UX pins
 refresh, the permanent GitHub tray item). CI does NOT run it yet (the
 window probe wants an interactive session); the eight verify-*.ps1 harnesses stay
 the CI gate. Harness suite now 75+39+67+7+30+146+127+65+50 (606), all green.
+
+The 2026-12-28 quick-win program (plan
+`C:\Users\<user>\.opencode\plan\basalt-companion-quickwins-2026-12-28.md`,
+29-item wishlist -> 10 quick wins in 4 waves) is in flight. **Wave 1 landed as
+`2d062fe`** (notification policy: gate-flap damper, quiet hours + mute marker,
+stop-aware alerts + scheduled one-shot start, state schema v5, new
+`modules\notify.ps1` + `test-notify-policy.ps1` (106 checks); suite 735 green)
+**plus the lead's dashboard-renderer fix `c134711`** (dedicated webview2-dash
+UDF + ghost-window liveness guards - see the empty-window pitfall and the
+RUNBOOK's 2026-12-28 sections). Waves 2 (event viewer / crash bundle / config
+history) and 3 (daily digest / client-alignment doctor checks) run in parallel
+build sessions; Wave 4 (voice PTT hotkey + macros, needs the v5 `voice.hotkey`
+block shipped by Wave 1) follows. Live companion restarted 22:50 on the new
+tree; the web dashboard renders again.
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
