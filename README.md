@@ -75,4 +75,4 @@ test-*.ps1 / verify-*.ps1   13 harnesses, 1104 checks — the contract
 ## License
 
 MIT — see [LICENSE](LICENSE). Third-party components keep their own licenses
-(see `THIRD_PARTY_LICENSES` and `lib\webview2\README.txt`).
+(see [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) and `lib\webview2\README.txt`).
