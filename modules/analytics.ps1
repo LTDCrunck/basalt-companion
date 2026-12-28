@@ -53,7 +53,11 @@ function Write-AnalyticsSample($sample) {
                      Sort-Object Name -Descending | Select-Object -Skip $Script:AnalyticsKeepFiles)
             foreach ($f in $old) { Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue }
             [System.IO.File]::AppendAllText($file, $hdr + "`r`n" + $row + "`r`n")
-            CLog "analytics: new daily file $(Split-Path $file -Leaf) (kept last $Script:AnalyticsKeepFiles, pruned $($old.Count))"
+            # 2026-12-29: CLog does not resolve in this hook's scope (every
+            # midnight since 2026-12-14 the success line threw and the catch
+            # below logged the scary text); Log-Throttled demonstrably works
+            # here - the catch itself proves it. Same message, working logger.
+            Log-Throttled 'analytics' "new daily file $(Split-Path $file -Leaf) (kept last $Script:AnalyticsKeepFiles, pruned $($old.Count))"
         } else {
             [System.IO.File]::AppendAllText($file, $row + "`r`n")
         }
