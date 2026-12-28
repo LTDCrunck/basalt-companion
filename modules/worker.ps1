@@ -68,6 +68,15 @@
 #           hold (>= GateMinHoldSec continuously active) + the cooldown (>=
 #           GateCooldownMin since the gate's last release); the gate STATES,
 #           the health reasons and the gate.hold/release events stay exact)
+#   digest($null|hashtable - quickwins W3 #26 (2026-12-28): the composed digest
+#           for YESTERDAY, once per day (first slow tick after 00:30 local,
+#           latched by the analytics\digest-<yyyyMMdd>.sent marker file - which
+#           ALSO carries the digest JSON, so a worker respawn restores it
+#           instead of recomposing). $null until the first composition (the
+#           null-until-first-probe contract); every field may individually be
+#           null (a day without data) - consumers render '-'. The UI toasts the
+#           one-liner once per digest date (quiet-hours held) + timers.ps1
+#           posts it to the web dashboard as {type:'digest'})
 
 param([object]$Ctl, [object]$Queue, [hashtable]$Cfg)
 $ErrorActionPreference = 'Continue'
@@ -260,6 +269,14 @@ $script:gwAlertFired    = $false
 # the worker never needs the cost settings (it only measures).
 $script:costPowerAgg = $null
 $script:costPowerAt  = [datetime]::MinValue
+# Daily digest (quickwins W3 #26, 2026-12-28): the composed digest for YESTERDAY
+# rides every snapshot as 'digest' ($null until the first composition - the
+# null-until-first-probe contract). The marker file
+# (analytics\digest-<yyyyMMdd>.sent, its content the digest JSON) is the
+# cross-restart idempotency latch AND the restore source - NOT a $script:
+# variable (the UI and the worker are separate runspaces, and the worker
+# itself can be respawned). See the digest section below.
+$script:digest = $null
 # Resource gates (2026-12-19): the three gate states + the episode latches. Each
 # gate state is a hashtable { resource; freeAmount; neededAmount; detail; since }
 # or $null (inactive); they ride every snapshot as 'gates' and the announce edge
@@ -1319,13 +1336,20 @@ function Invoke-GateCheck([int]$launchCount) {
 #               into EUR per day (modules\cost.ps1 Get-DailyCostRows) against the
 #               selected hosted model - the in-memory window (~67 min) cannot see a
 #               whole day, the daily CSV is the truth.
+# Quickwins W3 #26 (2026-12-28): two more ADDITIVE fields feed the daily digest
+# (Get-DailyCostRows and every existing consumer ignore them):
+#   firstTs/lastTs  = the day's first/last sample unix epoch seconds ($null when the
+#                     file has no parseable row) - the digest's uptime % is their span
+#                     over 86400 s (the companion's own sampling coverage of the day)
+#   prefillAvg      = mean of the non-empty prefill_tps cells (the decodeAvg twin)
 function Get-DailyAgg {
     try {
         $out = @()
         $inv = [System.Globalization.CultureInfo]::InvariantCulture
         $files = @(Get-ChildItem $AnalyticsDir -Filter 'basalt-samples-*.csv' -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 7)
         foreach ($f in $files) {
-            $gaps = $null; $decSum = 0.0; $decN = 0
+            $gaps = $null; $decSum = 0.0; $decN = 0; $preSum = 0.0; $preN = 0
+            $firstTs = $null; $lastTs = $null
             $daySamples = New-Object System.Collections.Generic.List[object]
             $lines = [System.IO.File]::ReadAllLines($f.FullName)
             foreach ($ln in $lines) {
@@ -1333,14 +1357,18 @@ function Get-DailyAgg {
                 $c = $ln.Split(',')
                 if ($c.Length -lt 13) { continue }
                 if ($c[3]) { $decSum += [double]$c[3]; $decN++ }
+                if ($c[4]) { $preSum += [double]$c[4]; $preN++ }
                 if ($c[12] -ne '') { $gaps = [int]$c[12] }
                 $ts = $null
                 try { $ts = [datetime]::ParseExact($c[0], 'yyyy-MM-dd HH:mm:ss', $inv) } catch { continue }
+                $tsE = [DateTimeOffset]::new($ts).ToUnixTimeSeconds()
+                if ($null -eq $firstTs) { $firstTs = $tsE }
+                $lastTs = $tsE
                 $dec = $null
                 if ($c.Length -ge 15 -and $c[3]) { try { $dec = [double]$c[3] } catch { $dec = $null } }
                 $pw = $null
                 if ($c.Length -ge 15 -and $c[14]) { try { $pw = [double]$c[14] } catch { $pw = $null } }
-                $daySamples.Add([PSCustomObject]@{ tsE = [DateTimeOffset]::new($ts).ToUnixTimeSeconds(); gpuPowerW = $pw; decode = $dec })
+                $daySamples.Add([PSCustomObject]@{ tsE = $tsE; gpuPowerW = $pw; decode = $dec })
             }
             $energy = Get-GpuEnergyFromSamples $daySamples.ToArray()
             $tok = 0.0
@@ -1358,8 +1386,11 @@ function Get-DailyAgg {
                 date      = ('{0}-{1}-{2}' -f $d.Substring(0,4), $d.Substring(4,2), $d.Substring(6,2))
                 gaps      = $gaps
                 decodeAvg = $(if ($decN -gt 0) { [math]::Round($decSum / $decN, 1) } else { $null })
+                prefillAvg = $(if ($preN -gt 0) { [math]::Round($preSum / $preN, 1) } else { $null })
                 energyWh  = $energy.wh
                 tokOutM   = $(if ($daySamples.Count -gt 0) { [math]::Round($tok / 1e6, 3) } else { $null })
+                firstTs   = $firstTs
+                lastTs    = $lastTs
             }
         }
         return $out
@@ -1402,6 +1433,250 @@ function Get-CostPowerAgg {
         Log-Throttled 'cost-power' $_.Exception.Message
         return $script:costPowerAgg
     }
+}
+
+# ---------- daily digest (quickwins W3 #26, 2026-12-28) ----------
+# The worker composes YESTERDAY's digest once per day - the first slow-cadence
+# tick after 00:30 local - and latches it with a marker file
+# (analytics\digest-<yyyyMMdd>.sent, keyed by the TARGET day; gitignored with
+# the rest of analytics\). The marker's CONTENT is the composed digest JSON, so
+# a worker respawn or a companion restart RESTORES it instead of recomposing -
+# the marker file is the cross-restart latch, NOT a $script: variable (the UI
+# and the worker are separate runspaces; the worker can be respawned).
+# Composition reuses the EXISTING pure functions ONLY (no new I/O models):
+#   Get-DailyAgg            - the per-day gaps/decodeAvg/prefillAvg/energyWh/
+#                             tokOutM/firstTs/lastTs aggregates
+#   cost.ps1 Get-CostSettings/Get-DailyCostRows - the per-day EUR (local/
+#                             cloud/saved at the state's cost settings)
+#   the events.jsonl tail   - yesterday's alert.fire/gate.hold/health.burst
+#                             episode counts
+#   state.json              - the engine update flags (raw read; the worker
+#                             never dot-sources state.ps1)
+# Delivery: the ntfy POST (the M3 channel - empty topic = local-only), the
+# digest.daily event, and the snapshot's 'digest' field (null until the first
+# composition). The UI side: status.ps1 toasts the one-liner ONCE per digest
+# date (quiet-hours HELD - the W1 gateway-transition pattern) and timers.ps1
+# posts the digest to the web dashboard as its own {type:'digest'} message
+# (web\CONTRACT.md documents the shape; the page renders '-' per null field).
+function Get-DigestMarkerPath([datetime]$day) {
+    # The idempotency latch for one digest day: analytics\digest-<yyyyMMdd>.sent
+    # keyed by the TARGET day (the digest composed at 00:30 on the 28th for the
+    # 27th is digest-<the 27th>.sent - the name says WHICH day it reports).
+    return (Join-Path $AnalyticsDir ('digest-' + $day.ToString('yyyyMMdd') + '.sent'))
+}
+function Read-DigestMarker([string]$path) {
+    # The composed digest from the marker's content ($null on absence/garbage -
+    # a corrupt marker degrades to "no digest", never to a throw; the file is
+    # one small JSON object).
+    try {
+        if (-not (Test-Path $path)) { return $null }
+        $raw = ([string](Get-Content $path -Raw -ErrorAction Stop)).Trim()
+        if (-not $raw) { return $null }
+        $d = $raw | ConvertFrom-Json
+        if ($d -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+        return $d
+    } catch { return $null }
+}
+function Write-DigestMarker([string]$path, $digest) {
+    # Writes the digest JSON as the marker's content (existence = composed;
+    # content = restorable). Best-effort with ONE deliberate hard rule: a
+    # FAILED write defers the whole delivery (no event, no ntfy, no in-memory
+    # digest) so a persistently unwritable disk can never duplicate the daily
+    # event/ntfy - the next tick simply retries. $true when written.
+    try {
+        $dir = Split-Path -Parent $path
+        if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($path, ($digest | ConvertTo-Json -Depth 6 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        return $true
+    } catch { return $false }
+}
+function Read-DigestEvents([datetime]$day) {
+    # The target day's events from events.jsonl. Rotation makes >5 MB copies
+    # .1/.2/.3 - the current file + .1 cover any day boundary (a day older
+    # than that degrades to zero counts, never to a throw). The cheap date
+    # filter runs on the raw line before the JSON parse.
+    $out = New-Object System.Collections.Generic.List[object]
+    $prefix = $day.ToString('yyyy-MM-dd')
+    $evFile = Join-Path $Dir 'events.jsonl'
+    foreach ($f in @($evFile, "$evFile.1")) {
+        try {
+            if (-not (Test-Path $f)) { continue }
+            foreach ($ln in [System.IO.File]::ReadAllLines($f)) {
+                if (-not $ln) { continue }
+                if ($ln.IndexOf('"ts":"' + $prefix) -lt 0) { continue }
+                try { $o = $ln | ConvertFrom-Json; if ($o) { $out.Add($o) } } catch { }
+            }
+        } catch { }
+    }
+    return $out.ToArray()
+}
+function Read-DigestState {
+    # state.json parsed for the digest (the engine update flags + the cost
+    # settings). Absence/garbage degrades to $null (null update flags + the
+    # default cost settings downstream - never a throw).
+    try {
+        $p = Join-Path $Dir 'state.json'
+        if (-not (Test-Path $p)) { return $null }
+        $st = Get-Content $p -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($st -is [System.Management.Automation.PSCustomObject]) { return $st }
+        return $null
+    } catch { return $null }
+}
+function Format-DigestSavedLine($d) {
+    # The ONE-LINE morning toast copy (the plan's example: "Yesterday: saved
+    # EUR X, N gaps, all quiet"). Pure; the harness pins every variant.
+    # saved/gaps degrade to '-' per null field; the incident tail lists the
+    # NON-ZERO alert/gate/burst counts, else "all quiet".
+    $saved = if ($null -ne $d.savedEur) { 'saved EUR {0:0.##}' -f [double]$d.savedEur } else { 'saved -' }
+    $gaps  = if ($null -ne $d.gaps)     { '{0} gaps' -f [int]$d.gaps } else { 'gaps -' }
+    $inc = @()
+    if ([int]$d.alerts -gt 0) { $inc += ('{0} alert{1}'   -f [int]$d.alerts, $(if ([int]$d.alerts -gt 1) { 's' } else { '' })) }
+    if ([int]$d.gates  -gt 0) { $inc += ('{0} gate hold{1}' -f [int]$d.gates,  $(if ([int]$d.gates  -gt 1) { 's' } else { '' })) }
+    if ([int]$d.bursts -gt 0) { $inc += ('{0} burst{1}'   -f [int]$d.bursts, $(if ([int]$d.bursts -gt 1) { 's' } else { '' })) }
+    $tail = if ($inc.Count -gt 0) { $inc -join ', ' } else { 'all quiet' }
+    return ('Yesterday: {0}, {1}, {2}' -f $saved, $gaps, $tail)
+}
+function Compose-Digest($dailyRows, $events, $stateObj, [datetime]$day, [datetime]$now) {
+    # The PURE composition - every input is an explicit parameter (the harness
+    # feeds fixtures; the production driver is Invoke-DigestCheck). Never
+    # throws; every field may individually be $null (a day without data) and
+    # renders '-' downstream. uptimePct = the target day's SAMPLED SPAN
+    # ((lastTs-firstTs)/86400, capped at 100, 0.1 resolution) - the
+    # companion's own sampling coverage of that day; a day the companion never
+    # ran has no row -> every data field null (the counts stay honest zeros).
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $dayStr = $day.ToString('yyyy-MM-dd', $inv)
+    # the target day's aggregate row (Get-DailyAgg shape; the date read goes
+    # through Get-CostAggField - the hashtable/PSCustomObject trap)
+    $row = $null
+    foreach ($r in @($dailyRows)) {
+        if (-not $r) { continue }
+        if ((Get-CostAggField $r 'date') -eq $dayStr) { $row = $r; break }
+    }
+    $gaps = $null; $decAvg = $null; $preAvg = $null; $wh = $null; $tok = $null; $upPct = $null
+    if ($row) {
+        $v = Get-CostAggField $row 'gaps';        if ($null -ne $v) { $gaps = [int]$v }
+        $v = Get-CostAggField $row 'decodeAvg';   if ($null -ne $v) { $decAvg = [double]$v }
+        $v = Get-CostAggField $row 'prefillAvg';  if ($null -ne $v) { $preAvg = [double]$v }
+        $v = Get-CostAggField $row 'energyWh';    if ($null -ne $v) { $wh = [double]$v }
+        $v = Get-CostAggField $row 'tokOutM';     if ($null -ne $v) { $tok = [double]$v }
+        $fTs = Get-CostAggField $row 'firstTs'; $lTs = Get-CostAggField $row 'lastTs'
+        if ($null -ne $fTs -and $null -ne $lTs -and [double]$lTs -gt [double]$fTs) {
+            $upPct = [math]::Round(100.0 * ([double]$lTs - [double]$fTs) / 86400.0, 1)
+            if ($upPct -gt 100.0) { $upPct = 100.0 }
+        }
+    }
+    # the per-day EUR via the EXISTING pure composition (Get-DailyCostRows at
+    # the state's cost settings; defaults on absence - Get-CostSettings). NB the
+    # comma-return trap (the cost.ps1 contract): Get-DailyCostRows returns
+    # ,$array - wrapping it in @() would NEST it (one element = the inner
+    # array), so the result is iterated directly.
+    $set = Get-CostSettings $stateObj
+    $crow = $null
+    foreach ($r in (Get-DailyCostRows @($dailyRows) $null $set)) {
+        if ($r -and (Get-CostAggField $r 'date') -eq $dayStr) { $crow = $r; break }
+    }
+    $locEur = $null; $cloEur = $null; $savEur = $null
+    if ($crow) {
+        $v = Get-CostAggField $crow 'localEur'; if ($null -ne $v) { $locEur = [double]$v }
+        $v = Get-CostAggField $crow 'cloudEur'; if ($null -ne $v) { $cloEur = [double]$v }
+        $v = Get-CostAggField $crow 'savedEur'; if ($null -ne $v) { $savEur = [double]$v }
+    }
+    # the target day's episode counts (the events tail; the date filter is the
+    # ts prefix - both the PSCustomObject (events.jsonl parse) and the
+    # hashtable shapes read tolerantly)
+    $alerts = 0; $gates = 0; $bursts = 0
+    foreach ($ev in @($events)) {
+        if (-not $ev) { continue }
+        $ts = $null; $name = $null
+        if ($ev -is [System.Collections.IDictionary]) {
+            if ($ev.Contains('ts'))    { $ts = [string]$ev['ts'] }
+            if ($ev.Contains('event')) { $name = [string]$ev['event'] }
+        } else {
+            if ($ev.PSObject.Properties['ts'])    { $ts = [string]$ev.ts }
+            if ($ev.PSObject.Properties['event']) { $name = [string]$ev.event }
+        }
+        if (-not $ts -or $ts.Length -lt 10 -or $ts.Substring(0, 10) -ne $dayStr) { continue }
+        switch ($name) {
+            'alert.fire'   { $alerts++ }
+            'gate.hold'    { $gates++ }
+            'health.burst' { $bursts++ }
+        }
+    }
+    # the engine update flags from state (installed/latest; available = a
+    # different latest present)
+    $engUpd = $null
+    if ($stateObj -and $stateObj.PSObject.Properties['engine']) {
+        $eng = $stateObj.engine
+        if ($eng -and $eng -isnot [string]) {
+            $inst = $null; $lat = $null
+            if ($eng.PSObject.Properties['installed'] -and $eng.installed) { $inst = [string]$eng.installed }
+            if ($eng.PSObject.Properties['latest']    -and $eng.latest)    { $lat = [string]$eng.latest }
+            $engUpd = @{ installed = $inst; latest = $lat; available = [bool]($lat -and ($lat -ne $inst)) }
+        }
+    }
+    $d = @{
+        date         = $dayStr
+        composedAt   = $now.ToString('yyyy-MM-dd HH:mm:ss', $inv)
+        uptimePct    = $upPct
+        gaps         = $gaps
+        decodeAvg    = $decAvg
+        prefillAvg   = $preAvg
+        tokOutM      = $tok
+        energyWh     = $wh
+        energyEur    = $locEur
+        cloudEur     = $cloEur
+        savedEur     = $savEur
+        alerts       = $alerts
+        gates        = $gates
+        bursts       = $bursts
+        engineUpdate = $engUpd
+    }
+    $d.savedLine = Format-DigestSavedLine $d
+    return $d
+}
+function Send-DigestNtfy([string]$title, [string]$body) {
+    # The digest push on the M3 ntfy channel (the SAME topic the alerts use -
+    # empty = local-only). Priority 3 like the alerts; the tag sets the tone
+    # (a daily report, not a siren).
+    if (-not $script:AlertNtfyTopic) { return }
+    try {
+        Invoke-RestMethod -Method Post -Uri ('https://ntfy.sh/' + $script:AlertNtfyTopic) -Body $body -TimeoutSec 5 -Headers @{ Title = $title; Priority = '3'; Tags = 'chart_increasing' } | Out-Null
+    } catch { try { Log-Throttled 'digest-ntfy' $_.Exception.Message } catch { } }
+}
+function Invoke-DigestCheck {
+    # The per-tick driver - called from the ~60 s slow-cadence block (the
+    # worker owns the blocking I/O; the digest is not urgent). Latch
+    # semantics: an EXISTING marker with no in-memory digest RESTORES it (a
+    # respawn never recomposes - and the dashboard line survives); otherwise
+    # the first tick after 00:30 local whose target-day marker is absent
+    # COMPOSES + delivers (marker write first - a failed write defers
+    # everything, no duplicates). The optional $now parameter is the harness
+    # seam (the production call passes nothing).
+    param($now)
+    try {
+        if (-not $now) { $now = Get-Date }
+        $yday = $now.AddDays(-1).Date
+        $marker = Get-DigestMarkerPath $yday
+        if (Test-Path $marker) {
+            if (-not $script:digest) { $script:digest = Read-DigestMarker $marker }
+            return
+        }
+        $gate = $now.Date.AddHours(0).AddMinutes(30)
+        if ($now -lt $gate) { return }   # before 00:30: the day has not settled
+        $rows = Get-DailyAgg
+        $events = Read-DigestEvents $yday
+        $st = Read-DigestState
+        $d = Compose-Digest $rows $events $st $yday $now
+        if (-not (Write-DigestMarker $marker $d)) {
+            Log-Throttled 'digest' 'the marker write failed - delivery deferred (retry next tick)'
+            return
+        }
+        Write-Event 'worker' 'digest.daily' @{ date = [string]$d.date; uptimePct = $d.uptimePct; gaps = $d.gaps; decodeAvg = $d.decodeAvg; prefillAvg = $d.prefillAvg; tokOutM = $d.tokOutM; energyWh = $d.energyWh; energyEur = $d.energyEur; cloudEur = $d.cloudEur; savedEur = $d.savedEur; alerts = $d.alerts; gates = $d.gates; bursts = $d.bursts; message = [string]$d.savedLine } ''
+        Send-DigestNtfy 'Basalt daily digest' ("{0} - see the dashboard daily row." -f [string]$d.savedLine)
+        $script:digest = $d
+        WLog "digest: composed for $($d.date) ($($d.savedLine))"
+    } catch { Log-Throttled 'digest' $_.Exception.Message }
 }
 
 # ---------- main loop ----------
@@ -1474,6 +1749,13 @@ while ($true) {
             # analytics CSV (60 s cache inside the function); rides the snapshots as
             # 'costPower' until the next cycle refreshes it.
             $script:costPowerAgg = Get-CostPowerAgg
+            # Daily digest (quickwins W3 #26, 2026-12-28): compose YESTERDAY's
+            # digest once per day (the first tick after 00:30 local; the
+            # analytics\digest-<yyyyMMdd>.sent marker file is the idempotency
+            # latch AND the restore source - a respawn never recomposes).
+            # Rides the snapshots as 'digest' ($null until the first
+            # composition - the null-until-first-probe contract).
+            Invoke-DigestCheck
         }
 
         if ((Get-Date) -gt $script:dailyAt.AddMinutes(30) -or $null -eq $script:dailyAgg) {
@@ -1508,6 +1790,7 @@ while ($true) {
             gatewayPeers = $script:gatewayPeers           # Wave B S2: $null until the first peer probe
             gatewayAlert = $script:gatewayAlert           # Wave B S5: persistent message, $null = none
             costPower = $script:costPowerAgg              # cost comparison (2026-12-16): today's GPU-energy integration, $null until the first ~60 s cycle
+            digest = $script:digest                       # quickwins W3 #26 (2026-12-28): yesterday's composed digest, $null until the first composition (once daily after 00:30, marker-latched)
             gates = @{ ram = $script:gateRam; vram = $script:gateVram; disk = $script:gateDisk }   # resource gates (2026-12-19): each $null (inactive) or the gate state
             gateAnnounce = $script:gateAnnounce           # the announcement, ONLY on the tick a gate goes active (the burst/alert edge pattern); quickwins W1 #8 damps it (hold + cooldown) - the states/events stay exact
         }

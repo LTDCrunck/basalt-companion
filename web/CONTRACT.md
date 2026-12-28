@@ -150,6 +150,56 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   (as-of dates per row; refresh = edit `modules\cost.ps1`).
 - `seq` monotonically increases; `ts` is host wall time.
 
+### The digest message (quickwins W3 #26, 2026-12-28)
+
+The daily digest does NOT ride the state message (`Get-Wv2State` enumerates the
+state fields explicitly). The worker composes YESTERDAY's digest once per day -
+the first slow-cadence tick after 00:30 local, latched by the marker file
+`analytics\digest-<yyyyMMdd>.sent` (keyed by the target day; its content IS the
+composed digest JSON, so a worker respawn/companion restart restores it instead
+of recomposing). `modules\timers.ps1` (`Push-Wv2Digest`) then posts it as its
+OWN message type, right after each state push - deliberately edge-free (the page
+is stateless and can reload under a live window; the digest re-arrives with the
+next tick instead of being lost until the next composition):
+
+```json
+{ "type": "digest", "digest": null }
+```
+
+```json
+{ "type": "digest", "digest": {
+    "date": "2026-12-27", "composedAt": "2026-12-28 00:30:12",
+    "uptimePct": 96.4, "gaps": 394, "decodeAvg": 241.3, "prefillAvg": 452.8,
+    "tokOutM": 1.42, "energyWh": 880.4, "energyEur": 0.2993,
+    "cloudEur": 54.4, "savedEur": 54.1007,
+    "alerts": 1, "gates": 2, "bursts": 1,
+    "engineUpdate": { "installed": "0.11.0", "latest": "0.12.0", "available": true },
+    "savedLine": "Yesterday: saved EUR 54.1, 394 gaps, 1 alert, 2 gate holds, 1 burst"
+} }
+```
+
+- The page mirrors `digest` into `window.__digest` and renders ONE summary line
+  under the daily row (`#dlDigest`): null fields render `-`, never throw.
+  **`digest` is null until the first composition** (the null-until-first-probe
+  contract - same as `gateway`/`cost`): the page renders the PENDING line
+  ("digest pending - the worker composes it once daily after 00:30").
+- Field semantics: `uptimePct` = the target day's SAMPLED SPAN over 86400 s
+  (the companion's own sampling coverage; 0.1 resolution, capped at 100);
+  `gaps`/`decodeAvg`/`prefillAvg`/`tokOutM`/`energyWh` = the Get-DailyAgg
+  aggregates (the daily CSV); `energyEur`/`cloudEur`/`savedEur` = the per-day
+  money via `modules\cost.ps1` Get-DailyCostRows (the selected hosted model;
+  saved is NEGATIVE on idle days - render it as such); `alerts`/`gates`/`bursts`
+  = yesterday's `alert.fire`/`gate.hold`/`health.burst` event counts from the
+  events.jsonl tail; `engineUpdate` = the state.json engine block (`available`
+  = a different `latest` present). A day without data leaves every data field
+  null (the counts stay honest zeros).
+- The worker's delivery side (not the page): the `digest.daily` event (M5
+  events.jsonl, carrying the same numbers + the one-liner) and an ntfy POST on
+  the M3 topic when set (the quiet-hours decision applies: the ntfy/event keep
+  firing even while the local toast is held). The UI toast
+  (status.ps1) fires ONCE per digest date, quiet-hours held (the W1
+  gateway-transition pattern).
+
 ## Page -> host (commands)
 
 ```js
@@ -221,7 +271,10 @@ Font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI' fallback.
 - Daily row: up to 7 days of `daily[]` as small sparkline-ish bars (gaps) with date
   labels; since 2026-12-16 each cell also carries "spend EUR X" (that day's local GPU
   energy cost) + a green/red "save EUR Y" line (saved vs the selected hosted model),
-  with the cloud equivalent in the cell tooltip.
+  with the cloud equivalent in the cell tooltip. Since quickwins W3 #26 (2026-12-28)
+  the panel carries ONE more line under the row: the daily digest summary from the
+  `{type:'digest'}` message (see above) - null fields render `-`, the pending state
+  renders the italic pending line, never throw.
 - `op != null`: header switches to the op banner (like the classic head's handoff branch).
 - Page must degrade gracefully when `window.chrome` is absent: with `?mock=1` generate a
   realistic synthetic feed (same shapes as above, ~90 synthetic gap events with two

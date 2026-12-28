@@ -41,6 +41,13 @@
 # (or the one-shot mute). The projection itself is unchanged: every $script:
 # field below stays exact regardless (the events + the ntfy POSTs keep firing;
 # a remote alert is for the phone, not the room).
+#
+# Quickwins W3 (2026-12-28): $script:digest - the worker's composed digest for
+# YESTERDAY (once daily after 00:30, marker-latched; $null until the first
+# composition) projected from the snapshot's 'digest' field. The morning toast
+# is a FOURTH Test-NotifyQuiet consumption site below (one per digest date,
+# held during quiet hours - the W1 pattern). timers.ps1 posts the digest to
+# the web dashboard as its own {type:'digest'} message (web\CONTRACT.md).
 
 # ---------- gateway/tailnet display state (Wave A G1; written ONLY by Update-FromSnapshot) ----------
 $script:gatewayState = $null
@@ -54,6 +61,15 @@ $script:gatewayAlert  = $null   # S5: the persistent gateway-alert message ($nul
 # (@{ rows; powerN; wh; coveredHours; avgW }), written ONLY by Update-FromSnapshot.
 # $null until the worker's first ~60 s cycle - the dashboard renders '-' until then.
 $script:costPower = $null
+# Daily digest (quickwins W3 #26, 2026-12-28): the worker's composed digest for
+# YESTERDAY, written ONLY by Update-FromSnapshot ($null until the first
+# composition - the null-until-first-probe contract; the worker composes once
+# daily after 00:30 and latches it with the analytics marker file). The morning
+# toast fires ONCE per digest date - digestToasted is the date tracker, and
+# quiet hours HOLD the edge (the W1 gateway-transition pattern: the tracker
+# advances only when the toast actually fires).
+$script:digest = $null
+$script:digestToasted = ''
 # Resource gates (2026-12-19): $script:gateState - the worker's three gate states
 # (@{ ram; vram; disk }, each cell $null (inactive) or @{ resource; freeAmount;
 # neededAmount; detail; since }), projected from the snapshot's 'gates' field.
@@ -157,6 +173,10 @@ function Update-FromSnapshot($snap) {
         # Same unconditional-assign discipline (a missing key projects $null - the
         # pre-first-cycle window and the legacy-shape tolerance).
         $script:costPower = $snap.costPower
+        # Daily digest (quickwins W3 #26): the same unconditional-assign
+        # discipline - a missing key projects $null (the pre-first-composition
+        # window and the legacy-shape tolerance).
+        $script:digest = $snap.digest
         # Resource gates (2026-12-19): the same unconditional-assign discipline -
         # a missing key projects $null (the pre-first-snapshot window and the
         # legacy-shape tolerance). The gate window reads $script:gateState.
@@ -205,6 +225,23 @@ function Update-FromSnapshot($snap) {
             else {
                 try { Toast 'Load held' ([string]$snap.gateAnnounce) 'Warning' } catch {}
                 try { Show-GateWindow -autoOpen } catch { CLog "gate window auto-open: $($_.Exception.Message)" }
+            }
+        }
+
+        # Daily digest (quickwins W3 #26): ONE morning toast per digest date -
+        # the worker composes it after 00:30; the edge is the digest's DATE
+        # appearing in the projection that the toast has not covered yet.
+        # Quiet hours HOLD it (the W1 gateway-transition pattern: the tracker
+        # advances only when the toast actually fires, so the digest surfaces
+        # after the window). The worker's ntfy POST + digest.daily event keep
+        # firing regardless (a remote digest is for the phone, not the room -
+        # the W1 decision applies to every notification channel).
+        if ($script:digest -and $script:digest.date -and ([string]$script:digest.date -ne $script:digestToasted)) {
+            if (Test-NotifyQuiet) {
+                Log-Throttled 'quiet' 'digest toast held (quiet hours / mute)'
+            } else {
+                try { Toast 'Daily digest' ([string]$script:digest.savedLine) 'Info' } catch {}
+                $script:digestToasted = [string]$script:digest.date
             }
         }
 

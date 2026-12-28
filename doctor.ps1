@@ -6,27 +6,38 @@
 #   (sidecar/overlay/models/TTS presence + optional sidecar liveness - all
 #   PASS/WARN/INFO only: the voice companion is an optional domain like the
 #   gateway, 2026-12-15), the gateway/tailnet checks
-#   (Wave A G5: bind scope, 401/200 probes, token+ACL, tailscale state, startup log)
+#   (Wave A G5: bind scope, 401/200 probes, token+ACL, tailscale state, startup log),
+#   the client-alignment checks (quickwins W3 #29, 2026-12-28: the RUNBOOK
+#   2026-12-09 manual checklist automated - opencode.jsonc + hermes
+#   config.yaml/profiles vs the live alias set; PASS/WARN/INFO only, a client
+#   mismatch is WARN and NEVER takes the exit code to DOWN)
 #   and the WebView2 probe (absorbs test-webview2-probe.ps1 - that script stays for
 #   standalone use).
 # Exit code = health: 0 healthy / 1 degraded (>=1 warning) / 2 down (>=1 failure).
 # The gateway verdict semantics (the plan): gateway-down ALONE is DEGRADED (1), never
 # DOWN (2) - the backend can be green while remote is dead - so every gateway check
-# emits PASS/WARN/INFO only; failures elsewhere stay the DOWN path.
+# emits PASS/WARN/INFO only; failures elsewhere stay the DOWN path. The client
+# checks follow the same discipline (#29: a client mismatch degrades, never downs).
 # Run:  pwsh -NoProfile -STA -File C:\Basalt\companion\doctor.ps1
 #   (-STA: the WebView2 WinForms instantiation check needs an STA thread.)
 # Read-only in spirit: dot-sourcing the real modules may re-commit state.json
 # (Save-State is content-idempotent), keep a .bad copy if state.json is corrupt,
 # and the M12 validators emit their config.reject events by contract. No other
-# writes. The -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB/-GatewayRepoDir parameters
-# exist so the harness (verify-companion-doctor.ps1) can run it against stub trees.
+# writes. The -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB/-GatewayRepoDir/
+# -ClientConfigsDir parameters exist so the harness (verify-companion-doctor.ps1)
+# can run it against stub trees.
 param(
     [string]$Dir = $PSScriptRoot,
     [string]$BasaltDir,
     [string]$StrataLaunchDir,
     [double]$MinDiskGiB = -1,              # -1 = use the M7 guard threshold
-    [string]$GatewayRepoDir                # Wave A G5: the gateway repo (Caddyfile/
-                                           # autostart/verify); default = production path
+    [string]$GatewayRepoDir,              # Wave A G5: the gateway repo (Caddyfile/
+                                          # autostart/verify); default = production path
+    [string]$ClientConfigsDir             # quickwins W3 #29: a virtual parent holding
+                                          # opencode\opencode.jsonc + hermes\config.yaml
+                                          # (+ hermes\profiles\*); default = the real
+                                          # user config locations (the -GatewayRepoDir
+                                          # precedent for harness stub trees)
 )
 $ErrorActionPreference = 'Continue'
 if (-not $BasaltDir) { $BasaltDir = Split-Path -Parent $Dir }
@@ -296,6 +307,182 @@ if (Test-Path $GwStartupLog) {
 # the composite verdict, in the plan's semantics (the exit code already carries it)
 $gwVerdict = if ($gwDown) { 'down' } elseif ($gwIssues -gt 0) { 'degraded' } else { 'working' }
 Doc 'INFO' 'gateway:verdict' "remote access: $gwVerdict - the backend (port 8081) is independent; gateway problems degrade the exit code, they never take it to DOWN"
+
+# ---------- client alignment (quickwins W3 #29, 2026-12-28) ----------
+# The RUNBOOK 2026-12-09 manual checklist ("Other local-LLM clients aligned to
+# the Basalt stack"), automated. Every local-LLM client that talks to the
+# Basalt stack must stay aligned on three points:
+#   (1) its model id resolves to a LIVE alias - a basalt_config.json 'alias'
+#       value or the Strata handoff alias set (the port-8081 invariant: the
+#       pinned model ids keep resolving through a handoff);
+#   (2) its context limit <= the entry's max-context (the server-side cap);
+#   (3) its base_url points at 8081.
+# PASS/WARN/INFO ONLY (the Wave A G5 discipline): a client mismatch is WARN -
+# it degrades the exit code, it NEVER takes it to DOWN (the backend owns DOWN).
+# Zero-dependency parsing: ConvertFrom-Json for opencode.jsonc (pure JSON in
+# practice; a comment-bearing .jsonc degrades to a WARN, never a throw) + a
+# line-scan of the hermes YAML-ish 'model:' block (default/context_length/
+# base_url). The DeepSeek Harness keeps its settings in a leveldb store (no
+# safe file reader) -> a documented stub INFO line. -ClientConfigsDir stubs
+# the whole tree for the harness (the -GatewayRepoDir precedent).
+function Get-ClientProblems([string]$modelId, $ctxLimit, [string]$baseUrl, [hashtable]$aliasCtx, [hashtable]$handoffCtx) {
+    # Pure: returns @(problem strings) for one (model id, context, base_url)
+    # triple - empty when aligned. The context check needs a max-context to
+    # compare against: the alias's basalt_config entry wins, a handoff-only
+    # alias falls back to the handoff --max-ctx; neither -> the check is
+    # skipped (the resolution problem is already reported).
+    $probs = @()
+    $maxCtx = $null
+    if ($modelId) {
+        if ($aliasCtx.ContainsKey($modelId)) { $maxCtx = $aliasCtx[$modelId] }
+        elseif ($handoffCtx -and $handoffCtx.ContainsKey($modelId)) { $maxCtx = $handoffCtx[$modelId] }
+        else { $probs += ("'$modelId' is not a live alias (basalt_config.json aliases + the Strata handoff alias set)") }
+    }
+    if ($null -ne $ctxLimit -and $null -ne $maxCtx -and [double]$ctxLimit -gt [double]$maxCtx) {
+        $probs += ("context limit {0} exceeds the entry max-context {1}" -f $ctxLimit, $maxCtx)
+    }
+    if ($baseUrl -and $baseUrl -notmatch ':8081(/|$)') {
+        $probs += "base_url '$baseUrl' does not point at port 8081"
+    }
+    return $probs
+}
+function Get-HermesModelBlock([string]$path) {
+    # Zero-dependency YAML-ish parse of the top-level 'model:' block (the keys
+    # the RUNBOOK checklist names). Returns @{ default; contextLength; baseUrl }
+    # ($null per absent key); $null when the file is unreadable or carries no
+    # model block. Line-scan only - no YAML library.
+    try { $lines = @(Get-Content $path -ErrorAction Stop) } catch { return $null }
+    $inBlock = $false
+    $def = $null; $ctx = $null; $url = $null
+    foreach ($ln in $lines) {
+        if (-not $inBlock) {
+            if ($ln -match '^model:\s*(#.*)?$') { $inBlock = $true }
+            continue
+        }
+        if ($ln -match '^\S') { break }              # a dedent ends the block
+        if (-not $ln.Trim()) { continue }
+        if ($ln -match '^\s+default:\s*(.+?)\s*$') {
+            $v = $Matches[1].Trim().Trim([char]39).Trim([char]34)
+            if ($v) { $def = $v }
+        } elseif ($ln -match '^\s+context_length:\s*(.+?)\s*$') {
+            $n = 0.0
+            if ([double]::TryParse($Matches[1].Trim(), [ref]$n)) { $ctx = $n }
+        } elseif ($ln -match '^\s+base_url:\s*(.+?)\s*$') {
+            $v = $Matches[1].Trim().Trim([char]39).Trim([char]34)
+            if ($v) { $url = $v }
+        }
+    }
+    if (-not $inBlock) { return $null }
+    return @{ default = $def; contextLength = $ctx; baseUrl = $url }
+}
+# (a) the live alias set + the per-alias max-context map
+$aliasCtx = @{}
+if ($cj -and $cj.PSObject.Properties['models']) {
+    foreach ($m in @($cj.models)) {
+        if ($m -and $m.PSObject.Properties['alias'] -and $m.alias) {
+            $mc = $null
+            if ($m.PSObject.Properties['max-context'] -and $null -ne $m.'max-context') { try { $mc = [double]$m.'max-context' } catch { } }
+            $aliasCtx[[string]$m.alias] = $mc
+        }
+    }
+}
+$handoffCtx = @{}
+$hoCfgPath = Join-Path $StrataLaunchDir "$profStem-handoff.json"
+if (Test-Path $hoCfgPath) {
+    try {
+        $hoj = Get-Content $hoCfgPath -Raw | ConvertFrom-Json
+        if ($hoj -and $hoj.PSObject.Properties['aliases']) {
+            foreach ($a in @($hoj.aliases)) { if ($a) { $handoffCtx[[string]$a] = $null } }
+        }
+        # the --max-ctx value from the args array (the context source for
+        # handoff-only aliases; zero-dependency array scan)
+        $hctx = $null
+        if ($hoj -and $hoj.PSObject.Properties['args']) {
+            $hoArgs = @($hoj.args)
+            for ($i = 0; $i -lt $hoArgs.Count - 1; $i++) {
+                if ([string]$hoArgs[$i] -eq '--max-ctx') { try { $hctx = [double]$hoArgs[$i + 1] } catch { }; break }
+            }
+        }
+        foreach ($k in @($handoffCtx.Keys)) { $handoffCtx[$k] = $hctx }
+    } catch { }
+}
+# (b) opencode.jsonc - the basalt provider only (the strata provider is the
+#     backup route, not the aligned surface)
+$ocPath = if ($ClientConfigsDir) { Join-Path $ClientConfigsDir 'opencode\opencode.jsonc' } else { Join-Path $env:USERPROFILE '.config\opencode\opencode.jsonc' }
+if (-not (Test-Path $ocPath)) {
+    Doc 'INFO' 'client:opencode' "not present ($ocPath) - skipped"
+} else {
+    $ocj = $null
+    try { $ocj = Get-Content $ocPath -Raw | ConvertFrom-Json } catch { }
+    if (-not $ocj -or -not $ocj.PSObject.Properties['providers'] -or -not $ocj.providers.PSObject.Properties['basalt']) {
+        Doc 'WARN' 'client:opencode' 'providers.basalt missing or the file does not parse as JSON (a comment-bearing .jsonc? check manually)'
+    } else {
+        $ocProbs = @()
+        $ocBase = $null
+        $bp = $ocj.providers.basalt
+        if ($bp.PSObject.Properties['settings'] -and $bp.settings.PSObject.Properties['baseURL']) { $ocBase = [string]$bp.settings.baseURL }
+        $ocModelN = 0
+        if ($bp.PSObject.Properties['models']) {
+            foreach ($mk in $bp.models.PSObject.Properties) {
+                $mv = $mk.Value
+                if (-not $mv) { continue }
+                $mid = $null; $mctx = $null
+                if ($mv.PSObject.Properties['modelID'] -and $mv.modelID) { $mid = [string]$mv.modelID }
+                if ($mv.PSObject.Properties['limit'] -and $mv.limit.PSObject.Properties['context'] -and $null -ne $mv.limit.context) {
+                    try { $mctx = [double]$mv.limit.context } catch { }
+                }
+                $ocModelN++
+                foreach ($p in (Get-ClientProblems $mid $mctx $ocBase $aliasCtx $handoffCtx)) { $ocProbs += "'$($mk.Name)': $p" }
+            }
+        }
+        if ($ocProbs.Count -eq 0) {
+            Doc 'PASS' 'client:opencode' "basalt provider aligned ($ocModelN model ids resolve, contexts within max-context, base_url on 8081)"
+        } else {
+            Doc 'WARN' 'client:opencode' "$($ocProbs -join '; ')"
+        }
+    }
+}
+# (c) hermes - the default config.yaml + every profile (RUNBOOK: the main
+#     config + profiles coder/ops/researcher/reviewer/writer)
+$hermesDir = if ($ClientConfigsDir) { Join-Path $ClientConfigsDir 'hermes' } else { Join-Path $env:LOCALAPPDATA 'hermes' }
+function Report-HermesClient([string]$label, [string]$path) {
+    if (-not (Test-Path $path)) { Doc 'INFO' "client:hermes$label" "not present ($path) - skipped"; return }
+    $blk = Get-HermesModelBlock $path
+    if (-not $blk) { Doc 'INFO' "client:hermes$label" 'no model: block - skipped'; return }
+    $probs = @(Get-ClientProblems ([string]$blk.default) $blk.contextLength ([string]$blk.baseUrl) $aliasCtx $handoffCtx)
+    if ($probs.Count -eq 0) {
+        Doc 'PASS' "client:hermes$label" "aligned (default '$($blk.default)', context $($blk.contextLength), base_url on 8081)"
+    } else {
+        Doc 'WARN' "client:hermes$label" "$($probs -join '; ')"
+    }
+}
+Report-HermesClient '' (Join-Path $hermesDir 'config.yaml')
+$hermesProfDir = Join-Path $hermesDir 'profiles'
+$profPaths = @()
+if (Test-Path $hermesProfDir) {
+    foreach ($pd in @(Get-ChildItem $hermesProfDir -Directory -ErrorAction SilentlyContinue)) {
+        $pf = Join-Path $pd.FullName 'config.yaml'
+        if (Test-Path $pf) { $profPaths += ,@($pd.Name, $pf) }
+        else { $profPaths += ,@($pd.Name, $null) }
+    }
+    # a flat profiles\*.yaml layout also counts (the task names it; the live
+    # tree uses profiles\<name>\config.yaml - both scan costs nothing)
+    foreach ($yf in @(Get-ChildItem $hermesProfDir -Filter '*.yaml' -File -ErrorAction SilentlyContinue)) {
+        $profPaths += ,@($yf.BaseName, $yf.FullName)
+    }
+}
+if ($profPaths.Count -eq 0) { Doc 'INFO' 'client:hermes:profiles' 'no profiles found - skipped' }
+foreach ($pp in $profPaths) {
+    if ($pp[1]) { Report-HermesClient ":profile:$($pp[0])" $pp[1] }
+    else { Doc 'INFO' "client:hermes:profile:$($pp[0])" 'no config.yaml - skipped' }
+}
+# (d) DeepSeek Harness - the documented stub (leveldb store, no safe reader)
+$dsData = Join-Path $env:APPDATA '@deepseek-ai\dsh-desktop'
+if (Test-Path $dsData) {
+    Doc 'INFO' 'client:deepseek' "leveldb store ($dsData) - check manually: custom provider http://127.0.0.1:8081/v1 (OpenAI-compatible), model id Qwen4-35B-A3B, contextWindow 524288 (no reader yet - documented stub)"
+} else {
+    Doc 'INFO' 'client:deepseek' 'not installed on this tree - check manually when present (leveldb store: custom provider http://127.0.0.1:8081/v1, model id Qwen4-35B-A3B, contextWindow 524288)'
+}
 
 # ---------- voice companion (sidecar + overlay + models, 2026-12-15) ----------
 # The voice companion is its own failure domain (like the gateway): every check

@@ -120,6 +120,10 @@ canvas.cv{width:100%;height:72px;display:block;cursor:crosshair}
 .dv.pos{color:var(--green)}
 .dv.neg{color:var(--red)}
 .dc.today .dd,.dc.today .dn{color:var(--text)}
+/* daily digest line (quickwins W3 #26): the worker's composed summary for
+   yesterday - one muted line under the daily row; '-' per null field. */
+.dld{margin-top:7px;font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dld.pending{font-style:italic}
 
 @media (max-width:760px){
   .grid{grid-template-columns:1fr}
@@ -212,6 +216,7 @@ canvas.cv{width:100%;height:72px;display:block;cursor:crosshair}
 <div class="panel dlp">
   <div class="dlh">DAILY - LAST 7 DAYS</div>
   <div id="dlRow" class="dlr"></div>
+  <div class="dld pending" id="dlDigest"></div>
 </div>
 
 <script>
@@ -572,6 +577,35 @@ function renderDaily(S){
     row.appendChild(el);
   }
 }
+/* ============ daily digest (quickwins W3 #26) ============ */
+/* The worker composes YESTERDAY's digest once daily after 00:30 (marker-latched,
+   survives restarts) and it arrives as its OWN message type ({type:'digest'} -
+   the state push enumerates its fields explicitly; web\CONTRACT.md). null =
+   pending before the first composition: render the pending line, never throw.
+   Every field may individually be null (a day without data) -> '-' per field. */
+function renderDigest(){
+  var el=$('dlDigest'); if(!el) return;
+  var g=window.__digest||null;
+  if(!g){
+    el.className='dld pending';
+    el.textContent='yesterday: digest pending - the worker composes it once daily after 00:30';
+    return;
+  }
+  var b=['yesterday '+(g.date||'?')];
+  b.push('uptime '+(g.uptimePct!=null?(+g.uptimePct).toFixed(1)+'%':'-'));
+  b.push('gaps '+(g.gaps!=null?g.gaps:'-'));
+  if(g.decodeAvg!=null) b.push('decode '+g.decodeAvg+' t/s');
+  if(g.prefillAvg!=null) b.push('prefill '+g.prefillAvg+' t/s');
+  if(g.tokOutM!=null) b.push(g.tokOutM+'M tokens');
+  if(g.energyWh!=null) b.push('GPU '+(+g.energyWh).toFixed(0)+' Wh'+(g.energyEur!=null?' ('+eur(g.energyEur)+')':''));
+  if(g.savedEur!=null) b.push('saved '+eur(g.savedEur)+(g.cloudEur!=null?' vs cloud '+eur(g.cloudEur):' vs cloud -'));
+  b.push('alerts '+(g.alerts!=null?g.alerts:'-'));
+  b.push('gates '+(g.gates!=null?g.gates:'-'));
+  if(g.bursts!=null&&g.bursts>0) b.push('bursts '+g.bursts);
+  if(g.engineUpdate&&g.engineUpdate.latest) b.push('engine '+g.engineUpdate.latest+(g.engineUpdate.available?' available':''));
+  el.className='dld';
+  el.textContent=b.join('  \u00b7  ');
+}
 function renderCounts(S){
   var ct=(S&&S.counts)||{};
   $('tlCounts').innerHTML='decode-gap warnings today: <strong>'+(ct.gapToday!=null?ct.gapToday:'-')+
@@ -745,16 +779,18 @@ $('costModel').addEventListener('change',function(){
 
 /* ============ state plumbing ============ */
 window.__S=null;
+window.__digest=null;
 function renderAll(){
   var S=window.__S;
-  renderHead(S); renderCounts(S); renderDaily(S); renderGateway(S); renderGatewayExtras(S); renderCost(S);
+  renderHead(S); renderCounts(S); renderDaily(S); renderDigest(); renderGateway(S); renderGatewayExtras(S); renderCost(S);
   charts.forEach(drawChart);
   drawTimeline();
 }
 if(WV && !MOCK){
   WV.addEventListener('message',function(e){
-    var s=e.data; if(!s||s.type!=='state') return;
-    window.__S=s; renderAll();
+    var s=e.data; if(!s) return;
+    if(s.type==='state'){ window.__S=s; renderAll(); }
+    else if(s.type==='digest'){ window.__digest=(s.digest||null); renderDigest(); }
   });
   cmd('refresh');
 }
@@ -885,6 +921,27 @@ if(MOCK){
   if(QS.get('ga')==='pending'){ MS.gatewayAccess=null; MS.gatewayPeers=null; MS.remoteWanted=true; }
   if(QS.get('op')) { MS.opInfo.remoteSplit={total:1,remote:null,remoteToday:36}; }
   window.__S=MS; renderAll();
+  /* daily digest (quickwins W3 #26): a realistic synthetic block - the same
+     fields the worker composes; ?digest=pending shows the pre-first-
+     composition state. The mock arrives via window.__digest exactly like the
+     {type:'digest'} host message does. */
+  var yd=new Date(); yd.setDate(yd.getDate()-1);
+  window.__digest={date:yd.getFullYear()+'-'+('0'+(yd.getMonth()+1)).slice(-2)+'-'+('0'+yd.getDate()).slice(-2),
+    composedAt:vts(), uptimePct:96.4, gaps:394, decodeAvg:241.3, prefillAvg:452.8,
+    tokOutM:1.42, energyWh:880.4, energyEur:0.2993, cloudEur:54.4, savedEur:54.1007,
+    alerts:1, gates:2, bursts:1,
+    engineUpdate:{installed:'0.11.0', latest:'0.12.0', available:true},
+    savedLine:'Yesterday: saved EUR 54.1, 394 gaps, 1 alert, 2 gate holds, 1 burst'};
+  if(QS.get('digest')==='pending') window.__digest=null;
+  if(QS.get('digest')==='nulls'&&window.__digest){
+    /* the null-field tolerance branch: a data-less day leaves every data
+       field null - the renderer must show '-' per field, never throw. */
+    window.__digest.uptimePct=null; window.__digest.gaps=null; window.__digest.decodeAvg=null;
+    window.__digest.prefillAvg=null; window.__digest.tokOutM=null; window.__digest.energyWh=null;
+    window.__digest.energyEur=null; window.__digest.savedEur=null; window.__digest.cloudEur=null;
+    window.__digest.alerts=null; window.__digest.gates=null; window.__digest.engineUpdate=null;
+  }
+  renderDigest();
   if(QS.get('hx')){ charts[0].mx=+QS.get('hx'); charts[0].my=40; drawChart(charts[0]); }
   if(QS.get('tx')) tlHover(+QS.get('tx'), +(QS.get('ty')||30));
   setInterval(function(){ mockTick(MS); renderAll(); },1000);

@@ -19,6 +19,15 @@
 #   E) structured event log (M5): every events.jsonl line parses; worker.start/stop,
 #      health transitions and burst episodes recorded; the M3 alert engine's contract
 #      (sustain gates, one-fire-per-episode, re-alert window, op suppression).
+#   F) daily digest (quickwins W3 #26, 2026-12-28): the Get-DailyAgg digest
+#      extensions (firstTs/lastTs/prefillAvg) on a fixture day; the PURE
+#      Compose-Digest goldens (uptime/gaps/energy/saved EUR exact for a
+#      fixture day, the one-liner variants incl. all-quiet + null fields);
+#      the Invoke-DigestCheck end-to-end (the marker file latches the
+#      composition - a second run is a no-op, a cleared in-memory digest
+#      restores from the marker, the ntfy stub count + the digest.daily event
+#      pinned) and the UI consumption (status.ps1 projection + the once-per-
+#      date morning toast edge, quiet-hours held).
 # Fixtures are verbatim recordings; the __TODAY__/__YESTERDAY__ tokens are the only
 # non-verbatim part (dates are re-based at runtime so the harness stays green on any
 # day). If an engine update changes a log format, the matching check fails HERE first.
@@ -343,6 +352,197 @@ $tr = @($evs | Where-Object { [string]$_.event -eq 'health.transition' })
 Check (@($tr | Where-Object { $_.detail.from -and $_.detail.to }).Count -ge 1) 'transition events carry from/to'
 $bu = @($evs | Where-Object { [string]$_.event -eq 'health.burst' })
 Check (@($bu | Where-Object { $_.detail.gaps10 -ge 5 }).Count -ge 1) 'burst events carry the gap count'
+
+# ============================================================================
+Write-Host ''
+Write-Host 'Section F: daily digest (quickwins W3 #26) - goldens + marker latch + the UI edge'
+# ---- F1: the Get-DailyAgg digest extensions on a fixture day ----
+# A 4-row fixture day (10 s cadence, 06:00 start): decode 100/200/300/(empty),
+# prefill 400/500/600/(empty), gap_today cumulative 2/4/6/7, gpu_power_w
+# 100/110/120/130. Goldens: decodeAvg 200.0, prefillAvg 500.0, gaps 7,
+# energyWh = (100+110+120)*10/3600 = 0.92, tokOutM = (100+200)*10/1e6 = 0.003,
+# firstTs/lastTs span 30 s.
+$invF = [System.Globalization.CultureInfo]::InvariantCulture
+$ydayF = (Get-Date).AddDays(-1).Date
+$yFileF = Join-Path $AnalyticsDir ('basalt-samples-' + $ydayF.ToString('yyyyMMdd') + '.csv')
+$baseF = $ydayF.AddHours(6)
+$csvLF = New-Object System.Collections.Generic.List[string]
+$csvLF.Add('ts,mode,model,decode_tps,prefill_tps,acc_pct,hit_pct,ram_used_gib,ram_total_gib,vram_used_gib,vram_total_gib,gpu_pct,gap_today,gpu_temp_c,gpu_power_w')
+$decF = @(100, 200, 300, ''); $preF = @(400, 500, 600, ''); $gapF = @(2, 4, 6, 7); $pwF = @(100, 110, 120, 130)
+for ($i = 0; $i -lt 4; $i++) {
+    $tsF = $baseF.AddSeconds($i * 10).ToString('yyyy-MM-dd HH:mm:ss', $invF)
+    $csvLF.Add("$tsF,basalt,M-fixture,$($decF[$i]),$($preF[$i]),66,71,40,64,10,16,20,$($gapF[$i]),55,$($pwF[$i])")
+}
+Set-Content -Path $yFileF -Value ($csvLF -join "`r`n") -Encoding UTF8
+$rowsF = @(Get-DailyAgg)
+$yrowF = $rowsF | Where-Object { $_.date -eq $ydayF.ToString('yyyy-MM-dd') } | Select-Object -First 1
+Check ($null -ne $yrowF) 'the fixture day is found among the daily aggregates'
+Check ($yrowF.gaps -eq 7) 'gaps = the last gap_today cell (7)'
+Check ($yrowF.decodeAvg -eq 200.0) 'decodeAvg = the mean of the non-empty decode cells (200.0)'
+Check ($yrowF.prefillAvg -eq 500.0) 'prefillAvg = the mean of the non-empty prefill cells (500.0) - the W3 digest extension'
+Check ([math]::Abs($yrowF.energyWh - 0.92) -lt 1e-9) 'energyWh integrates the fixture power cells (0.92 Wh)'
+Check ([math]::Abs($yrowF.tokOutM - 0.003) -lt 1e-9) 'tokOutM = the decode-interval integral (0.003M)'
+Check (($yrowF.lastTs - $yrowF.firstTs) -eq 30) 'firstTs/lastTs bracket the fixture day (30 s span) - the W3 digest extension'
+# ---- F2: the PURE Compose-Digest goldens ----
+$dRowsF = @(
+    @{ date = '2026-12-27'; gaps = 7; decodeAvg = 200.0; prefillAvg = 500.0; energyWh = 500.0; tokOutM = 1.5; firstTs = 1766800000; lastTs = 1766843200 }
+    @{ date = '2026-12-28'; gaps = 3; decodeAvg = 210.0; prefillAvg = $null; energyWh = $null; tokOutM = $null; firstTs = $null; lastTs = $null }
+)
+$dEventsF = @(
+    [PSCustomObject]@{ ts = '2026-12-27 08:00:00'; event = 'alert.fire' }
+    [PSCustomObject]@{ ts = '2026-12-27 20:00:00'; event = 'alert.fire' }
+    [PSCustomObject]@{ ts = '2026-12-27 12:00:00'; event = 'gate.hold' }
+    [PSCustomObject]@{ ts = '2026-12-27 13:00:00'; event = 'health.burst' }
+    [PSCustomObject]@{ ts = '2026-12-28 01:00:00'; event = 'alert.fire' }   # today - excluded
+    [PSCustomObject]@{ ts = '2026-12-26 23:00:00'; event = 'gate.hold' }    # day-before - excluded
+)
+$dStateF = [PSCustomObject]@{ engine = [PSCustomObject]@{ installed = '0.11.0'; latest = '0.12.0'; notified = '0.12.0' } }
+$dF = Compose-Digest $dRowsF $dEventsF $dStateF ([datetime]'2026-12-27') ([datetime]'2026-12-28 00:30:12')
+Check ($dF.date -eq '2026-12-27' -and $dF.composedAt -eq '2026-12-28 00:30:12') 'the digest keys the target day + the composition time'
+Check ($dF.uptimePct -eq 50.0) 'uptimePct = the sampled span over 86400 s (43200 s -> 50.0)'
+Check ($dF.gaps -eq 7 -and $dF.decodeAvg -eq 200.0 -and $dF.prefillAvg -eq 500.0) 'the aggregate fields project verbatim (gaps/decode/prefill)'
+Check ($dF.energyWh -eq 500.0 -and $dF.tokOutM -eq 1.5) 'the energy + token fields project verbatim'
+# the EUR via the EXISTING pure composition (Get-CostSettings defaults + Get-DailyCostRows):
+# local = 500/1000*0.34 = 0.17; cloud = (1.5/0.15)*6.4*0.85 = 54.4; saved = 54.23
+Check ($dF.energyEur -eq 0.17) 'energyEur = 500 Wh at the default 0.34 EUR/kWh tariff (0.17)'
+Check ($dF.cloudEur -eq 54.4) 'cloudEur = the completion tokens scaled to total volume at the default model rates (54.4)'
+Check ($dF.savedEur -eq 54.23) 'savedEur = cloud - local (54.23)'
+Check ($dF.alerts -eq 2 -and $dF.gates -eq 1 -and $dF.bursts -eq 1) 'the episode counts read ONLY the target day (2 alerts / 1 gate / 1 burst)'
+Check ($dF.engineUpdate.installed -eq '0.11.0' -and $dF.engineUpdate.latest -eq '0.12.0' -and $dF.engineUpdate.available) 'the engine update flags come from state.json (0.12.0 available)'
+Check ($dF.savedLine -eq 'Yesterday: saved EUR 54.23, 7 gaps, 2 alerts, 1 gate hold, 1 burst') 'the one-liner golden (incidents pluralized)'
+# the all-quiet + null-fields variants
+$dQuietF = Compose-Digest @() @() $null ([datetime]'2026-12-27') ([datetime]'2026-12-28 00:30:00')
+Check ($dQuietF.savedLine -eq 'Yesterday: saved -, gaps -, all quiet') 'a data-less day degrades the one-liner to dashes + all quiet'
+Check ($null -eq $dQuietF.gaps -and $null -eq $dQuietF.uptimePct -and $null -eq $dQuietF.savedEur -and $dQuietF.alerts -eq 0) 'null data fields stay null; the counts are honest zeros'
+$dPlF = Compose-Digest @(@{ date = '2026-12-27'; gaps = 0 }) @(
+    [PSCustomObject]@{ ts = '2026-12-27 01:00:00'; event = 'alert.fire' }
+    [PSCustomObject]@{ ts = '2026-12-27 02:00:00'; event = 'alert.fire' }
+    [PSCustomObject]@{ ts = '2026-12-27 03:00:00'; event = 'gate.hold' }
+) $null ([datetime]'2026-12-27') ([datetime]'2026-12-28 00:30:00')
+Check ($dPlF.savedLine -eq 'Yesterday: saved -, 0 gaps, 2 alerts, 1 gate hold') 'a zero gap count stays a count; the incident tail lists the non-zero events'
+# ---- F3: the Invoke-DigestCheck end-to-end (marker latch + ntfy + event) ----
+# the ntfy stub (the test-notify-policy pattern: a function beats the cmdlet for
+# every caller in this scope - Send-DigestNtfy counts here). Section E already
+# ran (its AlertNtfyTopic is '' -> Send-AlertNtfy never POSTed), so the stub
+# cannot perturb it.
+$script:NtfyStubCalls = 0; $script:NtfyStubLastUri = $null; $script:NtfyStubLastTitle = $null; $script:NtfyStubLastBody = $null
+function Invoke-RestMethod {
+    param($Method, $Uri, $Body, $TimeoutSec, $Headers)
+    $script:NtfyStubCalls++
+    $script:NtfyStubLastUri = [string]$Uri
+    $script:NtfyStubLastTitle = $(if ($Headers) { [string]$Headers.Title } else { $null })
+    $script:NtfyStubLastBody = [string]$Body
+    return $null
+}
+$script:AlertNtfyTopic = 'w3-ntfy-test'
+# the events-tail fixtures: yesterday-dated episode events (the date filter is
+# the ts prefix) + a today-dated alert that must NOT count. Section E's own
+# alert.fire events are today-dated and stay excluded. NB each element is
+# PARENTHESIZED: the comma operator binds tighter than + (a known PowerShell
+# precedence trap - @('a' + $v, 'b') collapses to ONE concatenated string),
+# so an unparenthesized element chain would append one unparseable line.
+$evFileF = Join-Path $Dir 'events.jsonl'
+$evYdayF = $ydayF.ToString('yyyy-MM-dd')
+$todayF = (Get-Date).ToString('yyyy-MM-dd')
+@(
+    ('{"ts":"' + $evYdayF + ' 08:00:00","seq":900,"pid":1,"source":"worker","event":"alert.fire","corr":"","detail":{"level":"red"}}'),
+    ('{"ts":"' + $evYdayF + ' 20:00:00","seq":901,"pid":1,"source":"worker","event":"alert.fire","corr":"","detail":{"level":"yellow"}}'),
+    ('{"ts":"' + $evYdayF + ' 12:00:00","seq":902,"pid":1,"source":"worker","event":"gate.hold","corr":"","detail":{"resource":"vram"}}'),
+    ('{"ts":"' + $evYdayF + ' 13:00:00","seq":903,"pid":1,"source":"worker","event":"health.burst","corr":"","detail":{"gaps10":5}}'),
+    ('{"ts":"' + $todayF + ' 01:00:00","seq":904,"pid":1,"source":"worker","event":"alert.fire","corr":"","detail":{"level":"red"}}')
+) | Add-Content -Path $evFileF -Encoding UTF8
+# the state.json fixture (the engine update flags) - Read-DigestState reads the raw file
+@{ engine = [PSCustomObject]@{ installed = '0.11.0'; latest = '0.12.0'; notified = $null } } |
+    ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $Dir 'state.json') -Encoding UTF8
+$markerF = Join-Path $AnalyticsDir ('digest-' + $ydayF.ToString('yyyyMMdd') + '.sent')
+Check (-not (Test-Path $markerF)) 'no marker before the first composition'
+$fakeNowF = (Get-Date).Date.AddMinutes(31)   # deterministic: past the 00:30 gate on any day
+$evDigestBefore = @(@(Get-Content $evFileF) | Where-Object { $_ -match 'digest\.daily' }).Count
+Invoke-DigestCheck $fakeNowF
+Check (Test-Path $markerF) 'the marker file latches the composition (analytics\digest-<yday>.sent)'
+Check ($null -ne $script:digest -and $script:digest.date -eq $evYdayF) 'the digest is composed for yesterday + rides $script:digest'
+Check ($script:digest.gaps -eq 7) 'the digest carries the fixture day gaps (7)'
+Check ([math]::Abs($script:digest.energyWh - 0.92) -lt 1e-9) 'the digest carries the fixture energy (0.92 Wh)'
+Check ($script:digest.alerts -ge 2 -and $script:digest.gates -ge 1 -and $script:digest.bursts -ge 1) 'the digest counts the yesterday events from the events tail'
+Check ($null -ne $script:digest.engineUpdate -and $script:digest.engineUpdate.available) 'the digest reads the engine update flags from state.json'
+Check ($script:digest.savedLine -like 'Yesterday: saved EUR 0.11, 7 gaps,*') 'the digest one-liner carries the composed EUR + gaps (0.92 Wh / 0.003M tokens -> EUR 0.11 saved)'
+Check ($script:NtfyStubCalls -eq 1) 'the ntfy POST fired exactly once (the stub count is the contract)'
+Check ($script:NtfyStubLastTitle -eq 'Basalt daily digest' -and $script:NtfyStubLastUri -eq 'https://ntfy.sh/w3-ntfy-test') 'the ntfy post carries the digest title + the M3 topic'
+Check ($script:NtfyStubLastBody -like 'Yesterday: saved EUR 0.11, 7 gaps,*') 'the ntfy body carries the one-liner'
+Check ((@(@(Get-Content $evFileF) | Where-Object { $_ -match 'digest\.daily' }).Count) -eq ($evDigestBefore + 1)) 'the digest.daily event recorded exactly once'
+# idempotence: the marker makes a second run a no-op
+Invoke-DigestCheck $fakeNowF
+Check ($script:NtfyStubCalls -eq 1) 'a second run is a no-op - no second ntfy POST (the marker latch)'
+Check ((@(@(Get-Content $evFileF) | Where-Object { $_ -match 'digest\.daily' }).Count) -eq ($evDigestBefore + 1)) '...and no second digest.daily event'
+# the restore path: a cleared in-memory digest (worker respawn / companion restart)
+# is restored from the marker - WITHOUT re-delivering
+$script:digest = $null
+Invoke-DigestCheck $fakeNowF
+Check ($null -ne $script:digest -and $script:digest.date -eq $evYdayF) 'the marker content restores the digest after an in-memory reset (the cross-restart latch)'
+Check ($script:NtfyStubCalls -eq 1) 'the restore re-delivers nothing (no duplicate ntfy)'
+Check ((@(@(Get-Content $evFileF) | Where-Object { $_ -match 'digest\.daily' }).Count) -eq ($evDigestBefore + 1)) '...and no duplicate digest.daily event'
+# the 00:30 gate: a now BEFORE 00:30 on a marker-less day composes nothing
+# (now = yesterday 00:29 -> the target is the DAY-BEFORE-YESTERDAY, whose
+# marker does not exist; the gate holds the composition)
+$marker2F = Join-Path $AnalyticsDir ('digest-' + $ydayF.AddDays(-1).ToString('yyyyMMdd') + '.sent')
+Invoke-DigestCheck ([datetime]$ydayF.AddMinutes(29))
+Check (-not (Test-Path $marker2F)) 'before 00:30 the composition waits (the day has not settled)'
+# ---- F4: the UI consumption (status.ps1) - projection + the once-per-date edge ----
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$StateFile = Join-Path $TestRoot 'state.json'
+$FnSeedFile = Join-Path $TestRoot 'fn-local-sha.txt'
+. "$ModDir\logging.ps1"
+. "$ModDir\state.ps1"
+. "$ModDir\notify.ps1"
+. "$ModDir\status.ps1"
+$script:NotifyMuteMarker = Join-Path $TestRoot 'mute-until.marker'
+# stubs: the real Toast/Show-GateWindow live in tray.ps1/gate-window.ps1 (never
+# dot-sourced here - the count is the contract); the mute marker back to the test root
+$script:ToastCalls = 0; $script:ToastTitles = @(); $script:ToastTexts = @()
+function Toast([string]$title, [string]$text, [string]$kind = 'Info') { $script:ToastCalls++; $script:ToastTitles += $title; $script:ToastTexts += $text }
+function Show-GateWindow { param([switch]$autoOpen) }
+function New-DigestSnap($digest) {
+    return @{ type = 'snap'; seq = 1; ts = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        statusOk = $true; statusRaw = $null; modeDetected = $null
+        samples = @(); gapToday = 0; ramToday = 0; gapEvents = @(); ramEvents = @()
+        liveRate = $null; lastDone = $null; expertHit = $null; machineFb = $null; thermal = $null
+        engineLog = $null; daily = @()
+        gateway = $null; gatewayAccess = $null; gatewayPeers = $null; gatewayAlert = $null; costPower = $null; digest = $digest
+        gates = @{ ram = $null; vram = $null; disk = $null }
+        serveTreeCount = 0; launcherCount = 0
+        health = 'green'; healthWhy = ''; burst = $null; alert = $null; gateAnnounce = $null }
+}
+$dgFixF = @{ date = '2026-12-27'; savedLine = 'Yesterday: saved EUR 54.23, 7 gaps, all quiet' }
+$script:digestToasted = ''
+$script:state.notifications.quietHours.enabled = $false
+Update-FromSnapshot (New-DigestSnap $dgFixF)
+Check ($script:ToastCalls -eq 1 -and $script:ToastTitles[0] -eq 'Daily digest') 'a new digest date toasts exactly once (the morning edge)'
+Check ($script:ToastTexts[0] -eq 'Yesterday: saved EUR 54.23, 7 gaps, all quiet') 'the toast carries the digest one-liner verbatim'
+Update-FromSnapshot (New-DigestSnap $dgFixF)
+Check ($script:ToastCalls -eq 1) 'the same digest date does not re-toast (the date tracker)'
+# quiet hours HOLD the edge (the tracker advances only when the toast fires -
+# the W1 gateway-transition pattern; constructed to cover now at any wall clock)
+$script:ToastCalls = 0; $script:ToastTitles = @(); $script:ToastTexts = @(); $script:digestToasted = ''
+$qNowF = Get-Date
+if ($qNowF.TimeOfDay -lt [timespan]::FromHours(12)) {
+    $script:state.notifications.quietHours.start = '22:00'
+    $script:state.notifications.quietHours.end = $qNowF.AddHours(1).ToString('HH:mm', $invF)
+} else {
+    $script:state.notifications.quietHours.start = $qNowF.AddHours(-1).ToString('HH:mm', $invF)
+    $script:state.notifications.quietHours.end = '08:00'
+}
+$script:state.notifications.quietHours.enabled = $true
+Check (Test-NotifyQuiet) 'the constructed window covers now -> Test-NotifyQuiet true'
+Update-FromSnapshot (New-DigestSnap $dgFixF)
+Check ($script:ToastCalls -eq 0 -and $script:digestToasted -eq '') 'quiet hours hold the digest edge (the tracker does not advance)'
+$script:state.notifications.quietHours.enabled = $false
+Update-FromSnapshot (New-DigestSnap $dgFixF)
+Check ($script:ToastCalls -eq 1 -and $script:digestToasted -eq '2026-12-27') 'loud again: the held digest surfaces (the tracker advances)'
+# the pending contract: a snapshot without a digest projects $null + toasts nothing
+$script:ToastCalls = 0; $script:ToastTitles = @(); $script:ToastTexts = @(); $script:digestToasted = ''
+Update-FromSnapshot (New-DigestSnap $null)
+Check ($null -eq $script:digest -and $script:ToastCalls -eq 0) 'a null digest projects null + toasts nothing (the pending contract)'
 
 # ============================================================================
 Write-Host ''

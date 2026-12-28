@@ -1,13 +1,16 @@
 # verify-companion-doctor.ps1 - headless harness for the M9 doctor (2026-12-13 wave 6,
-# extended for the Wave A gateway checks on 2026-12-14).
+# extended for the Wave A gateway checks on 2026-12-14, the client-alignment checks
+# for quickwins W3 #29 on 2026-12-28).
 # Builds stub trees in %TEMP% and runs doctor.ps1 against them (child process, stubbed
-# -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB/-GatewayRepoDir):
+# -Dir/-BasaltDir/-StrataLaunchDir/-MinDiskGiB/-GatewayRepoDir/-ClientConfigsDir):
 #   A) a fully valid stub tree -> every file-level check PASSes; the engine verdict
 #      reflects the REAL machine (exit 0 or 1 - never 2), and doctor's writes are
 #      limited to the documented ones (state.json re-commit, daily snapshot) - the
 #      config files and the analytics CSV stay byte-identical. The gateway checks run
 #      against the stub repo/runtime paths (the Caddyfile bind line mirrors production,
-#      so scope/probe see the real gateway) and must never emit FAIL.
+#      so scope/probe see the real gateway) and must never emit FAIL. The stub client
+#      tree (opencode.jsonc + hermes config.yaml + one profile, all aligned against
+#      the stub basalt_config alias) PASSes the #29 client checks.
 #   B) a duplicate-model basalt_config.json -> DOWN (exit 2) + the validator's
 #      config.reject event lands in the stub's events.jsonl (its contract)
 #   C) a corrupt state.json -> the M4 rescue fires (.bad copy + 'rescued' warning)
@@ -16,6 +19,10 @@
 #      (1), never DOWN (2) - the composite verdict semantics from the plan.
 #   E) empty strataProfile -> the doctor fallback names balanced-256k (the 2026-12-21
 #      IQ3_S retirement, 7592bd8; doctor.ps1 carried the stale stem until 2026-12-24).
+#   F) client misalignment (quickwins W3 #29): a too-large opencode context WARNs, a
+#      stale hermes model id WARNs, a profile on the wrong port WARNs, a profile
+#      without config.yaml degrades to INFO - client problems NEVER FAIL and the
+#      exit-code contract is unchanged (a WARN-only tree is DEGRADED/1).
 # Exit 0 = green.
 $ErrorActionPreference = 'Stop'
 $Repo   = $PSScriptRoot
@@ -50,7 +57,7 @@ function New-StubTree([string]$name) {
         Set-Content "$cdir\events.jsonl" -Encoding UTF8
     Set-Content "$cdir\analytics\basalt-samples-$today.csv" "$csvHdr`n$csvRow" -Encoding UTF8
     $cfg = [pscustomobject]@{ models = @(
-        [pscustomobject]@{ model = 'M-one'; kv = 'int8'; 'max-context' = 1048576 },
+        [pscustomobject]@{ model = 'M-one'; kv = 'int8'; 'max-context' = 1048576; alias = 'M-one-live' },
         [pscustomobject]@{ model = 'M-two' } ) }
     ($cfg | ConvertTo-Json -Depth 5) | Set-Content "$bdir\basalt_config.json" -Encoding UTF8
     $scfg = [pscustomobject]@{ args = @('--kv', 'int8', '--max-context', '1048576') }
@@ -82,11 +89,45 @@ http://100.69.92.43:8443 {
     if (Test-Path $liveTok) { Copy-Item $liveTok "$gdir\basalt-token.txt" }
     else { ('stubtoken-' + ('x' * 32)) | Set-Content "$gdir\basalt-token.txt" -Encoding UTF8 }
     Set-Content "$gdir\caddy-startup.log" '[stub] starting caddy run --config D:\_code\basalt-tailnet-gateway\gateway\Caddyfile' -Encoding UTF8
-    return @{ cdir = $cdir; bdir = $bdir; ldir = $ldir; grepo = $grepo; gdir = $gdir }
+    # quickwins W3 #29: the client stub tree - the virtual parent layout
+    # (-ClientConfigsDir points at it): opencode\opencode.jsonc + hermes\
+    # config.yaml + one aligned profile. The aligned surface: model id
+    # 'M-one-live' (the stub config's alias, max-context 1048576), context
+    # 524288 (within the cap), base_url on 8081.
+    $cliroot = Join-Path $root "$name\clientroot"
+    New-Item -ItemType Directory -Path "$cliroot\opencode" -Force | Out-Null
+    New-Item -ItemType Directory -Path "$cliroot\hermes\profiles\coder" -Force | Out-Null
+    $ocStub = [pscustomobject]@{
+        providers = [pscustomobject]@{
+            basalt = [pscustomobject]@{
+                name = 'Basalt'
+                settings = [pscustomobject]@{ baseURL = 'http://127.0.0.1:8081/v1' }
+                models = [pscustomobject]@{
+                    'M-one-live' = [pscustomobject]@{
+                        modelID = 'M-one-live'; name = 'M-one live (stub)'
+                        limit = [pscustomobject]@{ context = 524288 }
+                    }
+                }
+            }
+        }
+    }
+    ($ocStub | ConvertTo-Json -Depth 8) | Set-Content "$cliroot\opencode\opencode.jsonc" -Encoding UTF8
+    $hmStub = @"
+model:
+  base_url: http://127.0.0.1:8081/v1
+  default: M-one-live
+  provider: custom
+  api_mode: chat_completions
+  context_length: 524288
+fallback_providers: []
+"@
+    Set-Content "$cliroot\hermes\config.yaml" $hmStub -Encoding UTF8
+    Set-Content "$cliroot\hermes\profiles\coder\config.yaml" $hmStub -Encoding UTF8
+    return @{ cdir = $cdir; bdir = $bdir; ldir = $ldir; grepo = $grepo; gdir = $gdir; cliroot = $cliroot }
 }
 
 function Invoke-Doctor([hashtable]$stub) {
-    $out = & $Pwsh -NoProfile -STA -File $Doctor -Dir $stub.cdir -BasaltDir $stub.bdir -StrataLaunchDir $stub.ldir -MinDiskGiB 1 -GatewayRepoDir $stub.grepo 2>&1 | Out-String
+    $out = & $Pwsh -NoProfile -STA -File $Doctor -Dir $stub.cdir -BasaltDir $stub.bdir -StrataLaunchDir $stub.ldir -MinDiskGiB 1 -GatewayRepoDir $stub.grepo -ClientConfigsDir $stub.cliroot 2>&1 | Out-String
     return @{ exit = $LASTEXITCODE; out = $out }
 }
 
@@ -126,6 +167,14 @@ try {
     Check ($ra.out -match '\[INFO\] gateway:verdict') 'A: the composite gateway verdict line is present'
     Check ((Get-FileHash "$($a.grepo)\gateway\Caddyfile").Hash -eq $hashBefore.gwc) 'A/D: gateway Caddyfile byte-identical after the run'
     Check ((Get-FileHash "$($a.gdir)\basalt-token.txt").Hash -eq $hashBefore.gwt) 'A/D: gateway token file byte-identical after the run'
+    # quickwins W3 #29: the client-alignment checks ran against the stub
+    # client tree - the aligned clients PASS, nothing WARNs or FAILs, and the
+    # DeepSeek Harness keeps its documented stub INFO line.
+    Check ($ra.out -match '\[PASS\] client:opencode') 'A: the opencode client aligns (PASS)'
+    Check ($ra.out -match '\[PASS\] client:hermes: aligned') 'A: the hermes client aligns (PASS)'
+    Check ($ra.out -match '\[PASS\] client:hermes:profile:coder') 'A: the hermes profile aligns (PASS)'
+    Check ($ra.out -match '\[INFO\] client:deepseek') 'A: the DeepSeek Harness stub INFO line is present'
+    Check (-not ($ra.out -match '\[(WARN|FAIL)\] client:')) 'A: no client warnings/failures on the aligned tree'
 
     # ---------------------------------------------------------------- scenario B
     Write-Host ''
@@ -200,6 +249,56 @@ http://100.99.99.99:8443 {
     Check ($re.out -match '\[INFO\] config:strata:balanced-256k') 'E: the empty strataProfile falls back to balanced-256k (not the retired iq3_s-256k)'
     Check ($re.out -match '\[INFO\] config:strata:balanced-256k-handoff') 'E: the handoff stem mirrors the fallback'
     Check ($re.out -notmatch 'iq3_s-256k') 'E: the stale iq3_s-256k stem is gone from the doctor output'
+
+    # ---------------------------------------------------------------- scenario F
+    Write-Host ''
+    Write-Host 'Scenario F: client misalignment (quickwins W3 #29 - WARN, never DOWN)'
+    $f = New-StubTree 'f'
+    # opencode: the live alias with a TOO-LARGE context limit (2M > the entry's
+    # 1048576 max-context)
+    $ocF = [pscustomobject]@{
+        providers = [pscustomobject]@{
+            basalt = [pscustomobject]@{
+                settings = [pscustomobject]@{ baseURL = 'http://127.0.0.1:8081/v1' }
+                models = [pscustomobject]@{
+                    'M-one-live' = [pscustomobject]@{
+                        modelID = 'M-one-live'
+                        limit = [pscustomobject]@{ context = 2097152 }
+                    }
+                }
+            }
+        }
+    }
+    ($ocF | ConvertTo-Json -Depth 8) | Set-Content "$($f.cliroot)\opencode\opencode.jsonc" -Encoding UTF8
+    # hermes: a STALE model id (not a live alias anymore)
+    $hmF = @"
+model:
+  base_url: http://127.0.0.1:8081/v1
+  default: M-retired
+  provider: custom
+  context_length: 524288
+"@
+    Set-Content "$($f.cliroot)\hermes\config.yaml" $hmF -Encoding UTF8
+    # the coder profile: the WRONG base_url (the Strata-native 8080 - the exact
+    # drift the RUNBOOK 2026-12-09 section fixed by hand) + a second profile
+    # with no config.yaml at all (the missing-file INFO path)
+    $hmFP = @"
+model:
+  base_url: http://127.0.0.1:8080/v1
+  default: M-one-live
+  context_length: 524288
+"@
+    Set-Content "$($f.cliroot)\hermes\profiles\coder\config.yaml" $hmFP -Encoding UTF8
+    New-Item -ItemType Directory -Path "$($f.cliroot)\hermes\profiles\ghost" -Force | Out-Null
+    $rf = Invoke-Doctor $f
+    Write-Host ($rf.out -split "`n" | Where-Object { $_ -match 'client:|RESULT' } | Out-String)
+    Check ($rf.out -match '\[WARN\] client:opencode.*context limit 2097152') 'F: the too-large opencode context WARNs (names the limit + the cap)'
+    Check ($rf.out -match '\[WARN\] client:hermes:.*M-retired.*not a live alias') 'F: the stale hermes model id WARNs'
+    Check ($rf.out -match '\[WARN\] client:hermes:profile:coder.*8080') 'F: the profile on the wrong port WARNs'
+    Check ($rf.out -match '\[INFO\] client:hermes:profile:ghost') 'F: the profile without config.yaml degrades to INFO'
+    Check ($rf.out -match '\[INFO\] client:deepseek') 'F: the DeepSeek stub INFO is present'
+    Check (-not ($rf.out -match '\[FAIL\] client:')) 'F: client problems never FAIL'
+    Check ($rf.exit -eq 1) "F: a WARN-only client tree is DEGRADED - exit code 1 (got $($rf.exit))"
 } finally {
     if ($stubProc -and -not $stubProc.HasExited) { Stop-Process -Id $stubProc.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue

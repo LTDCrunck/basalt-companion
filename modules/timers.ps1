@@ -6,7 +6,30 @@
 # queue-empty ticks cost microseconds. The draw timer keeps its load-bearing
 # Fix-Visibility watchdog but no longer force-invalidates every panel each second:
 # repaints are event-driven (snapshot apply, hover, resize, show).
+# Quickwins W3 #26 (2026-12-28): the poll tick also posts the daily digest to the
+# web dashboard as its own {type:'digest'} message (Push-Wv2Digest below - the
+# digest is NOT part of the Get-Wv2State enumeration; web\CONTRACT.md documents
+# the message + the pending contract).
 # ---------- timers ----------
+# ---------- the daily digest push (quickwins W3 #26, 2026-12-28) ----------
+# The digest rides its OWN message type - Get-Wv2State (modules\dashboard-wv2.ps1,
+# outside the W3 file set) enumerates the state fields explicitly, so the worker's
+# 'digest' snapshot field (projected to $script:digest by status.ps1) is posted
+# here, right after the state push. Posting is deliberately EDGE-FREE: the page
+# is stateless and can reload under a live window (the ghost-window rebuild
+# path), so the digest re-arrives with the next tick instead of being lost
+# until the next composition. One small ConvertTo-Json + one post per 2 s -
+# the state message is orders of magnitude larger; this stays I/O-free.
+function Push-Wv2Digest {
+    if (-not $script:wv2Ready) { return }
+    if (-not $script:wv2Win -or $script:wv2Win.IsDisposed -or -not $script:wv2Win.Visible) { return }
+    try {
+        $core = $script:wv2Ctrl.CoreWebView2
+        if (-not $core) { return }
+        $json = ConvertTo-Json @{ type = 'digest'; digest = $script:digest } -Depth 6 -Compress
+        $core.PostWebMessageAsJson($json)
+    } catch { Log-Throttled 'wv2 digest' $_.Exception.Message }
+}
 $script:pollTimer = New-Object System.Windows.Forms.Timer
 $script:pollTimer.Interval = 2000
 $script:pollTimer.Add_Tick({
@@ -282,6 +305,9 @@ $script:pollTimer.Add_Tick({
         try { Update-MenuLabels } catch { Log-Throttled 'menu labels' $_.Exception.Message }
         try { Update-DashboardHead } catch { Log-Throttled 'dashboard head' $_.Exception.Message }
         try { Push-Wv2State } catch { Log-Throttled 'wv2 push' $_.Exception.Message }
+        # quickwins W3 #26: the daily digest rides its own message type (see
+        # Push-Wv2Digest above - edge-free by design, the page is stateless).
+        try { Push-Wv2Digest } catch { Log-Throttled 'wv2 digest' $_.Exception.Message }
     } catch { CLog "drain tick error: $($_.Exception.Message)" }
 })
 $script:pollTimer.Start()
