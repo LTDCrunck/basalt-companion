@@ -86,6 +86,14 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        C:\Basalt\crash-reports (keep 10) via a hidden runner
                        (doctor summary.txt), crash-bundle-result.json +
                        crash.bundle[.result/.stuck] events under one corr.
+  ops.ps1              the MCP ops layer (quickwins W5, 2026-12-28): probe-based
+                       read/write verbs shared by mcp-server.ps1 and (later) the
+                       voice proxy. Self-contained mirrors of the house
+                       primitives (OpsLog, Write-OpsEvent with source='mcp',
+                       kill-order filters, M12-equivalent shape assert, config
+                       snapshot mirror); state.json writes mtime-retried because
+                       a THIRD process must not blindly Save-State over the
+                       UI's. Zero load-time side effects.
   config-history.ps1   same wave: Copy-ConfigSnapshot before every basalt_config
                        write (hook inside each writer beside its M12 validators;
                        trigger-note taxonomy kv-apply/model-switch/last-active/
@@ -391,11 +399,12 @@ verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1 /
                        verify-companion-cost.ps1 / test-gate-window.ps1 /
-                       test-notify-policy.ps1 / test-visibility.ps1
-                       the verification harnesses (113 + 39 + 7 + 67 + 45 + 146 +
+                       test-notify-policy.ps1 / test-visibility.ps1 /
+                       test-mcp-server.ps1
+                       the verification harnesses (113 + 39 + 7 + 112 + 45 + 146 +
                        127 + 65 checks) + the gate probe (50) + the notify policy
-                       probe (106) + the visibility probe (100) = 865; worker and
-                       doctor counts move again with the W3 integration;
+                       probe (106) + the visibility probe (100) + the mcp probe
+                       (126) = 991; W3's commit may move worker/doctor again;
                        $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
@@ -1287,6 +1296,11 @@ tree; the web dashboard renders again. **Wave 2 landed as `8091123`**
 (log-viewer / crash-report / config-history + test-visibility 100 checks +
 robustness 113) plus the lead's voice-probe UDF override (kills the 82/45
 voice flake at its root); Waves 3 and 5 run in parallel; Wave 4 queues next.
+**Wave 5 landed as `80d8d84`** (mcp-server.ps1 stdio MCP server + modules\ops.ps1
++ test-mcp-server 126 checks; registered in opencode.jsonc's mcp section;
+live smoke passed through the real MCP client path - companion_status +
+list_models return live data). Wave 3 (digest + doctor client checks) still
+building; Wave 4 queues next.
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
