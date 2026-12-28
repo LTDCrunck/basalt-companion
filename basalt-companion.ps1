@@ -108,7 +108,12 @@
 #                               C:\Basalt\crash-reports); the completion toast
 #                               carries the zip path.
 #   modules\tray.ps1            tray icon, toast (fire-and-forget), context menu; runs
-#                               Rebuild-Menu at load time, so it must follow the dashboards
+#                               Rebuild-Menu at load time, so it must follow the dashboards.
+#                               Quickwins W4 (2026-12-29): the voice push-to-talk hotkey
+#                               machinery (RegisterHotKey on a HIDDEN owner form + the
+#                               WM_HOTKEY message filter + the 30 ms release poll -
+#                               Initialize-VoicePttHotkey is the entry's run-section hook)
+#                               + the key-setting dialog + the 'Voice quick prompts...' item.
 #   modules\timers.ps1          2 s UI drain timer (applies snapshots + renders),
 #                               visibility-watch draw timer, update-check timers
 #   modules\watchdog.ps1        NOT dot-sourced - standalone restart watchdog, spawned
@@ -298,6 +303,12 @@ if ($ShowDashboard) {
 if ($ShowVoiceOverlay) {
     try { Show-VoiceOverlay 'startup' } catch { CLog "voice overlay show failed: $($_.Exception.Message) | stack: $($_.ScriptStackTrace)" }
 }
+# Voice push-to-talk (quickwins W4 #18): install the WM_HOTKEY message filter +
+# register the global hotkey per state.json voice.hotkey BEFORE the message
+# loop (the filter must be in the loop). A disabled knob registers nothing;
+# a failure never stops the companion (the tray item remaps; the label projects
+# the failure).
+try { Initialize-VoicePttHotkey } catch { CLog "voice-ptt init failed: $($_.Exception.Message)" }
 CLog "entering message loop"
 try {
     [System.Windows.Forms.Application]::Run()
@@ -312,6 +323,7 @@ try {
     }
     try { Close-Wv2Dashboard } catch {}
     try { Close-VoiceOverlay } catch {}
+    try { Unregister-VoicePttHotkey } catch {}
     try { Stop-VoiceService 'exit' } catch {}
     try { Stop-Worker } catch {}
     try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}

@@ -38,6 +38,14 @@
 #      own __ovScreenshotTestRun; a real vision e2e turn (tool + screenshot
 #      events) runs when the sidecar carries the vision block (degrades to a
 #      NOTE until the backend deploys it).
+#      quickwins W4 (2026-12-29): the voice hands-free contract - PTT through
+#      the real host channel (on starts listening, off finishes the utterance
+#      + preserves the auto-listen state, circle mode included), the macros
+#      contract (__ovMacroTest + a real reload), the showMacros cmd, and the
+#      hotkey registration pinned HEADLESSLY (knob normalization, disabled
+#      registers nothing, real RegisterHotKey round-trips, the duplicate-combo
+#      claim + the raw WM_HOTKEY path via synthetic input - a NOTE when the
+#      session is non-interactive).
 #   D) the port-8081 invariant: the engine's listener pid is unchanged by the
 #      whole run, and the sidecar only ever LISTENS on its own port.
 # Exit 0 = green.
@@ -150,6 +158,42 @@ Check ($voContract -match 'focus-free|PrintWindow') 'CONTRACT documents the focu
 Check ($voContract -match 'vision') 'CONTRACT documents the /health vision block'
 Check ($voContract -match 'SetCapture') 'CONTRACT documents the SetCapture native drag (the shipped mechanism)'
 Check ($voContract -match 'startDrag') 'CONTRACT documents the startDrag cmd'
+
+# quickwins W4 (2026-12-29): the voice hands-free contract - the PTT hotkey
+# machinery (host side: RegisterHotKey on a hidden owner form + the WM_HOTKEY
+# message filter + the key-state release poll + the pending host->page queue),
+# the ptt/showMacros cmd handling + the macros panel (page side), the tray
+# items + the entry wiring, and the CONTRACT documentation.
+Check ($entry -match 'Initialize-VoicePttHotkey') 'entry initializes the PTT hotkey'
+Check ($entry -match 'Unregister-VoicePttHotkey') 'entry cleans up the PTT hotkey'
+Check ($tray -match 'RegisterHotKey') 'tray carries the RegisterHotKey P/Invoke'
+Check ($tray -match 'WM_HOTKEY = 0x0312') 'tray filters WM_HOTKEY (0x0312)'
+Check ($tray -match 'AddMessageFilter') 'tray installs the Application message filter'
+Check ($tray -match 'voicePttOwnerForm') 'tray keeps a HIDDEN owner form for RegisterHotKey'
+Check ($tray -match 'GetAsyncKeyState') 'tray polls the key state (WM_HOTKEY fires on key DOWN only)'
+Check ($tray -match "voice'\] -and") 'tray reads the voice.hotkey knob from state'
+Check ($tray -match 'Show-PttKeyDialog') 'tray has the PTT key-setting dialog'
+Check ($tray -match 'Voice quick prompts') 'tray has the quick-prompts item'
+Check ($tray -match 'showMacros') 'tray posts the showMacros cmd'
+Check ($tray -match 'Post-VoiceOvHostMsg') 'tray queues undelivered host->page messages'
+Check ($tray -match "state\.voice 'hotkey'") 'tray writes the voice.hotkey knob'
+Check ($voIdx -match 'm\.cmd === "ptt"') 'page routes the ptt cmd'
+Check ($voIdx -match 'function pttDown') 'page has the ptt down handler'
+Check ($voIdx -match 'function pttUp') 'page has the ptt up handler'
+Check ($voIdx -match 'if \(recActive\) finishUtterance\(\)') 'page ptt-off finishes the utterance'
+Check ($voIdx -match 'if \(wasStarted\) stopListening') 'page ptt-off restores the auto-listen state'
+Check ($voIdx -match 'basalt\.voice\.macros') 'page persists the macros under basalt.voice.macros'
+Check ($voIdx -match 'MACROS_DEFAULTS') 'page carries the default macro presets'
+Check ($voIdx -match 'function fireMacro') 'page has the macro send path'
+Check ($voIdx -match 'commitUserText\(m\.prompt\)') 'page macro send reuses commitUserText (the typing+enter path)'
+Check ($voIdx -match '__ovMacroTestRun') 'page has the macros test hook'
+Check ($voIdx -match 'function openMacrosPanel') 'page opens the macros panel on showMacros'
+Check ($voIdx -match 'm\.cmd === "showMacros"') 'page routes the showMacros cmd'
+Check ($voContract -match 'Push-to-talk') 'CONTRACT documents push-to-talk'
+Check ($voContract -match 'Quick-prompt macros') 'CONTRACT documents the quick-prompt macros'
+Check ($voContract -match 'basalt\.voice\.macros') 'CONTRACT documents the macros localStorage key'
+Check ($voContract -match 'showMacros') 'CONTRACT documents the showMacros cmd'
+Check ($voContract -match 'WM_HOTKEY fires on the key DOWN only') 'CONTRACT documents the WM_HOTKEY-down-only finding'
 
 # ------------------------------------------------- B: sidecar contract (live)
 Write-Host 'B: sidecar contract (attach-or-spawn on 8378)'
@@ -326,6 +370,33 @@ if ($wo) {
         Check $true "window probe: native drag is tactile + lifecycle + geometry + button clicks (medErr=$ndMed winRatio=$ndWin)"
     } else {
         Check $false "window probe: native drag (medErr=$ndMed winRatio=$ndWin totalMove=$ndTot)"
+    }
+    # ---- quickwins W4 (2026-12-29): PTT + macros (page) + hotkey registration
+    # (host) --------------------------------------------------------------
+    # NB the same Probe-Check convention: a present key = a passed check.
+    Check ($wo.checks.'ptt-baseline' -match 'micOn=False') 'window probe: PTT baseline (the mic can be turned off)'
+    Check ($wo.checks.'ptt-on-starts-listening' -match 'pttActive=True micOn=True pttStartedMic=True') 'window probe: PTT on starts listening through the existing mic path'
+    Check ($wo.checks.'ptt-off-finishes-utterance' -match 'finishCalls=1') 'window probe: PTT off finishes the utterance + restores the mic state'
+    Check ($wo.checks.'ptt-off-preserves-autolisten' -match 'finishCalls=1') 'window probe: PTT off preserves the auto-listen mic state'
+    Check ($wo.checks.'ptt-circle-mode' -match 'baseline=True on=True/True off=True/True') 'window probe: PTT works in circle (minified) mode'
+    Check ($wo.checks.'macros-contract' -match 'presets=3') 'window probe: macro presets render on first run'
+    Check ($wo.checks.'macros-contract' -match 'send=True/True') 'window probe: a macro press sends the prompt exactly'
+    Check ($wo.checks.'macros-contract' -match 'edit=True/True/True') 'window probe: macro edits persist + re-render'
+    Check ($wo.checks.'macros-contract' -match 'cap=True') 'window probe: the macro list caps at 6'
+    Check ($wo.checks.'macros-contract' -match 'del=True') 'window probe: emptying a prompt removes the macro'
+    Check ($wo.checks.'macros-persist-reload' -match 'macrosCount=1') 'window probe: the macros survive a reload'
+    Check ($wo.checks.'showmacros-cmd' -match 'open=True') 'window probe: showMacros opens the panel (restoring from circle mode)'
+    Check ($wo.checks.'ptt-knob-normalization' -match 'vk=112 modFlags=2') 'window probe: the hotkey knob normalizes (garbage -> v5 defaults)'
+    Check ($wo.checks.'ptt-disabled-registers-nothing' -match 'registered=False') 'window probe: a disabled knob registers nothing'
+    Check ($wo.checks.'ptt-enabled-registers' -match 'reg=True') 'window probe: an enabled knob registers (real RegisterHotKey)'
+    Check ($wo.checks.'ptt-duplicate-combo-fails' -match 'expect False') 'window probe: the duplicate combo fails system-wide'
+    $rawHk = [string]$wo.checks.'ptt-raw-hotkey'
+    if ($rawHk -match 'skipped') {
+        Note "window probe: raw WM_HOTKEY path $rawHk (non-interactive session - the registration checks above are the headless pin)"
+    } elseif ($rawHk -match 'sawOn=True sawOff=True') {
+        Check $true 'window probe: the raw WM_HOTKEY path flips the host + page state (synthetic key)'
+    } else {
+        Check $false "window probe: raw WM_HOTKEY path ($rawHk)"
     }
     if ($wo.checks.'page-diag') { Write-Host "  (page diag: $($wo.checks.'page-diag'))" }
     if ($wo.errors) { Write-Host "  (probe errors: $($wo.errors -join '; '))" }

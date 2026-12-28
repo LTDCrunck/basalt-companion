@@ -103,11 +103,22 @@
   #settings {
     position: absolute; inset: 0; background: rgba(13,15,22,.96); z-index: 5;
     padding: 14px 16px; display: none; flex-direction: column; gap: 10px;
+    overflow-y: auto;                       /* quickwins W4: the macros list grows the sheet */
   }
   #settings.open { display: flex; }
   #settings h3 { margin: 0 0 4px; font-size: 13px; }
   .row { display: flex; align-items: center; gap: 8px; }
   .row label { color: var(--muted); width: 86px; flex: none; }
+  /* quickwins W4 #19: the quick-prompt macro rows (label button + edit
+     button; the edit row carries the two inputs + Save/Cancel/Delete) */
+  #macroList { display: flex; flex-direction: column; gap: 5px; }
+  .macroRow { display: flex; gap: 6px; }
+  .macroRow .macroBtn {
+    flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .macroRow .macroEditBtn { flex: none; padding: 3px 8px; }
+  .macroAdd { align-self: flex-start; color: var(--muted); }
+  #macroEditRow { display: none; flex-direction: column; gap: 5px; }
   .seg { display: inline-flex; }
   .seg button { border-radius: 0; }
   .seg button:first-child { border-radius: 8px 0 0 8px; }
@@ -235,6 +246,18 @@
     <label>Engine</label>
     <span id="engineLine" style="color:var(--muted)">-</span>
   </div>
+  <h3 id="macroHead" style="margin-top:6px">Quick prompts</h3>
+  <div style="color:var(--muted);font-size:11px;margin-top:-6px">Tap a button to send it; &#9998; edits the label + prompt text (max 6, saved on this device).</div>
+  <div id="macroList"></div>
+  <div id="macroEditRow">
+    <input id="macroLabelInput" placeholder="label (e.g. Server)" maxlength="40">
+    <input id="macroPromptInput" placeholder="prompt text" maxlength="500">
+    <div class="row" style="gap:6px">
+      <button id="macroSaveBtn">Save</button>
+      <button id="macroCancelBtn">Cancel</button>
+      <button id="macroDeleteBtn" style="margin-left:auto" title="Remove this prompt">Delete</button>
+    </div>
+  </div>
   <div class="foot">
     <button id="clearBtn">Clear conversation</button>
     <span class="sp" style="flex:1"></span>
@@ -324,6 +347,26 @@ let ringTarget = 0;          // circle-mode VU ring target (the VU meter's
 let ringLevel = 0;           // post-gain source; smoothed in globeFrame)
 let voicesByLang = { en: [], nl: [] };
 let voiceDefaults = { en: "", nl: "" };
+// quickwins W4 #19 (2026-12-29): the quick-prompt macros - persisted under
+// basalt.voice.macros (the settings-persistence pattern; declared HERE for the
+// earliest-tick TDZ rule - the settings render path may run before the later
+// sections' declarations).
+const MACROS_KEY = "basalt.voice.macros";
+const MACROS_MAX = 6;
+const MACROS_DEFAULTS = [
+  { label: "Server", prompt: "How's the server?" },
+  { label: "Yesterday", prompt: "What did I do yesterday?" },
+  { label: "Screen", prompt: "Look at my screen." }
+];
+let macros = [];
+let macroEditing = -1;          // the index being edited (-1 = none; macros.length = a new one)
+// quickwins W4 #18 (2026-12-29): the push-to-talk state - the host holds the
+// global hotkey (state.json voice.hotkey; RegisterHotKey + the WM_HOTKEY
+// message filter) and rides {type:"cmd",cmd:"ptt",on} over the host channel.
+// Declared HERE for the same TDZ reason.
+let pttActive = false;          // the key is held
+let pttStartedMic = false;      // PTT itself turned the mic on (the release restores it)
+let pttPendingStart = false;    // getUserMedia is still in flight
 
 function currentVoice() {
   if (voiceName) return voiceName;
@@ -422,6 +465,17 @@ if (HOST) {
         dragState = null;
         startDragSent = false;
         dragOnAtMs = 0;
+      }
+    } else if (m.type === "cmd") {
+      // quickwins W4 (2026-12-29): host-initiated cmds - the plan's
+      // {cmd:"ptt"}/{cmd:"showMacros"} shape. ptt on/off drives the EXISTING
+      // mic handlers (the push-to-talk section below); showMacros opens the
+      // quick-prompts panel (restoring from circle mode first - the panel
+      // lives in the expanded settings sheet).
+      if (m.cmd === "ptt") {
+        if (m.on) pttDown(); else pttUp();
+      } else if (m.cmd === "showMacros") {
+        openMacrosPanel();
       }
     }
   });
@@ -1471,6 +1525,177 @@ micBtn.addEventListener("click", () => {
 });
 
 // =====================================================================
+//  Push-to-talk (quickwins W4 #18, 2026-12-29). The host holds a global
+//  hotkey (state.json voice.hotkey - RegisterHotKey on a hidden owner form +
+//  the WM_HOTKEY message filter; WM_HOTKEY fires on the key DOWN only, so the
+//  host detects the release with a key-state poll). {type:"cmd",cmd:"ptt",
+//  on} rides the host channel: ON = the key went down -> start listening
+//  through the EXISTING mic path (the same handlers the mic button calls; the
+//  VAD/TTS pipeline is untouched; works in circle mode too - every function
+//  here is mode-independent and micStream is the shared state variable).
+//  OFF = the key came up -> finish the utterance with the FULL buffer
+//  (finishUtterance snapshots recBuf synchronously, then flushes the unsent
+//  tail with finish=1 -> handleSttText -> commitUserText -> the normal turn
+//  pipeline) and stop the mic again IF PTT itself started it (the auto-listen
+//  state is restored, not clobbered).
+// =====================================================================
+function pttDown() {
+  if (pttActive) return;                    // auto-repeat: idempotent
+  pttActive = true;
+  if (!micStream && !pttPendingStart) {
+    pttStartedMic = true;
+    pttPendingStart = true;
+    startListening().then(() => { pttPendingStart = false; });
+  }
+  setStatus("push-to-talk - speaking", "live");
+}
+async function pttUp() {
+  if (!pttActive) return;
+  pttActive = false;
+  const wasStarted = pttStartedMic;
+  pttStartedMic = false;
+  if (pttPendingStart) {
+    // A sub-second tap: the mic start is still in flight - wait for it to
+    // land (bounded), then run the normal finish/stop sequence.
+    const dl = performance.now() + 3000;
+    while (pttPendingStart && performance.now() < dl) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  if (recActive) finishUtterance();
+  if (wasStarted) stopListening(true);
+}
+
+// =====================================================================
+//  Quick-prompt macros (quickwins W4 #19, 2026-12-29) - PAGE-SIDE ONLY:
+//  up to 6 editable buttons (label + prompt text), persisted in localStorage
+//  under basalt.voice.macros (the minified-flag persistence pattern; the
+//  state is declared in the top settings block - TDZ rule). Pressing a macro
+//  sends the prompt through the EXISTING send path (commitUserText - exactly
+//  what typing + enter does); the tool chip / TTS pipeline react unchanged.
+//  First run (no stored key): the three default presets, editable. The tray
+//  'Voice quick prompts...' item posts {type:"cmd",cmd:"showMacros"} which
+//  opens this panel (restoring from circle mode first).
+// =====================================================================
+function loadMacros() {
+  try {
+    const raw = localStorage.getItem(MACROS_KEY);
+    if (raw != null) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        macros = arr
+          .filter((m) => m && typeof m === "object")
+          .map((m) => ({
+            label: String(m.label == null ? "" : m.label).slice(0, 40),
+            prompt: String(m.prompt == null ? "" : m.prompt).slice(0, 500),
+          }))
+          .filter((m) => m.label || m.prompt)
+          .slice(0, MACROS_MAX);
+        return;
+      }
+    }
+  } catch (_) {}
+  // first run (or a corrupt store): the default presets
+  macros = MACROS_DEFAULTS.map((m) => ({ label: m.label, prompt: m.prompt }));
+}
+function saveMacros() {
+  try { localStorage.setItem(MACROS_KEY, JSON.stringify(macros)); } catch (_) {}
+}
+function renderMacros() {
+  const wrap = $("macroList");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  macroEditing = -1;
+  $("macroEditRow").style.display = "none";
+  macros.forEach((m, i) => {
+    const row = document.createElement("div");
+    row.className = "row macroRow";
+    const btn = document.createElement("button");
+    btn.className = "macroBtn";
+    btn.textContent = m.label || m.prompt.slice(0, 24);
+    btn.title = m.prompt;
+    btn.addEventListener("click", () => fireMacro(i));
+    const ed = document.createElement("button");
+    ed.className = "macroEditBtn iconbtn";
+    ed.textContent = "\u270E";                       // pencil
+    ed.title = "Edit this prompt";
+    ed.addEventListener("click", () => editMacro(i));
+    row.append(btn, ed);
+    wrap.appendChild(row);
+  });
+  if (macros.length < MACROS_MAX) {
+    const add = document.createElement("button");
+    add.className = "macroAdd";
+    add.textContent = "+ add prompt";
+    add.addEventListener("click", () => editMacro(macros.length));
+    wrap.appendChild(add);
+  }
+  scheduleDragMask();                 // the panel's rects changed (ov3 mask)
+}
+function fireMacro(i) {
+  const m = macros[i];
+  if (!m || !m.prompt) return;
+  commitUserText(m.prompt);           // exactly the typing + enter path
+}
+function editMacro(i) {
+  macroEditing = i;
+  const isNew = i >= macros.length;
+  const m = isNew ? { label: "", prompt: "" } : macros[i];
+  $("macroLabelInput").value = m.label;
+  $("macroPromptInput").value = m.prompt;
+  $("macroDeleteBtn").style.display = isNew ? "none" : "";
+  $("macroEditRow").style.display = "flex";
+  $("macroLabelInput").focus();
+  scheduleDragMask();
+}
+function saveMacroEdit() {
+  if (macroEditing < 0) return;
+  const label = $("macroLabelInput").value.trim().slice(0, 40);
+  const prompt = $("macroPromptInput").value.trim().slice(0, 500);
+  if (!label && !prompt) {
+    if (macroEditing < macros.length) macros.splice(macroEditing, 1);   // emptied = removed
+  } else if (macroEditing < macros.length) {
+    macros[macroEditing] = { label: label || prompt.slice(0, 24), prompt: prompt || label };
+  } else {
+    macros.push({ label: label || prompt.slice(0, 24), prompt: prompt || label });
+  }
+  saveMacros();
+  renderMacros();
+}
+function cancelMacroEdit() {
+  macroEditing = -1;
+  $("macroEditRow").style.display = "none";
+  scheduleDragMask();
+}
+function deleteMacroEdit() {
+  if (macroEditing < 0 || macroEditing >= macros.length) { cancelMacroEdit(); return; }
+  macros.splice(macroEditing, 1);
+  saveMacros();
+  renderMacros();
+}
+function openMacrosPanel() {
+  // The tray 'Voice quick prompts...' path: the panel lives in the expanded
+  // settings sheet - restore from circle mode first, open the sheet, scroll
+  // the Quick prompts header into view.
+  if (minified) setMinified(false, true);
+  $("settings").classList.add("open");
+  const hdr = $("macroHead");
+  if (hdr) {
+    try { hdr.scrollIntoView({ block: "start" }); } catch (_) { try { hdr.scrollIntoView(); } catch (_) {} }
+  }
+  scheduleDragMask();
+}
+$("macroSaveBtn").addEventListener("click", saveMacroEdit);
+$("macroCancelBtn").addEventListener("click", cancelMacroEdit);
+$("macroDeleteBtn").addEventListener("click", deleteMacroEdit);
+$("macroLabelInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); $("macroPromptInput").focus(); }
+});
+$("macroPromptInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); saveMacroEdit(); }
+});
+
+// =====================================================================
 //  Conversation transcript + LLM streaming turn
 // =====================================================================
 const HISTORY_KEY = "basalt.voice.history";
@@ -1961,6 +2186,107 @@ window.__ovScreenshotTestRun = () => {
   return "started";
 };
 
+// 4) The quick-prompt macros contract (quickwins W4 #19), driven through the
+//    page's REAL paths: first-run presets render, pressing a button sends the
+//    prompt EXACTLY through the existing send path (commitUserText), an edit
+//    persists to localStorage + re-renders, the list caps at 6, and emptying
+//    a prompt removes it. The conversation + the macros store are backed up
+//    and restored around it (the probe shares this origin's storage). The
+//    RELOAD persistence is the window probe's job (the real Navigate +
+//    earliest-tick pattern, like the minified flag). ExecuteScriptAsync does
+//    NOT await promises - the result is stored in a window variable.
+window.__ovMacroTest = async () => {
+  const wait = () => new Promise((r) => setTimeout(r, 60));
+  let macrosBackup = null, histBackup = "[]";
+  try {
+    macrosBackup = localStorage.getItem(MACROS_KEY);
+    histBackup = localStorage.getItem(HISTORY_KEY) || "[]";
+  } catch (_) {}
+  const out = {};
+  // (a) FIRST RUN: no stored key -> the three default presets render
+  try { localStorage.removeItem(MACROS_KEY); } catch (_) {}
+  loadMacros();
+  renderMacros();
+  await wait();
+  const presetBtns = Array.from($("macroList").querySelectorAll(".macroBtn"));
+  out.presetCount = presetBtns.length;
+  out.presetLabels = presetBtns.map((b) => b.textContent);
+  out.presetPrompts = presetBtns.map((b) => b.title);
+  out.addButton = !!$("macroList").querySelector(".macroAdd");
+  // (b) SEND EXACTLY: click the first preset button -> the prompt goes through
+  //     commitUserText (a user bubble with the EXACT text + the history).
+  //     DRAIN any turn still in flight from the previous tests first (the
+  //     accidental-commit race the second probe run caught), then let THIS
+  //     turn settle - an agentic turn (tool rounds) can take a while.
+  const dlDrain = performance.now() + 30000;
+  while (busy && performance.now() < dlDrain) await wait();
+  const histBefore = history.length;
+  if (presetBtns[0]) presetBtns[0].click();
+  await wait();
+  const userMsgs = Array.from(chatEl.querySelectorAll(".msg.user"));
+  const lastUser = userMsgs[userMsgs.length - 1];
+  out.sentExact = !!lastUser && lastUser.textContent.indexOf("How's the server?") >= 0;
+  out.sentHistory = history.length === histBefore + 1 &&
+    history.length > 0 &&
+    history[history.length - 1].role === "user" &&
+    history[history.length - 1].content === "How's the server?";
+  const dlBusy = performance.now() + 45000;
+  while (busy && performance.now() < dlBusy) await wait();
+  out.busySettled = !busy;
+  // (c) EDIT: open the edit row on preset 0, change label+prompt, save ->
+  //     localStorage carries the edit + the button re-renders.
+  const editBtns = Array.from($("macroList").querySelectorAll(".macroEditBtn"));
+  if (editBtns[0]) editBtns[0].click();
+  out.editRowOpen = $("macroEditRow").style.display !== "none";
+  $("macroLabelInput").value = "Server check";
+  $("macroPromptInput").value = "Give me the server status.";
+  saveMacroEdit();
+  await wait();
+  let stored = null;
+  try { stored = JSON.parse(localStorage.getItem(MACROS_KEY) || "null"); } catch (_) {}
+  out.editStored = Array.isArray(stored) && stored.length === 3 &&
+    stored[0].label === "Server check" && stored[0].prompt === "Give me the server status.";
+  const afterBtns = Array.from($("macroList").querySelectorAll(".macroBtn"));
+  out.editRendered = afterBtns.length === 3 && afterBtns[0].textContent === "Server check";
+  // (d) CAP AT 6: add until the list is full -> the "+ add" button disappears
+  //     and the list never exceeds 6.
+  for (let i = macros.length; i < MACROS_MAX; i++) {
+    editMacro(i);
+    $("macroLabelInput").value = "M" + i;
+    $("macroPromptInput").value = "prompt " + i;
+    saveMacroEdit();
+  }
+  out.capped = macros.length === MACROS_MAX &&
+    !$("macroList").querySelector(".macroAdd") &&
+    $("macroList").querySelectorAll(".macroBtn").length === MACROS_MAX;
+  // (e) DELETE: emptying a prompt removes the macro
+  editMacro(0);
+  $("macroLabelInput").value = "";
+  $("macroPromptInput").value = "";
+  saveMacroEdit();
+  await wait();
+  out.deleted = macros.length === MACROS_MAX - 1;
+  // restore the origin exactly (the probe shares this UDF's localStorage)
+  try {
+    if (macrosBackup != null) localStorage.setItem(MACROS_KEY, macrosBackup);
+    else localStorage.removeItem(MACROS_KEY);
+    history = [];
+    chatEl.innerHTML = "";
+    localStorage.setItem(HISTORY_KEY, histBackup);
+    loadHistory();
+  } catch (_) {}
+  loadMacros();
+  renderMacros();
+  return out;
+};
+window.__ovMacroTestRun = () => {
+  window.__ovMacroTestResult = null;
+  window.__ovMacroTest()
+    .then((r) => { window.__ovMacroTestResult = r; })
+    .catch((e) => { window.__ovMacroTestResult = { error: String((e && e.message) || e) }; });
+  return "started";
+};
+
 // Consume the /llm-stream SSE: live bubble + sentence-split TTS pipeline +
 // the {type:"screenshot"} thumbnails (ov3). The TTS pipeline consumes
 // delta/done ONLY (unchanged); screenshots/tool events ride beside it.
@@ -2092,6 +2418,8 @@ window.addEventListener("keydown", (e) => {
 
 // ---------- boot ----------
 loadHistory();
+loadMacros();
+renderMacros();                         // quickwins W4 #19: the presets/edits render on every load
 loadVoices().then(() => {
   const sel = $("voiceSelect");
   if (!voiceName && sel.options.length) {
@@ -2148,6 +2476,11 @@ window.__ovDiag = () => {
       dragStartSent: !!startDragSent,
       dragOnAtMs: dragOnAtMs ? Math.round(dragOnAtMs) : null,
       dragMaskRects: dragMaskRects().length,
+      // quickwins W4: the push-to-talk + macros state (the window probe's
+      // PTT/macros checks read these).
+      pttActive: !!pttActive,
+      pttStartedMic: !!pttStartedMic,
+      macrosCount: macros.length,
     };
     if (minified) {
       // Circle mode: sample the CIRCLE zone specifically (the globe's ~120px

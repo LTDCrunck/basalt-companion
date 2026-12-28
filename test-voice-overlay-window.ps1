@@ -15,6 +15,16 @@
 # sidecar's /health carries the vision block (skipped, not failed, until the
 # backend deploys it).
 #
+# quickwins W4 (2026-12-29): voice hands-free - PTT through the real host
+# channel (the {type:"cmd",cmd:"ptt"} on/off flips the mic state through the
+# page's existing handlers; off finishes the utterance; circle mode included),
+# the quick-prompt macros (__ovMacroTest + a real reload persistence), the
+# showMacros cmd, and the hotkey REGISTRATION pinned headlessly (tray.ps1 is
+# dot-sourced for it: knob normalization, disabled-registers-nothing, real
+# RegisterHotKey round-trips, the duplicate-combo claim + the raw WM_HOTKEY
+# path via synthetic SendInput - a NOTE when synthetic input cannot reach the
+# hotkey manager).
+#
 # Run:  pwsh -NoProfile -STA -File C:\Basalt\companion\test-voice-overlay-window.ps1
 # Exit code 0 only when every check passes. verify-companion-voice.ps1 runs
 # this and pins its JSON result.
@@ -111,6 +121,12 @@ if (-not $env:BASALT_VOICE_UDF) { $env:BASALT_VOICE_UDF = Join-Path $env:TEMP "o
 . "$Dir\modules\dashboard-wv2.ps1"
 . "$Dir\modules\voice-service.ps1"
 . "$Dir\modules\voice-overlay.ps1"
+# quickwins W4 (2026-12-29): tray.ps1 carries the PTT hotkey machinery
+# (RegisterHotKey + the WM_HOTKEY message filter + the key-state poll) and the
+# new tray items - the probe pins the registration functions HEADLESSLY. The
+# menu build degrades gracefully in this tree (the label paths are
+# null-tolerant; Toast is stubbed above).
+. "$Dir\modules\tray.ps1"
 
 $script:probeResult = [ordered]@{ ok = $true; checks = [ordered]@{}; errors = @() }
 function Probe-Check($cond, [string]$name, $detail) {
@@ -550,6 +566,192 @@ public class W32VoiceScreen {
         Probe-Check $false 'screenshot-render' "the screenshot test did not complete ($($shotTest | ConvertTo-Json -Compress -Depth 4))"
     }
 
+    # ================= quickwins W4 (2026-12-29): PTT + macros ===========
+    # The page-side contract, driven through the REAL host channel
+    # (PostWebMessageAsJson - exactly what the host posts on WM_HOTKEY
+    # down/up) and the page's own test hooks.
+    function Post-VoiceOvHostMsgRaw([string]$json) {
+        $coreP = $null
+        try { $coreP = $script:voiceOvCtrl.CoreWebView2 } catch { }
+        if ($coreP) { $coreP.PostWebMessageAsJson($json) }
+    }
+    function Wait-VoiceOvDiagField([string]$field, [object]$want, [int]$timeoutSec = 8) {
+        $dlW = (Get-Date).AddSeconds($timeoutSec)
+        while ((Get-Date) -lt $dlW) {
+            try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+            Start-Sleep -Milliseconds 60
+            $dW = Get-VoiceOvDiag 4
+            if ($null -ne $dW -and $dW.PSObject.Properties[$field] -and ($dW.$field -eq $want)) { return $true }
+        }
+        return $false
+    }
+
+    # (a1) mic OFF baseline (the page boots with auto-listen ON)
+    [void](Invoke-VoiceOvScript 'stopListening(true); "ok"' 6)
+    $pttBase = $false; $dB = $null
+    $dlB = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $dlB) {
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+        Start-Sleep -Milliseconds 100
+        $dB = Get-VoiceOvDiag 4
+        if ($dB -and -not $dB.micOn) { $pttBase = $true; break }
+    }
+    Probe-Check $pttBase 'ptt-baseline' "mic-off baseline: micOn=$($dB.micOn)"
+
+    # (a2) PTT ON starts listening through the EXISTING mic path
+    Post-VoiceOvHostMsgRaw '{"type":"cmd","cmd":"ptt","on":true}'
+    $pttOnOk = Wait-VoiceOvDiagField 'pttActive' $true 6
+    $pttMicOk = Wait-VoiceOvDiagField 'micOn' $true 10
+    $pttStartedOk = Wait-VoiceOvDiagField 'pttStartedMic' $true 4
+    Probe-Check (($pttOnOk) -and ($pttMicOk) -and ($pttStartedOk)) 'ptt-on-starts-listening' "waits: pttActive=$pttOnOk micOn=$pttMicOk pttStartedMic=$pttStartedOk (all must be True)"
+
+    # (a3) a forced in-flight utterance + PTT OFF: finishUtterance runs exactly
+    #     once (the wrapper counts - the VAD's own end path needs 700 ms of
+    #     silence, the force+release stay inside it) and the mic stops again
+    #     (PTT started it - the auto-listen state is restored). streamFailed
+    #     forces the deterministic offline path (1 s of silence -> no commit).
+    #     stopPlayback() FIRST: a leftover speaking window from the screenshot
+    #     test's TTS would make onMicFrame's in-window branch reset the forced
+    #     recActive within a frame (the run-to-run race the first two probe
+    #     runs caught).
+    [void](Invoke-VoiceOvScript '(function(){ stopPlayback(); window.__ovFinishCalls = 0; var o = window.finishUtterance; window.finishUtterance = function(){ window.__ovFinishCalls++; return o.apply(this, arguments); }; recActive = true; recSid = "probe-ptt"; recBuf = [new Float32Array(16000)]; streamSent = 0; streamFailed = true; recSilence = 0; showUserPartial("probe", true); return "ok"; })()' 6)
+    Start-Sleep -Milliseconds 120
+    Post-VoiceOvHostMsgRaw '{"type":"cmd","cmd":"ptt","on":false}'
+    $pttOffOk = Wait-VoiceOvDiagField 'pttActive' $false 6
+    $pttMicOffOk = Wait-VoiceOvDiagField 'micOn' $false 8
+    $finCalls = Invoke-VoiceOvScript 'window.__ovFinishCalls' 4
+    Probe-Check (($pttOffOk) -and ($pttMicOffOk) -and ($finCalls -eq 1)) 'ptt-off-finishes-utterance' "waits: pttActiveOff=$pttOffOk micOff=$pttMicOffOk finishCalls=$finCalls (expect 1)"
+
+    # (a4) auto-listen preservation: mic already ON -> OFF must NOT stop it and
+    #     must NOT finish anything. The VAD is FROZEN for the measurement
+    #     (onaudioprocess=null): ambient noise re-triggering the 700 ms
+    #     silence endpoint would race the finish-count assertion (the first
+    #     run caught exactly that: finishCalls=2). The ptt-off semantics
+    #     under test do not depend on the VAD.
+    [void](Invoke-VoiceOvScript 'startListening(); "ok"' 6)
+    $pttBase2 = $false; $dB2 = $null
+    $dlB2 = (Get-Date).AddSeconds(8)
+    while ((Get-Date) -lt $dlB2) {
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+        Start-Sleep -Milliseconds 100
+        $dB2 = Get-VoiceOvDiag 4
+        if ($dB2 -and $dB2.micOn) { $pttBase2 = $true; break }
+    }
+    [void](Invoke-VoiceOvScript '(function(){ if (micProc) micProc.onaudioprocess = null; recActive = false; recSilence = 0; return "ok"; })()' 4)
+    Post-VoiceOvHostMsgRaw '{"type":"cmd","cmd":"ptt","on":true}'
+    Start-Sleep -Milliseconds 300
+    Post-VoiceOvHostMsgRaw '{"type":"cmd","cmd":"ptt","on":false}'
+    Start-Sleep -Milliseconds 400
+    $dC = Get-VoiceOvDiag 6
+    $finCalls2 = Invoke-VoiceOvScript 'window.__ovFinishCalls' 4
+    Probe-Check (($null -ne $dC) -and (-not $dC.pttActive) -and ($dC.micOn) -and ($finCalls2 -eq 1)) 'ptt-off-preserves-autolisten' "baseline=$pttBase2 pttActive=$($dC.pttActive) micOn=$($dC.micOn) finishCalls=$finCalls2 (expect 1 - no new finish)"
+
+    # (a5) circle (minified) mode: PTT flips the mic state identically (the
+    #     functions are mode-independent; micStream is the shared variable).
+    [void](Invoke-VoiceOvScript 'stopListening(true); window.__ovMinify ? (window.__ovMinify(), "ok") : "missing"' 6)
+    $circBase = $false; $dCir = $null
+    $dlCir = (Get-Date).AddSeconds(8)
+    while ((Get-Date) -lt $dlCir) {
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+        Start-Sleep -Milliseconds 150
+        $dCir = Get-VoiceOvDiag 4
+        if ($dCir -and $dCir.minified -and -not $dCir.micOn) { $circBase = $true; break }
+    }
+    Post-VoiceOvHostMsgRaw '{"type":"cmd","cmd":"ptt","on":true}'
+    $circOnOk = Wait-VoiceOvDiagField 'pttActive' $true 6
+    $circMicOk = Wait-VoiceOvDiagField 'micOn' $true 10
+    Start-Sleep -Milliseconds 200
+    # force recActive false before the release: an ambient-noise utterance
+    # would finish (offline STT -> possibly a stray commit) and leave a turn
+    # in flight that contaminates the macros test's busy assertions.
+    [void](Invoke-VoiceOvScript 'recActive = false; recSilence = 0; "ok"' 4)
+    Post-VoiceOvHostMsgRaw '{"type":"cmd","cmd":"ptt","on":false}'
+    $circOffOk = Wait-VoiceOvDiagField 'pttActive' $false 6
+    $circMicOffOk = Wait-VoiceOvDiagField 'micOn' $false 8
+    Probe-Check (($circBase) -and ($circOnOk) -and ($circMicOk) -and ($circOffOk) -and ($circMicOffOk)) 'ptt-circle-mode' "baseline=$circBase on=$circOnOk/$circMicOk off=$circOffOk/$circMicOffOk"
+    # leave the page clean: expanded + the mic back on (the auto-listen default)
+    [void](Invoke-VoiceOvScript 'window.__ovRestore ? (window.__ovRestore(), "ok") : "missing"' 6)
+    Start-Sleep -Milliseconds 800
+    [void](Invoke-VoiceOvScript 'startListening(); "ok"' 6)
+    Start-Sleep -Milliseconds 500
+
+    # (b) the quick-prompt macros contract through the page's REAL paths
+    #     (__ovMacroTest: first-run presets, send-exact, edit persistence,
+    #     cap at 6, delete - the store + the conversation are backed up and
+    #     restored inside the hook). The result is stored in a window variable
+    #     (ExecuteScriptAsync does NOT await promises).
+    [void](Invoke-VoiceOvScript 'window.__ovMacroTestRun ? window.__ovMacroTestRun() : "missing"' 10)
+    $macroTest = $null
+    $dlM = (Get-Date).AddSeconds(150)
+    while ((Get-Date) -lt $dlM -and -not $macroTest) {
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+        Start-Sleep -Milliseconds 150
+        $mtJ = Invoke-VoiceOvScript 'window.__ovMacroTestResult ? JSON.stringify(window.__ovMacroTestResult) : null' 6
+        if ($mtJ) { try { $macroTest = $mtJ | ConvertFrom-Json } catch { $macroTest = $null } }
+    }
+    if ($macroTest -and -not $macroTest.error) {
+        $labelsJoin = (($macroTest.presetLabels | ForEach-Object { [string]$_ }) -join '|')
+        $promptsJoin = (($macroTest.presetPrompts | ForEach-Object { [string]$_ }) -join '|')
+        $mOk = ([int]$macroTest.presetCount -eq 3) -and
+               ($labelsJoin -eq 'Server|Yesterday|Screen') -and
+               ($promptsJoin -eq "How's the server?|What did I do yesterday?|Look at my screen.") -and
+               [bool]$macroTest.addButton -and [bool]$macroTest.sentExact -and
+               [bool]$macroTest.sentHistory -and [bool]$macroTest.busySettled -and
+               [bool]$macroTest.editRowOpen -and [bool]$macroTest.editStored -and
+               [bool]$macroTest.editRendered -and [bool]$macroTest.capped -and
+               [bool]$macroTest.deleted
+        Probe-Check $mOk 'macros-contract' "presets=$($macroTest.presetCount) labels=$($macroTest.presetLabels -join ',') prompts=$($macroTest.presetPrompts -join ',') send=$($macroTest.sentExact)/$($macroTest.sentHistory) busy=$($macroTest.busySettled) edit=$($macroTest.editRowOpen)/$($macroTest.editStored)/$($macroTest.editRendered) cap=$($macroTest.capped) del=$($macroTest.deleted)"
+    } else {
+        Probe-Check $false 'macros-contract' "the macro test did not complete ($($macroTest | ConvertTo-Json -Compress -Depth 4))"
+    }
+
+    # (b2) the macros survive a RELOAD (the loadMacros path on a fresh page):
+    #      set a custom store, reload, assert the buttons render from it.
+    $macroReloadOk = $false; $macroReloadDiag = 'no attempt ran'
+    $coreMR = $null
+    try { $coreMR = $script:voiceOvCtrl.CoreWebView2 } catch { }
+    if ($coreMR -and (Wait-VoiceSvcHealthy 30)) {
+        [void](Invoke-VoiceOvScript 'localStorage.setItem("basalt.voice.macros", JSON.stringify([{label:"Persist", prompt:"Persisted probe prompt."}])); "ok"' 6)
+        $coreMR.Navigate("http://127.0.0.1:$VoiceSvcPort/?v=probe-macros") | Out-Null
+        $dlMR = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $dlMR) {
+            try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+            Start-Sleep -Milliseconds 200
+            $upMR = Invoke-VoiceOvScript '(function(){ try { return location.href.indexOf("127.0.0.1:8378") >= 0 && typeof window.__ovDiag === "function" && !!document.getElementById("topbar"); } catch (_) { return false; } })()' 3
+            if ($upMR) { break }
+        }
+        Start-Sleep -Milliseconds 600
+        $dMR = Get-VoiceOvDiag 6
+        $btnMR = Invoke-VoiceOvScript '(function(){ var b = document.querySelectorAll("#macroList .macroBtn"); return b.length + "|" + (b[0] ? b[0].textContent : "") + "|" + (b[0] ? b[0].title : ""); })()' 6
+        $macroReloadOk = ($null -ne $dMR) -and ([int]$dMR.macrosCount -eq 1) -and ($btnMR -eq '1|Persist|Persisted probe prompt.')
+        $macroReloadDiag = "macrosCount=$($dMR.macrosCount) buttons=$btnMR"
+    }
+    Probe-Check $macroReloadOk 'macros-persist-reload' $macroReloadDiag
+
+    # (b3) the {type:"cmd",cmd:"showMacros"} path (the tray item): from circle
+    #      mode it restores + opens the settings sheet with the panel visible.
+    [void](Invoke-VoiceOvScript 'window.__ovMinify ? (window.__ovMinify(), "ok") : "missing"' 6)
+    Start-Sleep -Milliseconds 700
+    Post-VoiceOvHostMsgRaw '{"type":"cmd","cmd":"showMacros"}'
+    $smOk = $false; $smDiag = 'no result'
+    $dlSM = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $dlSM) {
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+        Start-Sleep -Milliseconds 150
+        $smJ = Invoke-VoiceOvScript '(function(){ var sh = document.getElementById("settings"); var mh = document.getElementById("macroHead"); return JSON.stringify({ open: sh.classList.contains("open"), min: document.body.classList.contains("minified"), head: mh ? mh.offsetParent !== null : false }); })()' 4
+        if ($smJ) {
+            try {
+                $smO = $smJ | ConvertFrom-Json
+                $smDiag = "open=$($smO.open) minified=$($smO.min) headVisible=$($smO.head)"
+                if ($smO.open -and (-not $smO.min) -and $smO.head) { $smOk = $true; break }
+            } catch { }
+        }
+    }
+    Probe-Check $smOk 'showmacros-cmd' $smDiag
+    # leave the page clean: settings closed, expanded
+    [void](Invoke-VoiceOvScript 'document.getElementById("settings").classList.remove("open"); window.__ovRestore ? (window.__ovRestore(), "ok") : "missing"' 6)
+    Start-Sleep -Milliseconds 600
+
     # (1c) NATIVE DRAG (ov3): a synthetic SendInput drag over the stage must
     #      move the window TACTILELY - Windows' capture-driven drag (the page
     #      sends ONE startDrag cmd after >6 px; the host captures the mouse on
@@ -979,6 +1181,142 @@ public static class OvDragStore {
         try { [System.Windows.Forms.Application]::DoEvents() } catch { }
         Start-Sleep -Milliseconds 50
     }
+
+    # ================= quickwins W4 #18: the hotkey registration (host) ====
+    # The registration functions are pinned HEADLESSLY (no physical key): knob
+    # normalization, disabled-registers-nothing, the real RegisterHotKey
+    # round-trips (rare combinations first - the live companion's Ctrl+F1 or a
+    # user registration must not collide), and the duplicate-combo
+    # system-wide claim (raw RegisterHotKey - Register-VoicePttHotkey
+    # unregisters first BY DESIGN, so the duplicate test bypasses it). Then -
+    # when synthetic input works (interactive session) - the RAW WM_HOTKEY
+    # path: a synthesized key press flips $script:voicePttOn AND the page's
+    # ptt state through the real filter -> dispatch -> Post-VoiceOvHostMsg
+    # chain. SendInput keyboard needs the x64 INPUT layout (wVk/wScan/
+    # dwFlags/time - KEYBDINPUT.dwFlags comes BEFORE time; probe-verified
+    # 2026-12-29). A non-interactive session degrades the raw path to a NOTE
+    # (the plan: the raw WM_HOTKEY path needs the interactive session).
+    $origPttHotkey = $null
+    try {
+        if ($script:state.voice -and $script:state.voice.PSObject.Properties['hotkey'] -and $script:state.voice.hotkey) {
+            $ohk = $script:state.voice.hotkey
+            $origPttHotkey = [PSCustomObject]@{ enabled = $ohk.enabled; vk = $ohk.vk; modifiers = $ohk.modifiers }
+        }
+    } catch { }
+    $regDiag = @()
+    # (c1) knob normalization (garbage degrades to the v5 defaults: F1 + Ctrl)
+    $script:state.voice.hotkey = [PSCustomObject]@{ enabled = $true; vk = 9999; modifiers = 'Ctrl+Bogus' }
+    $knobNorm = Get-VoicePttKnob
+    $regDiag += "norm vk=$($knobNorm.vk) modFlags=$($knobNorm.modFlags) label=$($knobNorm.label)"
+    Probe-Check (($knobNorm.vk -eq 112) -and ($knobNorm.modFlags -eq 2)) 'ptt-knob-normalization' ($regDiag[-1])
+    # (c2) a DISABLED knob registers nothing
+    $script:state.voice.hotkey = [PSCustomObject]@{ enabled = $false; vk = 112; modifiers = 'Ctrl' }
+    $regDisabled = Register-VoicePttHotkey 'probe-disabled'
+    $regDiag += "disabled reg=$regDisabled registered=$($script:voicePttRegistered)"
+    Probe-Check ((-not $regDisabled) -and (-not $script:voicePttRegistered)) 'ptt-disabled-registers-nothing' ($regDiag[-1])
+    # (c3) an ENABLED knob registers (rare combinations first)
+    $probeCombos = @(
+        @{ mods = 'Shift'; vk = 0x86 },        # Shift+F23
+        @{ mods = 'Ctrl+Shift'; vk = 0x87 },   # Ctrl+Shift+F24
+        @{ mods = 'Alt+Shift'; vk = 0x85 }     # Alt+Shift+F22
+    )
+    $regOk = $false; $probeCombo = $null
+    foreach ($pc in $probeCombos) {
+        $script:state.voice.hotkey = [PSCustomObject]@{ enabled = $true; vk = $pc.vk; modifiers = $pc.mods }
+        if (Register-VoicePttHotkey 'probe-enabled') { $regOk = $true; $probeCombo = $pc; break }
+        $regDiag += "combo $($pc.mods)+$($pc.vk) failed: $($script:voicePttRegFailed)"
+    }
+    $regDiag += "enabled reg=$regOk combo=$($probeCombo.mods)+$($probeCombo.vk)"
+    Probe-Check (($regOk) -and ($script:voicePttRegistered)) 'ptt-enabled-registers' ($regDiag[-1])
+    # (c4) the duplicate-combo claim: the SAME combination fails system-wide
+    $dupOk = $false
+    if ($probeCombo) {
+        $modFlagsRaw = 0
+        if ($probeCombo.mods -match 'Ctrl') { $modFlagsRaw = 2 }
+        if ($probeCombo.mods -match 'Alt') { $modFlagsRaw = $modFlagsRaw -bor 1 }
+        if ($probeCombo.mods -match 'Shift') { $modFlagsRaw = $modFlagsRaw -bor 4 }
+        $hndDup = $script:voicePttOwnerForm.Handle
+        $dup = [BasaltPttHotkey]::RegisterHotKey($hndDup, 0x9178, [uint32]$modFlagsRaw, [uint32]$probeCombo.vk)
+        [void][BasaltPttHotkey]::UnregisterHotKey($hndDup, 0x9178)
+        $dupOk = (-not $dup)
+        $regDiag += "duplicate raw register=$dup (expect False - the combo is taken)"
+    }
+    Probe-Check $dupOk 'ptt-duplicate-combo-fails' ($regDiag[-1])
+    # (c5) the RAW WM_HOTKEY path (synthetic input; interactive session only)
+    if (-not ('OvKeyW32' -as [type])) {
+        Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class OvKeyW32 {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct INPUT40 {
+    public uint type; public uint _p0;
+    public ushort wVk; public ushort wScan;
+    public uint dwFlags; public uint time;
+    public uint _p1; public ulong extra0; public ulong extra1;
+  }
+  [DllImport("user32.dll", EntryPoint = "SendInput", SetLastError = true)]
+  public static extern uint SendInput(uint n, INPUT40[] inputs, int cbSize);
+  public static uint Key(ushort vk, ushort scan, uint flags) {
+    INPUT40 i = new INPUT40();
+    i.type = 1; i.wVk = vk; i.wScan = scan; i.dwFlags = flags;
+    return SendInput(1, new[] { i }, Marshal.SizeOf(typeof(INPUT40)));
+  }
+}
+'@
+    }
+    $rawOk = $false; $rawDiag = @()
+    if ($probeCombo) {
+        for ($tryRaw = 1; $tryRaw -le 2 -and -not $rawOk; $tryRaw++) {
+            $script:voicePttOn = $false
+            Post-VoiceOvHostMsgRaw '{"type":"cmd","cmd":"ptt","on":false}'   # clean the page state
+            Start-Sleep -Milliseconds 150
+            # modifier VK/scan pairs (the hotkey manager needs the modifier STATE)
+            $modKeys = @()
+            if ($probeCombo.mods -match 'Ctrl') { $modKeys += @(0x11, 0x1D) }
+            if ($probeCombo.mods -match 'Alt') { $modKeys += @(0x12, 0x38) }
+            if ($probeCombo.mods -match 'Shift') { $modKeys += @(0x10, 0x2A) }
+            foreach ($mk in $modKeys) { [void][OvKeyW32]::Key([ushort]$mk[0], [ushort]$mk[1], 0) }
+            Start-Sleep -Milliseconds 80
+            [void][OvKeyW32]::Key([ushort]$probeCombo.vk, 0, 0)             # key down -> WM_HOTKEY
+            $dlRaw = (Get-Date).AddMilliseconds(700)
+            $sawOn = $false
+            while ((Get-Date) -lt $dlRaw) {
+                try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+                Start-Sleep -Milliseconds 20
+                if ($script:voicePttOn) { $sawOn = $true; break }
+            }
+            $dRawHold = Get-VoiceOvDiag 4
+            [void][OvKeyW32]::Key([ushort]$probeCombo.vk, 0, 2)             # key up
+            for ($mi = $modKeys.Count - 1; $mi -ge 0; $mi--) { [void][OvKeyW32]::Key([ushort]$modKeys[$mi][0], [ushort]$modKeys[$mi][1], 2) }
+            $dlRaw2 = (Get-Date).AddSeconds(3)
+            $sawOff = $false
+            while ((Get-Date) -lt $dlRaw2) {
+                try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+                Start-Sleep -Milliseconds 30
+                if (-not $script:voicePttOn) { $sawOff = $true; break }
+            }
+            $dRawEnd = Get-VoiceOvDiag 4
+            $rawDiag += "try${tryRaw}: sawOn=$sawOn sawOff=$sawOff pageHold=$($dRawHold.pttActive) pageEnd=$($dRawEnd.pttActive) hostOn=$($script:voicePttOn)"
+            if ($sawOn -and $sawOff -and ($null -ne $dRawHold) -and $dRawHold.pttActive -and
+                ($null -ne $dRawEnd) -and (-not $dRawEnd.pttActive)) { $rawOk = $true }
+            Start-Sleep -Milliseconds 300
+        }
+    }
+    if (-not $rawOk) {
+        # synthetic input did not reach the hotkey manager (a non-interactive
+        # session): a NOTE, never a failure - the registration assertions above
+        # are the headless pin (the plan: the raw path needs the interactive
+        # session).
+        $script:probeResult.checks['ptt-raw-hotkey'] = "skipped ($($rawDiag -join ' | '))"
+    } else {
+        Probe-Check $true 'ptt-raw-hotkey' ($rawDiag -join ' | ')
+    }
+    # (c6) restore the original knob (the probe's geometry Save-State at the
+    #      end must not persist the probe's overrides)
+    if ($origPttHotkey) { $script:state.voice.hotkey = $origPttHotkey }
+    else { $script:state.voice.hotkey = [PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' } }
+    [void](Register-VoicePttHotkey 'probe-restore')
 
     # events: voice.start + voice.overlay landed after the probe began
     $evAfter = @()

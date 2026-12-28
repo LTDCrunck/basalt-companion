@@ -138,14 +138,18 @@ Page -> host (`window.chrome.webview.postMessage`):
 
 Host -> page: `{type:"pin", on}`, `{type:"mode", minified:<bool>}` (the
 latter after a minify/restore resize so the page layout can sync; the
-user-initiated paths already applied it - the echo is idempotent), and
+user-initiated paths already applied it - the echo is idempotent),
 `{type:"drag", on:<bool>}` (ov3: posted when the native drag
 starts/ends - the startDrag cmd + SetCapture path, NOT a modal loop:
 measured 2026-12-15 there is no WM_ENTERSIZEMOVE/EXITSIZEMOVE on this
 build, so these two messages ARE the lifecycle) so the page can show the
 grabbing cursor and suppress its own moveBy path during the native drag;
 the page's JS drag path STAYS as a fallback and as the probe's test
-channel). The page degrades gracefully without `window.chrome`
+channel). And - quickwins W4 (2026-12-29) - the host-initiated cmd
+envelope `{type:"cmd", cmd:"ptt", on:<bool>}` (the push-to-talk key went
+down/up - see "Push-to-talk" below) and `{type:"cmd", cmd:"showMacros"}`
+(open the quick-prompts panel - see "Quick-prompt macros" below). The page
+degrades gracefully without `window.chrome`
 (plain-browser dev mode: everything works, the cmds no-op).
 
 ### Native drag (ov3, 2026-12-15)
@@ -235,6 +239,67 @@ restore. The mode persists (`localStorage basalt.voice.minified` = "1"/"0");
 on page load a persisted "1" sends `cmd minify` from the EARLIEST script tick
 (the host resizes right after navigation; the brief 400x600 flash is bounded
 by the navigation itself).
+
+### Push-to-talk (quickwins W4 #18, 2026-12-29)
+
+The global hold-to-talk key (state.json `voice.hotkey` - schema v5 ships the
+knob `{enabled, vk, modifiers}`; default **Ctrl+F1**, remappable via the tray
+item "Voice: set push-to-talk key..."):
+
+- **Host side** (`modules\tray.ps1`): `RegisterHotKey` on a HIDDEN owner
+  form's handle + `Application.AddMessageFilter` - WM_HOTKEY (0x0312) arrives
+  on the UI thread's queue and the filter dispatches it; NOT a visible-form
+  subclass (the micro-recipe facts, AGENTS.md). PROBE-VERIFIED 2026-12-29:
+  **WM_HOTKEY fires on the key DOWN only** (never on key up) - the release is
+  therefore detected by a 30 ms `GetAsyncKeyState` poll armed while the key is
+  held. A sub-30 ms tap (the key already up when the message lands) is
+  ignored - push-to-TALK, not a toggle. A disabled knob registers NOTHING; a
+  failed registration (the combination taken by another app) is projected on
+  the tray label, never fatal.
+- **Down**: show/restore the overlay + the lazy sidecar start (the existing
+  `Show-VoiceOverlay` path - idempotent: it adopts a live window and adopts or
+  spawns the sidecar), then `{type:"cmd",cmd:"ptt",on:true}` to the page.
+  **Up**: `{type:"cmd",cmd:"ptt",on:false}`.
+- **Cold-start race**: a message that cannot be delivered yet (the page not
+  ready - the overlay has never been opened this session) rides a small
+  pending queue (`Post-VoiceOvHostMsg`) drained by a 250 ms timer once
+  `$script:voiceOvReady` flips true. The held state is never lost.
+- **Page side**: the ptt cmd routes into the EXISTING mic handlers - ON
+  starts listening through the same path the mic button calls (the VAD/TTS
+  pipeline untouched; works in circle/minified mode too: every function is
+  mode-independent and `micStream` is the shared state variable); OFF finishes
+  the utterance with the FULL buffer (`finishUtterance` snapshots `recBuf`
+  synchronously, then flushes the unsent tail with `finish=1` ->
+  `handleSttText` -> `commitUserText` -> the normal turn pipeline) and stops
+  the mic again IF PTT itself started it (the auto-listen state is restored,
+  not clobbered). A quick tap while the mic start is still in flight waits
+  for it (bounded 3 s) before the finish/stop sequence.
+- **Sidecar**: NO changes (the page owns the STT session lifecycle).
+- The page's `__ovDiag` reports `pttActive` / `pttStartedMic` (the window
+  probe's PTT checks read them).
+
+### Quick-prompt macros (quickwins W4 #19, 2026-12-29)
+
+PAGE-SIDE ONLY (the page-driven design - no host plumbing beyond the one
+open cmd):
+
+- A "Quick prompts" section in the settings sheet (behind the existing gear):
+  up to 6 editable buttons (label + prompt text), persisted in localStorage
+  under **`basalt.voice.macros`** (JSON array of `{label, prompt}` - the
+  minified-flag persistence pattern; the page state is declared in the top
+  settings block - the earliest-tick TDZ rule). First run (no stored key):
+  the three default presets, editable - "How's the server?" / "What did I do
+  yesterday?" / "Look at my screen." Emptying a prompt removes the macro.
+- Pressing a macro sends the prompt through the EXISTING send path
+  (`commitUserText` - exactly what typing + enter does); the tool chip / TTS
+  pipeline react unchanged.
+- The tray "Voice quick prompts..." item focuses the overlay and posts
+  `{type:"cmd",cmd:"showMacros"}` - the page restores from circle mode first
+  (the panel lives in the expanded settings sheet), opens the sheet and
+  scrolls the Quick prompts header into view.
+- Test hooks: `__ovMacroTest` / `__ovMacroTestRun` (the result is stored in a
+  window variable - ExecuteScriptAsync does not await promises) + the
+  `__ovDiag.macrosCount` field.
 
 ## WebView2 requirements (probe-verified 2026-12-15)
 
