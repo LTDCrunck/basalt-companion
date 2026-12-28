@@ -21,13 +21,19 @@
 
 $script:wv2LibDir  = Join-Path $Dir 'lib\webview2'
 $script:wv2WebDir  = Join-Path $Dir 'web'
-$script:wv2Udf     = Join-Path $env:LOCALAPPDATA 'BasaltCompanion\webview2'
+# 2026-12-28: DEDICATED UDF. The voice overlay keeps 'BasaltCompanion\webview2';
+# concurrent EnsureCoreWebView2Async calls on one shared UDF could fail
+# (0x8007139F) - which is how the voice window probe used to need the live
+# dashboard's browser children killed as a workaround. Separate profiles = no
+# coupling; the dashboard's localStorage is empty anyway (the page is stateless).
+$script:wv2Udf     = Join-Path $env:LOCALAPPDATA 'BasaltCompanion\webview2-dash'
 $script:wv2AsmOk   = $null          # $null = not probed yet; $true/$false = cached verdict
 $script:wv2Runtime = $null          # installed runtime version once found
 $script:wv2Disabled = $false        # missing bits or init failure -> classic only this session
 $script:wv2Win = $null; $script:wv2Ctrl = $null
 $script:wv2Ready = $false
 $script:wv2Wired = $false
+$script:wv2PageAlive = $false   # per window generation: has a page cmd arrived since creation?
 $script:wv2PushSeq = 0
 $script:wv2KvCache = $null; $script:wv2KvAt = [datetime]::MinValue
 
@@ -84,6 +90,17 @@ function Show-Wv2Dashboard {
     if ($script:wv2Win -and $script:wv2Win -is [System.Windows.Forms.Form]) {
         if ($script:wv2Win.IsDisposed) {
             $script:wv2Win = $null; $script:wv2Ctrl = $null; $script:wv2Ready = $false; $script:wv2Wired = $false
+        } elseif (-not $script:wv2PageAlive) {
+            # 2026-12-28 ghost-window fix: the form can outlive its WebView2 browser
+            # children (e.g. a harness killing them to free a UDF lock, or a crash of
+            # the renderer process). No page cmd has arrived for THIS window
+            # generation -> the renderer is dead and the form would re-show as an
+            # empty husk. Dispose the husk (Dispose bypasses the FormClosing
+            # hide-cancel) and rebuild a fresh window below.
+            CLog 'wv2: re-show hit a window with no live renderer - rebuilding'
+            try { if ($script:wv2Ctrl -and -not $script:wv2Ctrl.IsDisposed) { $script:wv2Ctrl.Dispose() } } catch {}
+            try { if (-not $script:wv2Win.IsDisposed) { $script:wv2Win.Dispose() } } catch {}
+            $script:wv2Win = $null; $script:wv2Ctrl = $null; $script:wv2Ready = $false; $script:wv2Wired = $false
         } else {
             if (-not $script:wv2Win.Visible) { $script:wv2Win.Show(); Fix-Visibility $script:wv2Win }
             $script:wv2Win.Activate()
@@ -107,7 +124,7 @@ function Show-Wv2Dashboard {
         $wv.Dock = [System.Windows.Forms.DockStyle]::Fill
         $f.Controls.Add($wv)
         $script:wv2Win = $f; $script:wv2Ctrl = $wv
-        $script:wv2Ready = $false; $script:wv2Wired = $false
+        $script:wv2Ready = $false; $script:wv2Wired = $false; $script:wv2PageAlive = $false
         $script:wv2EnvTask = $null; $script:wv2EnsuredTask = $null; $script:wv2InitStarted = $null
         $f.Show(); $f.Activate()
         Fix-Visibility $f
@@ -174,7 +191,11 @@ function Fail-Wv2([switch]$quiet) {
     # Mark the session classic-only, tear the half-built window down, open the fallback.
     $script:wv2Disabled = $true
     Stop-Wv2InitTimer
-    try { if ($script:wv2Win -and -not $script:wv2Win.IsDisposed) { $script:wv2Win.Close() } } catch {}
+    # Dispose, not Close: FormClosing cancels Close into a Hide, which would leave
+    # the half-built window around as a visible empty ghost (the 2026-12-28
+    # empty-dashboard bug). Dispose tears the husk down for real.
+    try { if ($script:wv2Ctrl -and -not $script:wv2Ctrl.IsDisposed) { $script:wv2Ctrl.Dispose() } } catch {}
+    try { if ($script:wv2Win -and -not $script:wv2Win.IsDisposed) { $script:wv2Win.Dispose() } } catch {}
     $script:wv2Win = $null; $script:wv2Ctrl = $null; $script:wv2Ready = $false; $script:wv2Wired = $false
     try { if (-not $quiet) { Toast 'Dashboard' 'The web dashboard could not start - opened the classic dashboard instead.' 'Warning' } } catch {}
     try { Show-ClassicDashboard } catch { CLog "classic fallback failed: $($_.Exception.Message)" }
@@ -185,6 +206,10 @@ function Handle-Wv2Message($ev) {
     $msg = $null
     try { $msg = $ev.WebMessageAsJson | ConvertFrom-Json } catch { return }
     if (-not $msg -or [string]$msg.type -ne 'cmd') { return }
+    # Liveness handshake: the page posts 'refresh' on load (and its refresh button
+    # re-posts) - any cmd proves THIS window generation's renderer is alive, which
+    # is what the re-show path above trusts.
+    $script:wv2PageAlive = $true
     switch ([string]$msg.cmd) {
         'openWeb' {
             try { Start-Process 'http://127.0.0.1:8081/' } catch { Toast 'Companion' "Could not open the browser: $($_.Exception.Message)" 'Error' }
