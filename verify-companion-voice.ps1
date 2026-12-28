@@ -77,8 +77,15 @@ Check (Test-Path "$Repo\modules\voice-overlay.ps1") 'modules\voice-overlay.ps1 p
 Check (Test-Path "$Repo\modules\voice-health.ps1") 'modules\voice-health.ps1 present'
 Check (Test-Path "$Repo\start-voice-companion.cmd") 'start-voice-companion.cmd present'
 Check (Test-Path "$Repo\test-voice-overlay-window.ps1") 'test-voice-overlay-window.ps1 present'
-Check (Test-Path "$Repo\models\stt\sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8-2026-06-11\tokens.txt") 'Nemotron streaming model hardlink present'
-Check (Test-Path "$Repo\models\stt\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8\tokens.txt") 'Parakeet offline model hardlink present'
+# models/ is gitignored (hardlink copies from the playroom session) - a CI
+# checkout lacks them; degrade to Notes there so the harness stays a contract
+# pin on the dev machine instead of failing every CI run on missing assets.
+$nemoTokens = "$Repo\models\stt\sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8-2026-06-11\tokens.txt"
+$paraTokens = "$Repo\models\stt\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8\tokens.txt"
+if (Test-Path $nemoTokens) { Check $true 'Nemotron streaming model hardlink present' }
+else { Note 'Nemotron model absent (models/ gitignored - CI checkouts lack the hardlinks)' }
+if (Test-Path $paraTokens) { Check $true 'Parakeet offline model hardlink present' }
+else { Note 'Parakeet model absent (models/ gitignored - CI checkouts lack the hardlinks)' }
 $ttsExe = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
 if (Test-Path $ttsExe) { Check $true 'kokoro-sapi setup.exe present' }
 else { Note 'kokoro-sapi setup.exe absent (TTS checks below will degrade)' }
@@ -246,7 +253,9 @@ $e8081 = @(Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction Silen
 if ($e8081.Count -gt 0) { $enginePidBefore = [int]$e8081[0].OwningProcess }
 
 # the closed loop: TTS -> resample -> streaming STT -> final scoring + /llm-stream
-$self = & python "$Repo\voice\selftest.py" "$port" 2>&1 | Out-String
+# (skipped when the STT models are absent - a CI checkout cannot run it)
+$stModels = (Test-Path $nemoTokens) -or (Test-Path $paraTokens)
+$self = if ($stModels) { & python "$Repo\voice\selftest.py" "$port" 2>&1 | Out-String } else { '' }
 $jsonLine = ($self -split "`n" | Where-Object { $_ -match '^\s*[\{\"]' -or $_ -match '^\}' }) -join "`n"
 # selftest prints one JSON object; take from the first '{' to the last '}'
 $i0 = $self.IndexOf('{'); $i1 = $self.LastIndexOf('}')
@@ -265,6 +274,8 @@ if ($st) {
     }
     Check ($st.checks.screenContext.implemented -eq $false -or $st.checks.screenContext.windowTitle) 'selftest: /screen-context stub answers'
     Write-Host "  (selftest detail: $($st | ConvertTo-Json -Depth 5 -Compress))"
+} elseif (-not $stModels) {
+    Note 'selftest closed loop skipped (STT model hardlinks absent - gitignored; CI checkouts cannot run it)'
 } else {
     Check $false "selftest produced parseable JSON (raw: $($self.Substring(0, [Math]::Min(300, $self.Length))))"
 }

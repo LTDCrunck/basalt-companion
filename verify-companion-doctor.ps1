@@ -131,8 +131,27 @@ function Invoke-Doctor([hashtable]$stub) {
     return @{ exit = $LASTEXITCODE; out = $out }
 }
 
-# a stub "companion" process whose command line matches the liveness filter
-$stubProc = Start-Process -FilePath $Pwsh -ArgumentList '-NoProfile', '-Command', '# basalt-companion.ps1 stub; Start-Sleep 180' -WindowStyle Hidden -PassThru
+# a stub "companion" process whose command line matches the liveness filter.
+# CI-robust shape: a script FILE (not a -Command string) + a poll until doctor's
+# own CIM query sees it - a cold runner's WMI can lag the spawn, and the
+# scenarios must not race it.
+$stubDir = Join-Path $root 'stub-companion'
+New-Item -ItemType Directory -Path $stubDir -Force | Out-Null
+$stubScript = Join-Path $stubDir 'basalt-companion.ps1'
+Set-Content -Path $stubScript -Value "# stub companion for the doctor harness (matches the liveness filter)`r`nStart-Sleep 300" -Encoding UTF8
+$stubSeen = $false
+for ($stubAttempt = 1; $stubAttempt -le 2; $stubAttempt++) {
+    $stubProc = Start-Process -FilePath $Pwsh -ArgumentList '-NoProfile', '-File', $stubScript -WindowStyle Hidden -PassThru
+    for ($i = 0; $i -lt 24; $i++) {
+        Start-Sleep -Milliseconds 500
+        if ($stubProc.HasExited) { break }
+        $stubSeen = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -match 'basalt-companion\.ps1' }).Count -ge 1
+        if ($stubSeen) { break }
+    }
+    if ($stubSeen) { break }
+    Write-Host "  (stub companion not CIM-visible - attempt $stubAttempt/2)"
+}
 
 try {
     # ---------------------------------------------------------------- scenario A

@@ -46,8 +46,9 @@ function Copy-ConfigSnapshot([string]$TriggerNote) {
     # config file missing/unreadable degrades to a throttled log line, never a
     # throw: a broken snapshot must never block the write it guards). The .trigger
     # sidecar mirrors the snapshot file name + '.trigger'. Same-second collisions
-    # (two writers inside one second) get a '-2'/'-3' suffix - the name stays
-    # lexicographically chronological either way.
+    # (two writers inside one second) get a '-2'/'-3' suffix. Readers sort by
+    # (stamp, suffix number) DESC - NOT by raw name: '.'(0x2E) > '-'(0x2D) makes
+    # a plain name-descending tiebreak order a same-second pair BACKWARDS.
     $note = [string]$TriggerNote
     if ([string]::IsNullOrWhiteSpace($note)) { $note = 'unnoted' }
     try {
@@ -78,7 +79,9 @@ function Copy-ConfigSnapshot([string]$TriggerNote) {
         # sidecars of the pruned snapshots go with them.
         try {
             $all = @(Get-ChildItem $histDir -Filter 'basalt_config.*.json' -ErrorAction Stop |
-                Sort-Object @{ Expression = 'LastWriteTime'; Descending = $true }, @{ Expression = 'Name'; Descending = $true })
+                Sort-Object @{ Expression = { if ($_.Name -match '^basalt_config\.(\d{8}-\d{6})(?:-\d+)?\.json$') { $Matches[1] } else { $_.Name } }; Descending = $true },
+                            @{ Expression = { if ($_.Name -match '^basalt_config\.\d{8}-\d{6}-(\d+)\.json$') { [int]$Matches[1] } else { 0 } }; Descending = $true },
+                            @{ Expression = 'LastWriteTime'; Descending = $true })
             if ($all.Count -gt $script:ConfigHistoryKeep) {
                 foreach ($old in @($all | Select-Object -Skip $script:ConfigHistoryKeep)) {
                     try { Remove-Item $old.FullName -Force -ErrorAction SilentlyContinue } catch { }
@@ -104,7 +107,9 @@ function Get-ConfigHistory {
         $histDir = Get-ConfigHistoryDir   # $histDir, NOT $dir (the case-insensitive $Dir shadow)
         if (-not (Test-Path $histDir)) { return $out }
         foreach ($f in @(Get-ChildItem $histDir -Filter 'basalt_config.*.json' -ErrorAction Stop |
-                Sort-Object @{ Expression = 'LastWriteTime'; Descending = $true }, @{ Expression = 'Name'; Descending = $true })) {
+                Sort-Object @{ Expression = { if ($_.Name -match '^basalt_config\.(\d{8}-\d{6})(?:-\d+)?\.json$') { $Matches[1] } else { $_.Name } }; Descending = $true },
+                            @{ Expression = { if ($_.Name -match '^basalt_config\.\d{8}-\d{6}-(\d+)\.json$') { [int]$Matches[1] } else { 0 } }; Descending = $true },
+                            @{ Expression = 'LastWriteTime'; Descending = $true })) {
             $trigger = '(no trigger)'
             try {
                 $tf = "$($f.FullName).trigger"
