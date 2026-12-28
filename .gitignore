@@ -25,3 +25,6 @@ voice/voice-service.log*
 .openchamber/
 # pre-change backups (.bak-<date> convention, e.g. the 2026-12-19 resource-gate build)
 *.bak-*
+# quickwins W2 (2026-12-28): config-history snapshots + crash-bundle result file
+config-history/
+crash-bundle-result.json

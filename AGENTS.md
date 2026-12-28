@@ -78,6 +78,20 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        effects; dot-sourced by the UI chain AND the worker.
                        Only the ANNOUNCE edge is damped - gate states, health
                        reasons and gate.hold/release events stay exact.
+  log-viewer.ps1       visibility & safety (quickwins W2, 2026-12-28):
+                       Show-EventViewer - read-only events.jsonl viewer (12 class
+                       chips, source/class/free-text/corr filters, pretty detail
+                       pane, in-place rows keyed ts|seq|source). Tray item.
+  crash-report.ps1     same wave: New-CrashBundle - 8-member zip in
+                       C:\Basalt\crash-reports (keep 10) via a hidden runner
+                       (doctor summary.txt), crash-bundle-result.json +
+                       crash.bundle[.result/.stuck] events under one corr.
+  config-history.ps1   same wave: Copy-ConfigSnapshot before every basalt_config
+                       write (hook inside each writer beside its M12 validators;
+                       trigger-note taxonomy kv-apply/model-switch/last-active/
+                       restart/handoff-to-basalt/alias-swap/restore), diff +
+                       guarded verbatim restore, config-history\ keep 20,
+                       config.backup/config.restore events.
   cost.ps1             cloud-vs-local cost comparison (2026-12-16): the curated
                         hosted-agentic-model table ($script:CloudModels - 8 rows across
                         OpenAI/Anthropic/Google/xAI, benchmark citations + as-of dates,
@@ -377,10 +391,11 @@ verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
 verify-companion-binder.ps1 / verify-companion-worker.ps1 /
 verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1 /
                        verify-companion-cost.ps1 / test-gate-window.ps1 /
-                       test-notify-policy.ps1
-                       the verification harnesses (95 + 39 + 7 + 67 + 33 + 146 +
-                       127 + 65 checks = 579) + the gate probe (50 checks) +
-                       the notify policy probe (106 checks) = 735;
+                       test-notify-policy.ps1 / test-visibility.ps1
+                       the verification harnesses (113 + 39 + 7 + 67 + 45 + 146 +
+                       127 + 65 checks) + the gate probe (50) + the notify policy
+                       probe (106) + the visibility probe (100) = 865; worker and
+                       doctor counts move again with the W3 integration;
                        $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
@@ -1268,7 +1283,10 @@ RUNBOOK's 2026-12-28 sections). Waves 2 (event viewer / crash bundle / config
 history) and 3 (daily digest / client-alignment doctor checks) run in parallel
 build sessions; Wave 4 (voice PTT hotkey + macros, needs the v5 `voice.hotkey`
 block shipped by Wave 1) follows. Live companion restarted 22:50 on the new
-tree; the web dashboard renders again.
+tree; the web dashboard renders again. **Wave 2 landed as `8091123`**
+(log-viewer / crash-report / config-history + test-visibility 100 checks +
+robustness 113) plus the lead's voice-probe UDF override (kills the 82/45
+voice flake at its root); Waves 3 and 5 run in parallel; Wave 4 queues next.
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale

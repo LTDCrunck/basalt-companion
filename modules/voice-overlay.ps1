@@ -469,7 +469,12 @@ function Init-VoiceOvStep {
         return
     }
     if (-not $script:voiceOvEnvTask) {
-        $udf = Join-Path $env:LOCALAPPDATA 'BasaltCompanion\webview2'
+        # 2026-12-28: per-process UDF override. The live companion's overlay holds
+        # the shared 'webview2' UDF; a second concurrent CreateAsync on the same
+        # UDF can fail (0x8007139F) - which is what made the window probe flake.
+        # The probe sets BASALT_VOICE_UDF to a throwaway directory; production
+        # (no env var) keeps the shared, localStorage-persisting UDF.
+        $udf = if ($env:BASALT_VOICE_UDF) { $env:BASALT_VOICE_UDF } else { Join-Path $env:LOCALAPPDATA 'BasaltCompanion\webview2' }
         $script:voiceOvEnvTask = [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::CreateAsync($null, $udf, $null)
         return
     }

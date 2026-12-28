@@ -99,6 +99,10 @@ try {
 # self-contained; the production path always has the real Toast.
 function Toast([string]$t, [string]$x, [string]$k = 'Info') { Write-Host "TOAST [$t/$k] $x" }
 
+# 2026-12-28: probe-only WebView2 UDF (throwaway per run) so the probe's overlay
+# instance never contends with the live companion's shared 'webview2' UDF.
+if (-not $env:BASALT_VOICE_UDF) { $env:BASALT_VOICE_UDF = Join-Path $env:TEMP "opencode\voice-ov-probe-$PID" }
+
 . "$Dir\modules\logging.ps1"
 . "$Dir\modules\state.ps1"
 . "$Dir\modules\events.ps1"
