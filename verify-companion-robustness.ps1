@@ -25,6 +25,11 @@
 #         (qwen4_family.py KV_CHOICES), Get-KvInfo's offline fallback carries the
 #         full 0.8.0+ set, the live probe degrades cleanly, all five table copies
 #         carry the new modes
+#   (xi)  quickwins W2 #24 (2026-12-28): config history - the snapshot-on-write
+#         contract: every config writer path produces EXACTLY ONE snapshot with
+#         its exact trigger note (+ the .trigger sidecar), a rejected M12 write
+#         produces NO snapshot, the snapshot holds the PRE-write config bytes and
+#         a config.backup event rides every snapshot
 # Run:  pwsh -NoProfile -STA -File C:\Users\<user>\AppData\Local\Temp\opencode\verify-companion-robustness.ps1
 # Exit: 0 = all green, 1 = at least one failure (test artifacts kept for inspection).
 
@@ -78,6 +83,11 @@ $KvIndexerBytes   = 1280
 . "$ModDir\disk.ps1"
 . "$ModDir\events.ps1"
 . "$ModDir\dashboard-geom.ps1"
+# quickwins W2 #24 (2026-12-28): the config-history module - the writers in
+# models.ps1/kv.ps1 call Copy-ConfigSnapshot at runtime (it never throws; the
+# snapshot sits beside every atomic write). Dot-sourced here so sections (iii),
+# (vi), (x) and (xi) exercise the REAL hook chain.
+. "$ModDir\config-history.ps1"
 
 # ---------- tiny test framework ----------
 $script:pass = 0; $script:fail = 0
@@ -432,6 +442,82 @@ foreach ($c in @('basalt-companion.ps1', 'doctor.ps1', 'test-gate-window.ps1', '
     if ($txt -notmatch 'nvfp4 = 5760' -or $txt -notmatch 'k8v5 = 8160') { $allCopiesOk = $false; $missingCopies += $c }
 }
 Check $allCopiesOk "all five KvBytesPerToken copies carry nvfp4=5760 + k8v5=8160$(if (-not $allCopiesOk) { " (missing: $($missingCopies -join ', '))" })"
+# restore the test (iii) config for any later reader
+@'
+{
+  "models": [
+    { "model": "Qwen4-35B-A3B-NVFP4.basalt", "kv": "int8", "max-context": 1048576 },
+    { "model": "Qwen4-35B-A3B-abliterated-NVFP4.basalt", "kv": "int8", "max-context": 1048576 },
+    { "model": "Qwen3.8-FN-UD-IQ3_XXS.basalt", "kv": "int8" }
+  ]
+}
+'@ | Set-Content -Path $cfgPath -Encoding UTF8
+Write-Host ''
+
+# ---------- (xi) quickwins W2 #24: config history - the snapshot-on-write contract ----------
+Write-Host 'Test (xi): config history - snapshot-on-write (quickwins W2 #24)'
+# (a) the module loaded; the helpers exist
+Check ($null -ne (Get-Command Copy-ConfigSnapshot -ErrorAction SilentlyContinue)) 'config-history.ps1 loaded (Copy-ConfigSnapshot defined)'
+Check ($null -ne (Get-Command Get-ConfigHistory -ErrorAction SilentlyContinue)) 'config-history.ps1 loaded (Get-ConfigHistory defined)'
+# the history dir holds whatever sections (iii)/(vi)/(x) already produced - measure DELTAS
+function Get-HistSnapshots {
+    @(Get-ChildItem (Join-Path $Dir 'config-history') -Filter 'basalt_config.*.json' -ErrorAction SilentlyContinue)
+}
+function Get-HistCount { (Get-HistSnapshots).Count }
+$baseXi = Get-HistCount
+$evXi0 = @(Get-Content (Join-Path $Dir 'events.jsonl') -ErrorAction SilentlyContinue | Where-Object { $_ -match '"config\.backup"' }).Count
+# (b) Set-BasaltKv: exactly one snapshot, exact trigger note, PRE-write bytes
+$preBytes = [System.IO.File]::ReadAllBytes($cfgPath)
+Set-BasaltKv 'Qwen4-35B-A3B-NVFP4.basalt' 'int8' 0 524288
+Check ((Get-HistCount) -eq ($baseXi + 1)) 'Set-BasaltKv produces exactly one snapshot'
+$latestXi = @(Get-ConfigHistory | Select-Object -First 1)
+Check ($latestXi.trigger -eq 'kv-apply int8') 'the snapshot carries the exact trigger note (kv-apply int8)'
+Check (([string](Get-Content "$($latestXi.path).trigger" -Raw)).Trim() -eq 'kv-apply int8') 'the .trigger sidecar carries the note'
+$postBytes = [System.IO.File]::ReadAllBytes($latestXi.path)
+$preHash = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($preBytes))
+$postHash = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($postBytes))
+Check ($preHash -eq $postHash) 'the snapshot holds the PRE-write config bytes (not the written one)'
+# (c) Set-StrataKv: the basalt_config snapshot rides the Strata writer too, note names the backend
+$baseXi = Get-HistCount
+@'
+{ "args": ["serve", "--kv", "int8", "--max-context", "262144"] }
+'@ | Set-Content -Path "$TestRoot\strata-xi.json" -Encoding UTF8
+Set-StrataKv "$TestRoot\strata-xi.json" 'fp16' -1 0
+Check ((Get-HistCount) -eq ($baseXi + 1)) 'Set-StrataKv produces exactly one snapshot'
+$latestXi = @(Get-ConfigHistory | Select-Object -First 1)
+Check ($latestXi.trigger -eq 'kv-apply strata fp16') 'the Strata write''s snapshot note names the backend (kv-apply strata fp16)'
+# (d) Set-BasaltDefaultOrder: the default note + the -Via context from the call sites
+Set-StateProp 'lastActiveModel' 'Qwen4-35B-A3B-abliterated-NVFP4.basalt'
+$baseXi = Get-HistCount
+Set-BasaltDefaultOrder
+Check ((Get-HistCount) -eq ($baseXi + 1)) 'Set-BasaltDefaultOrder produces exactly one snapshot'
+Check ((@(Get-ConfigHistory | Select-Object -First 1)).trigger -eq 'model-switch') 'the default trigger note is model-switch'
+Set-StateProp 'lastActiveModel' 'Qwen3.8-FN-UD-IQ3_XXS.basalt'
+$baseXi = Get-HistCount
+Set-BasaltDefaultOrder -Via 'restart'
+Check ((Get-HistCount) -eq ($baseXi + 1)) 'Set-BasaltDefaultOrder -Via restart produces exactly one snapshot'
+Check ((@(Get-ConfigHistory | Select-Object -First 1)).trigger -eq 'restart') 'the -Via context becomes the trigger note (restart)'
+# (e) the alias-swap writer
+$baseXi = Get-HistCount
+Set-BasaltQwen4Alias ''
+Check ((Get-HistCount) -eq ($baseXi + 1)) 'Set-BasaltQwen4Alias produces exactly one snapshot'
+Check ((@(Get-ConfigHistory | Select-Object -First 1)).trigger -eq 'alias-swap') 'the alias-swap note is exact'
+# (f) a REJECTED write produces NO snapshot (both validation layers)
+$baseXi = Get-HistCount
+$threw = $false; try { Set-BasaltKv 'Qwen4-35B-A3B-NVFP4.basalt' 'bogus-kv' 0 0 } catch { $threw = $true }
+Check ($threw -and ((Get-HistCount) -eq $baseXi)) 'a rejected KV write (unknown preset) produces no snapshot'
+$baseXi = Get-HistCount
+@'
+{ "models": [ { "model": "A.basalt" }, { "model": "A.basalt" } ] }
+'@ | Set-Content -Path $cfgPath -Encoding UTF8
+$threw = $false; try { Set-BasaltKv 'A.basalt' 'int8' 0 0 } catch { $threw = ($_.Exception.Message -match 'duplicate') }
+Check ($threw -and ((Get-HistCount) -eq $baseXi)) 'a rejected write (shape validation) produces no snapshot'
+# (g) every snapshot carried a config.backup event (path + trigger)
+$evXi1 = @(Get-Content (Join-Path $Dir 'events.jsonl') -ErrorAction SilentlyContinue | Where-Object { $_ -match '"config\.backup"' }).Count
+Check (($evXi1 - $evXi0) -eq 5) "every snapshot write emitted a config.backup event (+$($evXi1 - $evXi0))"
+$backupEv = @(Get-Content (Join-Path $Dir 'events.jsonl') -ErrorAction SilentlyContinue |
+    Where-Object { $_ -match '"config\.backup"' } | Select-Object -Last 1 | ConvertFrom-Json)
+Check (($null -ne $backupEv.detail.path) -and ($null -ne $backupEv.detail.trigger)) 'the config.backup event carries path + trigger'
 # restore the test (iii) config for any later reader
 @'
 {

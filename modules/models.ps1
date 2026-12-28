@@ -68,7 +68,7 @@ function Update-BasaltLastActive {
         if (-not $le -or $le.file -eq [string]$lm[0].file -or [string]$script:state.lastActiveModel -eq $le.file) { return }
         if (Test-ModelSwitchCooldown "last-active tracking for $($le.name)") { return }
         $script:state.lastActiveModel = $le.file; Save-State
-        Set-BasaltDefaultOrder
+        Set-BasaltDefaultOrder -Via 'last-active'   # quickwins W2 #24: the snapshot's trigger note names the caller
         Mark-ModelSwitch
         Write-Event 'ui' 'model.switch' @{ via = 'last-active'; to = $le.file } ''   # M5
         CLog "last-active Basalt model -> $($le.file) (moved to models[0]; next start preloads it)"
@@ -113,11 +113,15 @@ function Get-BasaltKvTargetEntry {
     return $models[0]
 }
 function Set-BasaltDefaultOrder {
+    param([string]$Via = 'model-switch')
     # Basalt preloads models[0] at startup (serve\server.py: registry.slots[0].svc; the launcher
     # passes no --lazy). Start / reboot / KV-restart therefore loaded whatever sat at index 0 -
     # always Flash Next, never the model the chat actually runs (issues #2/#5, 2026-12-09).
     # Move the default (last-active) entry to the front so the preload is the model the user wants.
     # The config file is the only thing that survives a reboot, so the order is written here.
+    # $Via names the CALLER for the config-history snapshot's trigger note
+    # (quickwins W2 #24): 'last-active' / 'restart' / 'handoff-to-basalt' from the
+    # call sites; the default 'model-switch' covers the menu path.
     try {
         $path = "$BasaltDir\basalt_config.json"
         $j = Get-Content $path -Raw | ConvertFrom-Json
@@ -133,6 +137,14 @@ function Set-BasaltDefaultOrder {
         for ($i = 0; $i -lt $models.Count; $i++) { if ($i -ne $idx) { $new.Add($models[$i]) | Out-Null } }
         $j.models = $new.ToArray()
         Assert-BasaltConfigShape $j   # M12 (wave 3): validate BEFORE the atomic write
+        # Quickwins W2 #24 (2026-12-28): snapshot before the write (the M12
+        # validator above already threw on rejection - no snapshot then). The
+        # hook lives HERE (inside the writer), never at the call sites: the
+        # restart/handoff paths that call this function inherit exactly one
+        # snapshot per write. NB [void]: keep the path out of the callers'
+        # pipelines (this function's own catch would swallow an emission error
+        # anyway - the write must not depend on the snapshot).
+        [void](Copy-ConfigSnapshot -TriggerNote ([string]$Via))
         # Atomic write (tmp + Move-Item): the engine reads this file at startup, so a
         # half-written config would fail the python parse. UTF-8 no-BOM is load-bearing
         # (the engine's python parser refuses a BOM - AGENTS.md/RUNBOOK).
@@ -188,7 +200,8 @@ function Test-BasaltEntryLoaded($m, [string]$loadedModel, [object[]]$allModels) 
 }
 function Restart-BasaltForConfig([string]$reason) {
     if (-not (Confirm-DiskSpace 'the server restart')) { return }   # M7 disk guard (wave 3)
-    Set-BasaltDefaultOrder   # the launcher's resurrection re-reads the config: default model first
+    Set-BasaltDefaultOrder -Via 'restart'   # the launcher's resurrection re-reads the config: default model first
+                                           # (quickwins W2 #24: the config-history snapshot's trigger names the caller)
     Stop-ServeTree | Out-Null
     $script:op = 'restart'; $script:opT0 = Get-Date; $script:opPhase = 0
     Toast 'Basalt' "$reason Restarting the server (~1-4 min); the chat pauses meanwhile." 'Info'
@@ -215,6 +228,10 @@ function Set-BasaltQwen4Alias([string]$holderFile) {
         }
     }
     Assert-BasaltConfigShape $j   # M12 (wave 3): validate BEFORE the atomic write
+    # Quickwins W2 #24 (2026-12-28): snapshot before the write (the M12 validator
+    # above already threw on rejection - no snapshot then). NB [void]: the path
+    # stays out of the callers' pipelines.
+    [void](Copy-ConfigSnapshot -TriggerNote 'alias-swap')
     # Atomic write (tmp + Move-Item) - see Set-BasaltDefaultOrder; UTF-8 no-BOM is
     # load-bearing (the engine's python parser refuses a BOM).
     [System.IO.File]::WriteAllText("$path.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))

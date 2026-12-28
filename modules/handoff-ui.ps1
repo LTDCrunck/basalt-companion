@@ -107,7 +107,7 @@ function Start-Handoff([string]$direction, [switch]$leaveDown, [string]$baseConf
     $script:hoCorr = (New-Guid).ToString('N')
     Write-Event 'ui' 'handoff.start' @{ direction = $direction; baseConfig = [string]$baseConfig; fromProfile = [string]$fromProfile; leaveDown = [bool]$leaveDown } $script:hoCorr
     if (Test-Path $HoResultFile) { Remove-Item $HoResultFile -Force -ErrorAction SilentlyContinue }
-    if ($direction -eq 'ToBasalt') { Set-BasaltDefaultOrder }   # handoff.ps1 launches run-basalt.ps1: default model must be models[0]
+    if ($direction -eq 'ToBasalt') { Set-BasaltDefaultOrder -Via 'handoff-to-basalt' }   # handoff.ps1 launches run-basalt.ps1: default model must be models[0] (quickwins W2 #24: the snapshot's trigger names the caller)
     $hoArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HandoffPs1, '-Direction', $direction)
     if ($leaveDown)   { $hoArgs += '-LeaveDown' }
     if ($baseConfig)  { $hoArgs += @('-BaseConfig', $baseConfig) }

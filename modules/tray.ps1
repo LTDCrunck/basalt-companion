@@ -940,7 +940,8 @@ function Rebuild-Menu {
         }
         if (-not (Confirm-DiskSpace 'the server restart')) { return }   # M7 disk guard (wave 3)
         if ($script:IntentionalStop) { Set-IntentionalStop $false 'tray restart' }
-        Set-BasaltDefaultOrder   # the resurrection re-reads the config: default model preloads, not FN
+        Set-BasaltDefaultOrder -Via 'restart'   # the resurrection re-reads the config: default model preloads, not FN
+                                                # (quickwins W2 #24: the config-history snapshot's trigger names the caller)
         Stop-ServeTree | Out-Null
         $script:op = 'restart'; $script:opT0 = Get-Date; $script:opPhase = 0
         Toast 'Basalt' 'Restarting... if your launcher terminal is open it comes back by itself (~1-4 min).' 'Info'
@@ -1124,6 +1125,27 @@ function Rebuild-Menu {
     })
     $script:cms.Items.Add($miAn) | Out-Null
 
+    # Quickwins W2 #16 (2026-12-28): the unified log & event viewer - ONE
+    # read-only window over events.jsonl (filters + search + corr-episode
+    # grouping; the detail pane pretty-prints the selected event).
+    $miEvtLog = New-Object System.Windows.Forms.ToolStripMenuItem('View event log...')
+    $miEvtLog.Add_Click({
+        try { Show-EventViewer }
+        catch { Toast 'Companion' "Could not open the event viewer: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($miEvtLog) | Out-Null
+
+    # Quickwins W2 #24 (2026-12-28): the config history - every config write
+    # snapshots basalt_config.json first (config-history\); this window lists
+    # the snapshots, diffs them against the live config and restores a version
+    # through the normal validated path.
+    $miCfgHist = New-Object System.Windows.Forms.ToolStripMenuItem('Config history...')
+    $miCfgHist.Add_Click({
+        try { Show-ConfigHistoryWindow }
+        catch { Toast 'Companion' "Could not open the config history: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($miCfgHist) | Out-Null
+
     # M9 (wave 6): doctor.ps1 - the read-only self-diagnostic. -NoExit keeps the
     # report window open until the user closes it.
     $miDoc = New-Object System.Windows.Forms.ToolStripMenuItem('Run doctor (self-diagnostic)')
@@ -1132,6 +1154,17 @@ function Rebuild-Menu {
         catch { Toast 'Companion' "Could not start doctor: $($_.Exception.Message)" 'Error' }
     })
     $script:cms.Items.Add($miDoc) | Out-Null
+
+    # Quickwins W2 #9 (2026-12-28): the crash-snapshot bundle - the RUNBOOK's
+    # "If it's slow again" ritual in one click: log tails + config copies + a
+    # read-only doctor run zipped into C:\Basalt\crash-reports (hidden runner,
+    # fire-and-forget; the completion toast carries the zip path).
+    $miCrash = New-Object System.Windows.Forms.ToolStripMenuItem('Create crash report bundle')
+    $miCrash.Add_Click({
+        try { New-CrashBundle 'tray' }
+        catch { Toast 'Companion' "Could not start the crash bundle: $($_.Exception.Message)" 'Error' }
+    })
+    $script:cms.Items.Add($miCrash) | Out-Null
 
     # Companion health (fidelity pass): read-only panel - uptime, pid, engine/model,
     # last status error, watchdog task state and the key file paths.

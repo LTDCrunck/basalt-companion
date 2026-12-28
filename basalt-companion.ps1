@@ -89,6 +89,24 @@
 #                               holders / disk headroom) + the End buttons to free
 #                               it; auto-opened by the gate announcement (status.ps1)
 #                               and by the tray's 'Memory and resource usage...'
+#   modules\config-history.ps1  config history (quickwins W2 #24, 2026-12-28):
+#                               Copy-ConfigSnapshot snapshots basalt_config.json
+#                               BEFORE every config write (config-history\, keep
+#                               20, .trigger sidecars); the "Config history..."
+#                               window lists/diffs/restores them. Zero load-time
+#                               side effects; the writers in kv/models/handoff-ui
+#                               call it at runtime.
+#   modules\log-viewer.ps1      the unified log & event viewer (quickwins W2 #16,
+#                               2026-12-28): Show-EventViewer - a read-only window
+#                               over events.jsonl (source/class/search/corr
+#                               filters, pretty-printed detail pane). Read-only:
+#                               writes no events.
+#   modules\crash-report.ps1    the crash-snapshot bundle (quickwins W2 #9,
+#                               2026-12-28): New-CrashBundle stages the log tails
+#                               + config copies and fires a hidden runner (doctor
+#                               read-only + summary + zip + prune into
+#                               C:\Basalt\crash-reports); the completion toast
+#                               carries the zip path.
 #   modules\tray.ps1            tray icon, toast (fire-and-forget), context menu; runs
 #                               Rebuild-Menu at load time, so it must follow the dashboards
 #   modules\timers.ps1          2 s UI drain timer (applies snapshots + renders),
@@ -220,6 +238,9 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\kv.ps1"
 . "$PSScriptRoot\modules\handoff-ui.ps1"
 . "$PSScriptRoot\modules\gate-window.ps1"
+. "$PSScriptRoot\modules\config-history.ps1"
+. "$PSScriptRoot\modules\log-viewer.ps1"
+. "$PSScriptRoot\modules\crash-report.ps1"
 . "$PSScriptRoot\modules\tray.ps1"
 . "$PSScriptRoot\modules\timers.ps1"
 

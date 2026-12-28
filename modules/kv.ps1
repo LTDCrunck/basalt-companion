@@ -264,6 +264,13 @@ function Set-StrataKv([string]$cfgPath, [string]$kv, [int]$resident, [int]$ctx) 
     }
     $j.args = $list.ToArray()
     Assert-StrataConfigShape $j   # M12 (wave 3): validate the RESULT before the write
+    # Quickwins W2 #24 (2026-12-28): snapshot the CURRENT basalt_config.json before
+    # the write (config-history\basalt_config.<stamp>.json + the .trigger sidecar;
+    # the history window manages that file - the trigger note names THIS writer).
+    # Sibling line AFTER the M12 validators: a rejected write produces no snapshot.
+    # NB [void]: Copy-ConfigSnapshot returns the snapshot path (the harnesses
+    # capture it); the writers must not emit it into their callers' pipelines.
+    [void](Copy-ConfigSnapshot -TriggerNote "kv-apply strata $kv")
     # Atomic write (tmp + Move-Item), UTF-8 no-BOM - same mechanism as the basalt
     # config writers (the strata engine parses this file the same way).
     [System.IO.File]::WriteAllText("$cfgPath.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
@@ -286,6 +293,9 @@ function Set-BasaltKv([string]$modelFile, [string]$kv, [int]$resident, [int]$ctx
         else { $entry | Add-Member -NotePropertyName 'kv-resident' -NotePropertyValue $resident }
     } else { $entry.PSObject.Properties.Remove('kv-resident') }
     Assert-BasaltConfigShape $j   # M12 (wave 3): validate the RESULT before the write
+    # Quickwins W2 #24 (2026-12-28): snapshot before the write (see Set-StrataKv;
+    # the M12 validators above already threw on rejection - no snapshot then).
+    [void](Copy-ConfigSnapshot -TriggerNote "kv-apply $kv")
     # Atomic write (tmp + Move-Item) - see models.ps1 Set-BasaltDefaultOrder; UTF-8
     # no-BOM is load-bearing (the engine's python parser refuses a BOM).
     [System.IO.File]::WriteAllText("$path.tmp", ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
