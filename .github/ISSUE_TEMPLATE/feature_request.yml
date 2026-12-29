@@ -1,0 +1,54 @@
+name: Feature request
+description: A new capability, or a change to an existing one.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This project's contract is: the stack degrades, never breaks, and the
+        tests are the contract (a new feature lands with its harness checks).
+        Factor that into the proposal.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that the companion does not do (or does badly)?
+      placeholder: |
+        I cannot tell from the tray whether a handoff is draining or stuck on
+        the RAM wait - I have to open the gate window to find out.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What you would add or change, and which surface it touches.
+      placeholder: |
+        The tray Server-group handoff item shows the current phase + elapsed
+        (Get-HoPhase already parses it) instead of a static label.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      description: Which part of the companion does it touch?
+      options:
+        - Tray / menus
+        - Dashboard (web or classic)
+        - Handoff / backend switching
+        - Voice companion
+        - Resource gates / notifications
+        - MCP server / ops layer
+        - Doctor / diagnostics
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workaround you use today, or other designs you rejected.
+    validations:
+      required: false

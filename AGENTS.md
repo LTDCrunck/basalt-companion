@@ -516,8 +516,19 @@ tests\              the verification harness suite (2026-12-29: moved from the r
 .github\workflows\verify.yml
                        CI gate (M2): nine harnesses on every push/PR (the eight
                        verify-* + test-suspend, 2026-12-29; windows-latest).
-                       DORMANT until the repo gets a GitHub remote; until then
-                       run them by hand (commands in the file)
+                       the repo HAS a remote (github.com/LTDCrunck/
+                       basalt-companion, 2026-12-29) - CI activates on the next
+                       push; until then run them by hand (commands in the file)
+.github\ISSUE_TEMPLATE\
+                       bug report + feature request forms + config.yml (audit
+                       P8b, 2026-12-29: blank issues off, the wiki + this file
+                       linked as contact links; the forms ask for the doctor
+                       result + the environment block this single-machine tool
+                       needs)
+CHANGELOG.md           the wave-history changelog (audit P8b, 2026-12-29):
+                       Keep-a-Changelog style adapted to this repo's wave-based
+                       shipping; the authoritative per-wave records stay in the
+                       Current status section below
 start-hidden.vbs       hidden start: self-locating (audit P1) - runs THIS file's
                        folder\basalt-companion.ps1 via pwsh.exe (PATH); no absolute path is baked in
 companion.config.json  the ONE machine-path config source (audit P1, 2026-12-29):

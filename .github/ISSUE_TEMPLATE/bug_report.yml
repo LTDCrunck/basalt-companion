@@ -1,0 +1,54 @@
+name: Bug report
+description: Something in the companion misbehaves (tray, dashboard, handoff, voice, gates, MCP).
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing. This is a single-machine tool (Windows + PowerShell 7 +
+        WinForms) - the environment block matters more than usual.
+        Before filing: run `pwsh -NoProfile -STA -File doctor.ps1` and check whether
+        the doctor already names the problem (exit code = health: 0/1/2).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what actually happened.
+      placeholder: |
+        Clicked "Start server" in the tray menu; expected the engine to load;
+        the chip stayed DEGRADED with the reason "RAM warning".
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: |
+        The commands / menu paths / harnesses that reproduce it. A harness name
+        (e.g. "test-gate-window fails") is as good as a recipe.
+      placeholder: |
+        1. stop the server from the tray
+        2. start it again within 60 s
+        3. pwsh -NoProfile -STA -File tests\verify-companion-robustness.ps1
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows build, PowerShell 7 version ($PSVersionTable.PSVersion), engine version, machine (RAM/GPU) if relevant.
+      placeholder: "Win11 26xxx, pwsh 7.6.x, engine 0.12.0, 64 GB / RTX 5070 Ti"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Paste the relevant lines of companion.log / events.jsonl / handoff.log
+        (redact anything sensitive). The event viewer (tray -> Files & logs ->
+        Event log...) filters them for you.
+      render: text
+    validations:
+      required: false

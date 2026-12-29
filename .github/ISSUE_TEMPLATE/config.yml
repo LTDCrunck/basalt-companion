@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Feature wiki
+    url: https://github.com/LTDCrunck/basalt-companion/wiki
+    about: Usage, semantics and gotchas per feature - check it before opening an issue.
+  - name: Architecture + house traps (AGENTS.md)
+    url: https://github.com/LTDCrunck/basalt-companion/blob/master/AGENTS.md
+    about: The internal architecture map; read it before filing anything about the internals.

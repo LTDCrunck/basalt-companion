@@ -149,7 +149,8 @@ if it dies; a deliberate tray Exit writes `.exited` so it stays down until you s
 
 The full feature wiki lives at
 **[github.com/LTDCrunck/basalt-companion/wiki](https://github.com/LTDCrunck/basalt-companion/wiki)** —
-one page per feature with usage, semantics and gotchas. `AGENTS.md` in this repo documents
+one page per feature with usage, semantics and gotchas. `CHANGELOG.md` in this repo
+records the wave history; `AGENTS.md` documents
 the internal architecture and the house traps for anyone extending it; `C:\Basalt\RUNBOOK.md`
 (on the machine this was built for) carries the operational history.
 
