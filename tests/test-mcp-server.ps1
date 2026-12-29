@@ -247,6 +247,40 @@ try {
     Check (@($batch | Where-Object { $_ -isnot [string] -and $_.id -eq 15 }).Count -eq 1) 'the batch answers request 15'
     Check (@($batch | Where-Object { $_ -isnot [string] -and $_.id -eq 16 }).Count -eq 1) 'the batch answers request 16'
 
+    # A9b: P7 protocolVersion negotiation (audit, 2026-12-29) - a supported
+    # proposal is honored; an unsupported one (or none) is answered with the
+    # server's preferred version, NOT echoed back verbatim.
+    Send-McpLine '{"jsonrpc":"2.0","id":20,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}'
+    $r = Read-McpResponse
+    Check (($r -isnot [string]) -and ($r.id -eq 20) -and ($r.result.protocolVersion -eq '2024-11-05')) 'a supported protocolVersion proposal is honored (2024-11-05)'
+    Send-McpLine '{"jsonrpc":"2.0","id":21,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}'
+    $r = Read-McpResponse
+    Check (($r -isnot [string]) -and ($r.id -eq 21) -and ($r.result.protocolVersion -eq '2025-03-26')) 'the other supported version is honored too (2025-03-26)'
+    Send-McpLine '{"jsonrpc":"2.0","id":22,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}'
+    $r = Read-McpResponse
+    Check (($r -isnot [string]) -and ($r.id -eq 22) -and ($r.result.protocolVersion -eq '2025-06-18')) 'an unsupported proposal is answered with the preferred version, NOT echoed'
+    Send-McpLine '{"jsonrpc":"2.0","id":23,"method":"initialize","params":{}}'
+    $r = Read-McpResponse
+    Check (($r -isnot [string]) -and ($r.id -eq 23) -and ($r.result.protocolVersion -eq '2025-06-18')) 'a client proposing no version gets the preferred version'
+    Send-McpLine '{"jsonrpc":"2.0","id":24,"method":"ping"}'
+    $r = Read-McpResponse
+    Check (($r -isnot [string]) -and ($r.id -eq 24) -and ($null -ne $r.result)) 'the channel survives repeated initialize calls'
+
+    # A9c: P7 stdin line cap (audit, 2026-12-29) - an over-long line is
+    # rejected with the parse error and the framing stays aligned (drain).
+    $pad = 'x' * (9 * 1024 * 1024)   # 9 MiB > the 8 MiB cap
+    Send-McpLine ('{"jsonrpc":"2.0","id":25,"method":"ping","params":{"pad":"' + $pad + '"}}')
+    $r = Read-McpResponse
+    Check (($r -isnot [string]) -and ($null -eq $r.id) -and ($r.error.code -eq -32700) -and ($r.error.message -match 'cap')) 'a line over the cap gets the -32700 parse error mentioning the cap'
+    Send-McpLine '{"jsonrpc":"2.0","id":26,"method":"ping"}'
+    $r = Read-McpResponse
+    Check (($r -isnot [string]) -and ($r.id -eq 26) -and ($null -ne $r.result)) 'the framing stays aligned after an over-long line (the next ping answers)'
+    # a JUST-under-cap line still works (the cap is a ceiling, not a floor)
+    $pad2 = 'x' * (7 * 1024 * 1024)
+    Send-McpLine ('{"jsonrpc":"2.0","id":27,"method":"ping","params":{"pad":"' + $pad2 + '"}}')
+    $r = Read-McpResponse
+    Check (($r -isnot [string]) -and ($r.id -eq 27) -and ($null -ne $r.result)) 'a line just under the cap is processed normally'
+
     # A10: the stdout framing rule - EVERY line of the whole session parsed
     Check ($script:StdoutUnparsed -eq 0) "every one of the $($script:StdoutLines) stdout lines parses as JSON (no pretty-printing, no stray output)"
 

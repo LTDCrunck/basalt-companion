@@ -139,6 +139,13 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        snapshot mirror); state.json writes mtime-retried because
                        a THIRD process must not blindly Save-State over the
                        UI's. Zero load-time side effects.
+                       P7 (audit, 2026-12-29) hardens mcp-server.ps1 itself:
+                       initialize NEGOTIATES the protocolVersion (a proposal is
+                       honored only from the 2024-11-05/2025-03-26/2025-06-18
+                       set; anything else or nothing gets the preferred
+                       2025-06-18 - the old code echoed ANY string) and the
+                       stdin reader is capped at ~8 MiB/line (over-long line =
+                       -32700 + drain to the next LF, framing stays aligned).
   config-history.ps1   same wave: Copy-ConfigSnapshot before every basalt_config
                        write (hook inside each writer beside its M12 validators;
                        trigger-note taxonomy kv-apply/model-switch/last-active/

@@ -22,6 +22,15 @@
 #                                  summary, analytics rollup)
 #   Unknown tool/method -> a JSON-RPC ERROR object, never a crash, never stdout noise.
 #
+# P7 guardrails (audit, 2026-12-29): initialize NEGOTIATES the protocolVersion
+# (a client proposal is honored ONLY from $script:McpSupportedProtocols;
+# otherwise - or no proposal - the server answers with its preferred version;
+# the pre-P4 behaviour echoed ANY string back verbatim), and the stdin line
+# reader is CAPPED at ~8 MiB ($script:McpMaxLineChars) - an over-long line is
+# rejected with a -32700 parse error and its remainder drained to the next LF
+# (the framing stays aligned), so a client dumping megabytes without a newline
+# cannot balloon the process.
+#
 # Registration (user-side step after landing - opencode.jsonc mcp section):
 #   "basalt-companion": { "type": "local", "command": ["pwsh", "-NoProfile", "-File",
 #       "C:\\Basalt\\companion\\mcp-server.ps1"] }
@@ -45,6 +54,15 @@ try {
 } catch { }
 
 $script:McpDir = $PSScriptRoot
+
+# P7 (audit, 2026-12-29): the protocolVersion negotiation set + the stdin line
+# cap. $script:McpSupportedProtocols is the ONLY set an initialize proposal is
+# honored from; anything else (or nothing) gets $script:McpPreferredProtocol
+# back. The cap bounds a single newline-delimited frame (~8 MiB of ASCII JSON);
+# an over-long line is rejected + drained, never buffered whole.
+$script:McpSupportedProtocols = @('2024-11-05', '2025-03-26', '2025-06-18')
+$script:McpPreferredProtocol  = '2025-06-18'
+$script:McpMaxLineChars       = 8 * 1024 * 1024
 
 function Write-McpLog([string]$m) {
     # STDERR ONLY - the stdout channel is the protocol itself.
@@ -411,11 +429,17 @@ function Handle-McpRequest($req) {
 
     switch ($method) {
         'initialize' {
-            # Echo the client's protocolVersion when it sends one (interop with
-            # every MCP client generation); default when it does not.
-            $pp = Get-McpArg $req.params 'protocolVersion'
-            $echo = '2024-11-05'
-            if ($pp -and ([string]$pp)) { $echo = [string]$pp }
+            # P7 (audit, 2026-12-29): real protocolVersion negotiation. The
+            # client's proposal is honored ONLY when this server speaks it;
+            # otherwise - or when the client proposes nothing - the server
+            # answers with its preferred version. (The pre-P4 behaviour echoed
+            # ANY string back verbatim, telling a client the server spoke a
+            # version it might not.) The harness pins: 2025-06-18 in -> 2025-06-18
+            # out; unsupported/absent -> the preferred version.
+            $pp = ''
+            try { $pp = [string](Get-McpArg $req.params 'protocolVersion') } catch { $pp = '' }
+            if ($pp -and ($script:McpSupportedProtocols -contains $pp)) { $echo = $pp }
+            else { $echo = $script:McpPreferredProtocol }
             $result = [ordered]@{
                 protocolVersion = $echo
                 capabilities    = [ordered]@{
@@ -468,11 +492,47 @@ function Handle-McpRequest($req) {
 # ============================================================================
 # Main loop - newline-delimited JSON over stdin; clean exit on EOF.
 # ============================================================================
+function Read-McpLine {
+    # P7 (audit, 2026-12-29): a CAPPED replacement for [Console]::In.ReadLine().
+    # Returns the line without its terminator; $null at EOF. CR is skipped (the
+    # clients write CRLF); LF ends the line. Over $script:McpMaxLineChars the
+    # line is REJECTED ($script:McpLastLineOverflow = $true, return '') and its
+    # remainder is DRAINED to the next LF so the framing stays aligned - a client
+    # dumping megabytes without a newline cannot balloon the process.
+    $script:McpLastLineOverflow = $false
+    $sb = New-Object System.Text.StringBuilder
+    $count = 0
+    while ($true) {
+        $c = [Console]::In.Read()
+        if ($c -lt 0) {
+            # EOF: a final line without a terminator is still a line
+            if ($sb.Length -eq 0) { return $null }
+            return $sb.ToString()
+        }
+        if ($c -eq 10) { return $sb.ToString() }
+        if ($c -eq 13) { continue }
+        $count++
+        if ($count -gt $script:McpMaxLineChars) {
+            $script:McpLastLineOverflow = $true
+            while ($true) {
+                $d = [Console]::In.Read()
+                if ($d -lt 0 -or $d -eq 10) { break }
+            }
+            return ''
+        }
+        [void]$sb.Append([char]$c)
+    }
+}
 Write-McpLog "basalt-companion mcp server starting (pid $PID; dir $script:McpDir)"
 try {
     while ($true) {
-        $line = [Console]::In.ReadLine()
+        $line = Read-McpLine
         if ($null -eq $line) { break }                       # stdin EOF - clean exit
+        if ($script:McpLastLineOverflow) {
+            # over-long line: rejected with the parse error, remainder drained
+            Send-McpResponse (New-McpError $null -32700 "parse error - the line exceeds the $($script:McpMaxLineChars)-character cap")
+            continue
+        }
         if (-not $line.Trim()) { continue }
         $parsed = $null
         try { $parsed = $line | ConvertFrom-Json -ErrorAction Stop } catch { $parsed = $null }
