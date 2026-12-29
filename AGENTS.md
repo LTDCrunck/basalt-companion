@@ -1279,7 +1279,12 @@ the full module chain + the window itself headless + the 2026-12-21 UX pins
 (Section 3: the GPU Process Memory counter pipeline, Fill-GateRowList's IN-PLACE
 refresh, the permanent GitHub tray item). CI does NOT run it yet (the
 window probe wants an interactive session); the eight verify-*.ps1 harnesses stay
-the CI gate. Harness suite now 75+39+67+7+30+146+127+65+50 (606), all green.
+the CI gate. Since 2026-12-29 the voice harness's WINDOW PROBE (section C) also
+degrades to a NOTE on a bare CI checkout (no C:\Basalt engine tree: the probe
+needs the mic, the engine on 8081, the kokoro TTS assets and this box's screen
+geometry - the gate-window precedent; the 2026-12-29 CI run proved every runner
+failure environmental, the structural contract checks passed there); the dev
+machine runs the probe in full. Harness suite now 75+39+67+7+30+146+127+65+50 (606), all green.
 
 The 2026-12-28 quick-win program (plan
 `C:\Users\<user>\.opencode\plan\basalt-companion-quickwins-2026-12-28.md`,
