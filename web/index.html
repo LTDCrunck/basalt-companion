@@ -642,7 +642,7 @@ function renderGateway(S){
   var cp=GWCHIP[g.verdict]||GWCHIP.off;
   chip.textContent=cp[2]; chip.style.background=cp[0]; chip.style.color=cp[1];
   chip.title=g.detail||cp[2];
-  addr.textContent=(g.ip?g.ip+':'+(g.port||8443):'');
+  var ga=g.ip||g.liveIp; addr.textContent=(ga?ga+':'+(g.port||8443):'');
   var parts=[
     'caddy '+gwFlag(g.caddyUp,'up','DOWN'),
     'tailscale '+gwFlag(g.tailscaleUp,'up','DOWN'),

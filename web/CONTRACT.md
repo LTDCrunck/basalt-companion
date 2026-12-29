@@ -98,7 +98,11 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   `tailscaleUp`, `ipDrift`, `backendOk`) may each be null when the probe could not
   determine them - render `?`, never assume. `detail` is the worker's human-readable
   one-liner (carries NO token value - fingerprint/length only). `ip`/`port` are the
-  Caddyfile's bind address. **`gateway` is null until the first probe** (the companion
+  Caddyfile's bind address - since 2026-12-29 the production Caddyfile pins the PORT
+  but binds the IP through `{$BASALT_TAILNET_IP}` (injected by autostart.vbs at every
+  start), so `ip` may be null while the gateway is healthy: render `liveIp` (the
+  machine's tailscale IP, in the same object) instead, never blank. **`gateway` is
+  null until the first probe** (the companion
   starts before it; also null if the gateway module is absent) - the page must render
   the PENDING state and never throw.
 - `remoteWanted` (Wave B S4): ALWAYS a bool - the companion-side intent flag

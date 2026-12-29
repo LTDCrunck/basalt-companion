@@ -4,8 +4,12 @@
 # bearer token. This module makes it see it - WITHOUT re-implementing the gateway's
 # config (design decision 1: orchestrate, never re-implement). The repo
 # D:\_code\basalt-tailnet-gateway stays the source of truth: the Caddyfile is parsed
-# LIVE for the bind IP/port (no duplicated constants) and the probes mirror the repo's
-# own scripts\verify.ps1 (curl.exe gauntlet, same expectations).
+# LIVE for the bind port (no duplicated constants) and the probes mirror the repo's
+# own scripts\verify.ps1 (curl.exe gauntlet, same expectations). Since 2026-12-29 the
+# production Caddyfile binds the IP through {$BASALT_TAILNET_IP} (injected by the
+# repo's autostart.vbs at every start): the parser records the env name (ipEnv) and
+# Get-GatewayStatus folds the machine's LIVE tailscale IP in for scope + probes -
+# the config stays the source of truth for the PORT.
 #
 # Get-GatewayStatus([bool]$backendOk) is the single entry point: it probes caddy
 # (listener + scope), tailscale (IPv4), the token file (exists + user/SYSTEM ACL) and
@@ -56,9 +60,12 @@ function Get-GatewayCaddyBind([string]$path) {
     # at column 0 (nested blocks are indented - 'log {' must not win) with an
     # optional scheme:  http://IP:PORT {   IP:PORT {   :PORT {   DOMAIN {
     # The 'bind IP[:PORT]' line inside the site block is the fallback for a
-    # domain/wildcard site address. Returns @{ ip; port; siteAddress; source } -
-    # any field $null when not found. Pure file parse - stubbable per-file.
-    $result = @{ ip = $null; port = $null; siteAddress = $null; source = $null }
+    # domain/wildcard site address. Returns @{ ip; port; siteAddress; source; ipEnv } -
+    # any field $null when not found. ipEnv records the env-var NAME when the bind IP
+    # is a Caddy placeholder ({$BASALT_TAILNET_IP}, the production shape since
+    # 2026-12-29) instead of a literal - the config then pins the PORT only.
+    # Pure file parse - stubbable per-file.
+    $result = @{ ip = $null; port = $null; siteAddress = $null; source = $null; ipEnv = $null }
     if (-not $path -or -not (Test-Path $path)) { return $result }
     try { $lines = @(Get-Content -Path $path -ErrorAction Stop) } catch { return $result }
     $bindIp = $null
@@ -75,6 +82,10 @@ function Get-GatewayCaddyBind([string]$path) {
             $a = $addr -replace '^https?://', ''
             if ($a -match '^([\d\.]+|\[[0-9a-fA-F:]+\]):(\d+)$') {
                 $result.ip = $Matches[1]; $result.port = [int]$Matches[2]; $result.source = 'site'
+            } elseif ($a -match '^\{\$([A-Za-z_]\w*)(?::[^}]*)?\}:(\d+)$') {
+                # env-placeholder IP + literal port (the production shape): ip stays
+                # $null, ipEnv records the var name, the port parses normally.
+                $result.ipEnv = $Matches[1]; $result.port = [int]$Matches[2]; $result.source = 'site'
             } elseif ($a -match '^:(\d+)$') {
                 $result.port = [int]$Matches[1]; $result.source = 'site'
             }
@@ -84,19 +95,25 @@ function Get-GatewayCaddyBind([string]$path) {
     # The 'bind' directive WINS for the IP (caddy semantics: bind overrides the
     # interface part of the site address); the site address wins for the port. A
     # recognised bind line always marks the source ('+bind'), so a parse that saw
-    # both is distinguishable from one that saw only the site line.
+    # both is distinguishable from one that saw only the site line. An env
+    # placeholder on the bind line carries no IP - it only confirms ipEnv.
     if ($bindIp) {
-        $bIp = $null; $bPort = $null
-        if ($bindIp -match '^([\d\.]+|\[[0-9a-fA-F:]+\])$') {
-            $bIp = $Matches[1]
-        } elseif ($bindIp -match '^([\d\.]+|\[[0-9a-fA-F:]+\]):(\d+)$') {
-            $bIp = $Matches[1]; $bPort = [int]$Matches[2]
+        if ($bindIp -match '^\{\$([A-Za-z_]\w*)(?::[^}]*)?\}$') {
+            if (-not $result.ipEnv) { $result.ipEnv = $Matches[1] }
+            if (-not $result.source) { $result.source = 'bind-env' }
+        } else {
+            $bIp = $null; $bPort = $null
+            if ($bindIp -match '^([\d\.]+|\[[0-9a-fA-F:]+\])$') {
+                $bIp = $Matches[1]
+            } elseif ($bindIp -match '^([\d\.]+|\[[0-9a-fA-F:]+\]):(\d+)$') {
+                $bIp = $Matches[1]; $bPort = [int]$Matches[2]
+            }
+            if ($bIp) {
+                $result.ip = $bIp
+                if ($result.source) { $result.source = "$($result.source)+bind" } else { $result.source = 'bind' }
+            }
+            if ($bPort -and -not $result.port) { $result.port = $bPort }
         }
-        if ($bIp) {
-            $result.ip = $bIp
-            if ($result.source) { $result.source = "$($result.source)+bind" } else { $result.source = 'bind' }
-        }
-        if ($bPort -and -not $result.port) { $result.port = $bPort }
     }
     return $result
 }
@@ -234,10 +251,14 @@ function Get-GatewayStatus([bool]$backendOk) {
     #   tokenFingerprint = first-4 + length (never the raw token)
     $problems = New-Object System.Collections.Generic.List[string]
 
-    # 1. Caddyfile = the single source of truth for the bind IP/port (decision 3)
+    # 1. Caddyfile = the single source of truth for the bind IP/port (decision 3).
+    #    Since 2026-12-29 the production Caddyfile pins the PORT literally but binds
+    #    the IP through {$BASALT_TAILNET_IP} (injected by autostart.vbs at every
+    #    start): ip comes back $null with ipEnv set, and the EFFECTIVE expected IP
+    #    folds in the machine's live tailscale IP (steps 3/4/6).
     $bind = Get-GatewayCaddyBind $script:GatewayCaddyfile
     $cfgIp = $bind.ip; $cfgPort = $bind.port
-    if (-not $cfgIp -or -not $cfgPort) { $problems.Add("caddyfile unreadable or no site block ($script:GatewayCaddyfile)") }
+    if (-not $cfgPort) { $problems.Add("caddyfile unreadable or no site block ($script:GatewayCaddyfile)") }
 
     # 2. caddyUp = a LISTENER on the configured port (verify.ps1's own definition)
     $listeners = Get-GatewayListenerAddresses $cfgPort
@@ -250,20 +271,34 @@ function Get-GatewayStatus([bool]$backendOk) {
         }
     }
 
-    # 3. scope: the tailscale IP only, no wildcard (verify.ps1 step 1)
+    # 3. scope: the tailscale IP only, no wildcard (verify.ps1 step 1).
+    #    Env-placeholder Caddyfile ({$BASALT_TAILNET_IP}, production since 2026-12-29):
+    #    the config pins the PORT but no IP - the effective expected IP is the
+    #    machine's LIVE tailscale IP (autostart.vbs injects exactly that at every
+    #    start). A post-start IP change then surfaces HERE as a scope mismatch (the
+    #    old IP keeps listening) instead of as a config-vs-runtime drift.
     $scopeOk = $false
+    $liveIp = $null; $liveIpProbed = $false
     if ($caddyUp) {
         $wild = @($listeners | Where-Object { $_ -in @('0.0.0.0', '::', '*') })
-        if ($cfgIp) {
-            $scopeOk = (($listeners -contains $cfgIp) -and ($wild.Count -eq 0))
-        } else {
-            $scopeOk = ($wild.Count -eq 0); $problems.Add('bind ip unknown - scope not fully verifiable')
+        $wantIp = $cfgIp
+        if (-not $wantIp) {
+            $liveIp = Get-TailscaleIpv4; $liveIpProbed = $true
+            if ($liveIp) { $wantIp = $liveIp }
+            else { $problems.Add('bind ip unknown (env placeholder) and tailscale down - scope not fully verifiable') }
         }
-        if (-not $scopeOk) { $problems.Add("listener scope wrong (want $cfgIp only): $($listeners -join ', ')") }
+        if ($wantIp) {
+            $scopeOk = (($listeners -contains $wantIp) -and ($wild.Count -eq 0))
+        } else {
+            $scopeOk = ($wild.Count -eq 0)
+        }
+        if (-not $scopeOk -and $wantIp) { $problems.Add("listener scope wrong (want $wantIp only): $($listeners -join ', ')") }
     }
 
-    # 4. tailscale state + IP-drift (decision 3: compare BOTH sides at runtime)
-    $liveIp = Get-TailscaleIpv4
+    # 4. tailscale state + IP-drift (decision 3: compare BOTH sides at runtime).
+    #    The live-IP probe is shared with step 3 (placeholder Caddyfiles); it runs
+    #    exactly once per status call either way.
+    if (-not $liveIpProbed) { $liveIp = Get-TailscaleIpv4 }
     $tailscaleUp = [bool]$liveIp
     if (-not $tailscaleUp) { $problems.Add('tailscale down (no IPv4 from tailscale ip -4)') }
     $ipDrift = $null
@@ -286,10 +321,13 @@ function Get-GatewayStatus([bool]$backendOk) {
     }
 
     # 6. the 401/200 gauntlet (verify.ps1 steps 3-4) - only when something listens.
-    #    probeOk = BOTH halves: 401 without the token AND 200 with it.
+    #    probeOk = BOTH halves: 401 without the token AND 200 with it. The probe
+    #    target is the EFFECTIVE ip: the config literal when there is one, else the
+    #    live tailscale IP (placeholder Caddyfiles) - both legs hit the same host.
     $noTokCode = $null; $tokCode = $null; $probeOk = $null
-    if ($caddyUp -and $cfgIp -and $cfgPort) {
-        $url = "http://${cfgIp}:${cfgPort}/v1/models"
+    $probeIp = if ($cfgIp) { $cfgIp } else { $liveIp }
+    if ($caddyUp -and $probeIp -and $cfgPort) {
+        $url = "http://${probeIp}:${cfgPort}/v1/models"
         $noTokCode = Invoke-GatewayHttpCode $url $null
         $noTokOk = ($noTokCode -eq '401')
         if (-not $noTokOk) { $problems.Add("unauth probe: got $noTokCode (want 401)") }

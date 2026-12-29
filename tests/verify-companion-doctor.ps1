@@ -70,22 +70,24 @@ function New-StubTree([string]$name) {
     ($scfg | ConvertTo-Json -Depth 5) | Set-Content "$ldir\doctorstub.json" -Encoding UTF8
     ($scfg | ConvertTo-Json -Depth 5) | Set-Content "$ldir\doctorstub-handoff.json" -Encoding UTF8
     # Wave A (G5): the gateway stub tree - the repo side (Caddyfile/autostart/verify)
-    # and the runtime side (token, startup log). The Caddyfile bind line mirrors
-    # production (100.69.92.43:8443) so the scope/probe checks see the REAL machine's
-    # gateway; the token copies the live one when present (the with-token probe then
-    # hits the live gateway), else a stub value (the probe leg degrades to a warning).
+    # and the runtime side (token, startup log). The Caddyfile mirrors production
+    # (2026-12-29: the env-placeholder shape - the bind IP is {$BASALT_TAILNET_IP},
+    # injected by autostart.vbs at every start), so the scope/tailscale/probe checks
+    # fold the REAL machine's tailscale IP in; the token copies the live one when
+    # present (the with-token probe then hits the live gateway), else a stub value
+    # (the probe leg degrades to a warning).
     $grepo = Join-Path $root "$name\gatewayrepo"
     foreach ($gd in @("$grepo\gateway", "$grepo\scripts")) { New-Item -ItemType Directory -Path $gd -Force | Out-Null }
-    $gwCfg = @"
-# stub Caddyfile (doctor harness) - the site address mirrors production
+    $gwCfg = @'
+# stub Caddyfile (doctor harness) - the production env-placeholder shape
 {
 	admin off
 }
 
-http://100.69.92.43:8443 {
+http://{$BASALT_TAILNET_IP:127.0.0.1}:8443 {
 	reverse_proxy http://127.0.0.1:8081
 }
-"@
+'@
     Set-Content "$grepo\gateway\Caddyfile" $gwCfg -Encoding UTF8
     Set-Content "$grepo\gateway\autostart.vbs" "' stub autostart (file-existence only)" -Encoding UTF8
     Set-Content "$grepo\scripts\verify.ps1" 'exit 0' -Encoding UTF8

@@ -424,6 +424,10 @@ function Get-Wv2State {
             backendOk   = $(if ($null -ne $g.backendOk) { [bool]$g.backendOk } else { $null })
             ip          = $(if ($g.ip) { [string]$g.ip } else { $null })
             port        = $(if ($null -ne $g.port) { [int]$g.port } else { $null })
+            # Since 2026-12-29 the production Caddyfile binds {$BASALT_TAILNET_IP}
+            # (the config pins the PORT only): ip may be null while the gateway is
+            # healthy - the page falls back to this (the machine's live tailscale IP).
+            liveIp      = $(if ($g.liveIp) { [string]$g.liveIp } else { $null })
         }
     }
 

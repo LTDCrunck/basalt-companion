@@ -68,9 +68,10 @@ $TestRoot = Join-Path $env:TEMP ('opencode\basalt-gateway-verify-' + (Get-Date -
 foreach ($d in @('', 'gw', 'runlog', 'strata', 'cache', 'analytics')) { New-Item -ItemType Directory -Path (Join-Path $TestRoot $d) -Force | Out-Null }
 
 # ---------- fixtures ----------
-# A1: the LIVE Caddyfile recorded verbatim (2026-12-14) - the shape the real parser
-# must handle: column-0 global-options '{', a column-0 site block with scheme, an
-# INDENTED 'bind' line, indented nested blocks ('log {', 'route {').
+# A1: the LIVE Caddyfile recorded verbatim (2026-12-14) - the LITERAL-IP shape the
+# real parser must still handle: column-0 global-options '{', a column-0 site block
+# with scheme, an INDENTED 'bind' line, indented nested blocks ('log {', 'route {').
+# (Production switched to the env-placeholder shape on 2026-12-29 - A7 below.)
 @'
 # Basalt remote gateway - tailscale-only listener, Bearer token required.
 # LIVE config: started by gateway\autostart.vbs (HKCU Run "BasaltGateway").
@@ -139,6 +140,34 @@ example.com {
 	admin off
 }
 '@ | Set-Content -Path "$TestRoot\gw\Caddyfile-nosite" -Encoding UTF8
+# A7: the PRODUCTION env-placeholder shape (2026-12-29): the bind IP is
+# {$BASALT_TAILNET_IP:127.0.0.1} - autostart.vbs injects the real tailscale IP at
+# every start, so the config pins the PORT but not the IP: ip stays $null, ipEnv
+# records the env name; Get-GatewayStatus folds the live tailscale IP in (C13/C14).
+@'
+# variant: the production env-placeholder shape (2026-12-29)
+{
+	admin off
+}
+
+http://{$BASALT_TAILNET_IP:127.0.0.1}:8443 {
+	bind {$BASALT_TAILNET_IP:127.0.0.1}
+	reverse_proxy http://127.0.0.1:8081
+}
+'@ | Set-Content -Path "$TestRoot\gw\Caddyfile-env" -Encoding UTF8
+# A8: env-placeholder site address + LITERAL bind (the bind WINS for the IP - the
+# placeholder only means 'this line carries no literal IP')
+@'
+# variant: placeholder site + literal bind line
+{
+	admin off
+}
+
+http://{$BASALT_TAILNET_IP:127.0.0.1}:8443 {
+	bind 100.69.92.43
+	reverse_proxy http://127.0.0.1:8081
+}
+'@ | Set-Content -Path "$TestRoot\gw\Caddyfile-envbind" -Encoding UTF8
 # B: the token fixture - 43 chars, NO trailing newline (the live file's exact shape);
 # the fingerprint must read 'IVXD... (43 chars)' and the raw value must never appear
 # in a detail/event string.
@@ -213,7 +242,9 @@ function Get-GatewayListenerAddresses([int]$port) {
 }
 function Test-GatewayCaddyProcess { return [bool]$script:stubCaddyProc }
 function Get-TailscaleIpv4 { return $script:stubTailscaleIp }
+$script:stubProbeUrls = @()
 function Invoke-GatewayHttpCode([string]$url, [string]$token, [int]$timeoutSec = 10) {
+    $script:stubProbeUrls += $url   # C13: the placeholder fold must probe the LIVE ip
     if ($token) { return [string]$script:stubTok }
     return [string]$script:stubNoTok
 }
@@ -223,6 +254,7 @@ function Reset-GatewayStubs {
     $script:stubTailscaleIp = '100.69.92.43'
     $script:stubNoTok       = '401'
     $script:stubTok         = '200'
+    $script:stubProbeUrls   = @()
     $script:GatewayCaddyfile = "$TestRoot\gw\Caddyfile"
     $script:GatewayTokenFile = "$TestRoot\gw\basalt-token.txt"
     $script:GatewayWanted    = $true
@@ -268,6 +300,17 @@ Check ($b.ip -eq '100.69.92.43' -and $b.port -eq 9000) 'bind line with ip:port f
 # ---- A6: no site block ----
 $b = Get-GatewayCaddyBind "$TestRoot\gw\Caddyfile-nosite"
 Check ($null -eq $b.siteAddress -and $null -eq $b.ip) 'global-options-only Caddyfile: no site block found'
+# ---- A7: the production env-placeholder shape (2026-12-29) ----
+$b = Get-GatewayCaddyBind "$TestRoot\gw\Caddyfile-env"
+Check ($b.port -eq 8443) 'env placeholder: the literal port parses from the site address'
+Check ($null -eq $b.ip) 'env placeholder: no literal IP in the config (ip stays $null)'
+Check ($b.ipEnv -eq 'BASALT_TAILNET_IP') 'env placeholder: ipEnv records the env name'
+Check ($b.siteAddress -eq 'http://{$BASALT_TAILNET_IP:127.0.0.1}:8443') 'env placeholder: site address captured verbatim'
+Check ($b.source -eq 'site') 'env placeholder: source stays site (a placeholder bind adds no IP)'
+# ---- A8: placeholder site + literal bind (the bind wins) ----
+$b = Get-GatewayCaddyBind "$TestRoot\gw\Caddyfile-envbind"
+Check ($b.ip -eq '100.69.92.43' -and $b.port -eq 8443) 'placeholder site + literal bind: the bind IP wins, the site port stands'
+Check ($b.source -like '*bind*') 'placeholder site + literal bind: source marks the bind win'
 
 # ============================================================================
 Write-Host ''
@@ -371,6 +414,27 @@ Check ($st.verdict -eq 'off' -and $st.detail -eq 'remote access deliberately off
 $script:stubListeners = @('100.69.92.43')
 $st = Get-GatewayStatus $true
 Check ($st.verdict -eq 'working') 'wanted=$false but caddy RUNNING -> normal verdict (off never masks a live gateway)'
+Reset-GatewayStubs
+# ---- C13: the env-placeholder Caddyfile (production shape, 2026-12-29): the LIVE
+#      tailscale IP folds in - working verdict, BOTH probe legs hit the live ip,
+#      ipDrift stays $null (the config pins no IP -> nothing to drift against).
+Reset-GatewayStubs
+$script:GatewayCaddyfile = "$TestRoot\gw\Caddyfile-env"
+$st = Get-GatewayStatus $true
+Check ($st.verdict -eq 'working') 'env-placeholder Caddyfile: all up -> working (the live tailscale IP folds in)'
+Check ($st.detail -eq 'remote path ok (caddy + tailscale + token + backend)') 'env-placeholder: the working detail pins verbatim (no extra problems)'
+Check ($null -eq $st.ip -and $st.port -eq 8443) 'env-placeholder: the status ip field is $null (config truth), the port comes from the config'
+Check ($st.ipDrift -eq $null) 'env-placeholder: ipDrift stays $null (unknown, NOT false - there is no config IP)'
+Check ($st.scopeOk) 'env-placeholder: scope verified against the live tailscale IP'
+Check ($script:stubProbeUrls.Count -ge 2 -and @($script:stubProbeUrls | Where-Object { $_ -notmatch '^http://100\.69\.92\.43:8443/' }).Count -eq 0) 'env-placeholder: BOTH probe legs hit the LIVE tailscale IP'
+# ---- C14: env-placeholder + a post-start IP change: the old IP keeps listening,
+#      the live IP differs -> scope mismatch -> degraded (drift detection survives).
+Reset-GatewayStubs
+$script:GatewayCaddyfile = "$TestRoot\gw\Caddyfile-env"
+$script:stubTailscaleIp = '100.77.88.99'   # the IP changed after the last gateway start
+$st = Get-GatewayStatus $true
+Check ($st.verdict -eq 'degraded' -and -not $st.scopeOk) 'env-placeholder + IP change: scope mismatch -> degraded (not working)'
+Check ($st.detail -like '*listener scope wrong*100.77.88.99*') 'env-placeholder + IP change: the scope mismatch names the live IP'
 Reset-GatewayStubs
 
 # ============================================================================

@@ -196,10 +196,16 @@ if ($gwMissing.Count -eq 0) { Doc 'PASS' 'gateway:repo' "repo files present ($Gw
 else { $gwIssues++; Doc 'WARN' 'gateway:repo' "missing: $($gwMissing -join ', ') (repo: $GwRepoDir)" }
 
 # (2) the Caddyfile's bind ip:port (parsed live - the repo owns the config) + caddy process
-$gwIp = $null; $gwPort = 8443
+#     Two accepted shapes: a literal site address (http://IP:PORT) and the production
+#     env-placeholder shape (http://{$BASALT_TAILNET_IP:127.0.0.1}:PORT - autostart.vbs
+#     injects the machine's tailscale IP at every start, so the EXPECTED ip is whatever
+#     tailscale assigned this machine now).
+$gwIp = $null; $gwIpEnv = $null; $gwPort = 8443
 if (Test-Path $GwCaddyfile) {
     try {
-        if ((Get-Content $GwCaddyfile -Raw) -match '(?m)^\s*(?:https?)://([\d\.]+):(\d+)') { $gwIp = $Matches[1]; $gwPort = [int]$Matches[2] }
+        $rawCfg = Get-Content $GwCaddyfile -Raw
+        if ($rawCfg -match '(?m)^\s*(?:https?)://([\d\.]+):(\d+)') { $gwIp = $Matches[1]; $gwPort = [int]$Matches[2] }
+        elseif ($rawCfg -match '(?m)^\s*(?:https?)://\{\$([A-Za-z_]\w*)(?::[^}]*)?\}:(\d+)') { $gwIpEnv = $Matches[1]; $gwPort = [int]$Matches[2] }
     } catch { }
 }
 $caddyProcs = @(Get-Process -Name caddy -ErrorAction SilentlyContinue)
@@ -207,21 +213,37 @@ if ($caddyProcs.Count -gt 0) { Doc 'PASS' 'gateway:caddy' "running (pid $(($cadd
 else { $gwDown = $true; $gwIssues++; Doc 'WARN' 'gateway:caddy' 'no caddy process - gateway down (the only supported start path: gateway\autostart.vbs)' }
 
 # (3) bind scope: the listener must sit on the tailscale IP ONLY (no 0.0.0.0/::/*)
+$gwTsIp = $null
+if ($gwIpEnv) {
+    $gwTsIp = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.IPAddress } | Where-Object { $_ -match '^100\.' } | Select-Object -First 1)
+}
+$wantIp = if ($gwIp) { $gwIp } else { $gwTsIp }
 $gwListeners = @()
-if ($gwIp) {
+if ($wantIp) {
     $gwListeners = @(Get-NetTCPConnection -State Listen -LocalPort $gwPort -ErrorAction SilentlyContinue |
         Select-Object -ExpandProperty LocalAddress -Unique)
     if ($gwListeners.Count -eq 0) {
         $gwDown = $true; $gwIssues++; Doc 'WARN' 'gateway:scope' "nothing listens on :$gwPort (gateway down)"
-    } elseif ((($gwListeners -contains $gwIp)) -and -not (@($gwListeners | Where-Object { $_ -in '0.0.0.0', '::', '*' }).Count)) {
+    } elseif ((($gwListeners -contains $wantIp)) -and -not (@($gwListeners | Where-Object { $_ -in '0.0.0.0', '::', '*' }).Count)) {
         Doc 'PASS' 'gateway:scope' "tailscale IP only ($($gwListeners -join ', '))"
     } else {
-        $gwIssues++; Doc 'WARN' 'gateway:scope' "Caddyfile binds $gwIp but :$gwPort listeners are: $($gwListeners -join ', ')"
+        $wantNote = if ($gwIp) { "Caddyfile binds $gwIp" } else { "expected $wantIp ({`$$gwIpEnv} injected at start)" }
+        $gwIssues++; Doc 'WARN' 'gateway:scope' "$wantNote but :$gwPort listeners are: $($gwListeners -join ', ')"
     }
+} elseif ($gwIpEnv) {
+    $gwIssues++; Doc 'WARN' 'gateway:scope' "bind IP is {`$$gwIpEnv} (injected at start) but this machine has no 100.x address - tailscale down?"
 } else { $gwIssues++; Doc 'WARN' 'gateway:scope' 'no bind ip:port parsed from the Caddyfile' }
 
 # (4) tailscale state / IP drift: the Caddyfile's IP must be assigned to THIS machine
-if (-not $gwIp) { Doc 'INFO' 'gateway:tailscale' 'skipped (no bind IP parsed)' }
+if (-not $gwIp -and -not $gwIpEnv) { Doc 'INFO' 'gateway:tailscale' 'skipped (no bind IP parsed)' }
+elseif ($gwIpEnv) {
+    if ($gwTsIp) {
+        Doc 'PASS' 'gateway:tailscale' "bind IP is {`$$gwIpEnv} (injected by autostart.vbs at start); this machine's tailscale IP: $gwTsIp"
+    } else {
+        $gwDown = $true; $gwIssues++; Doc 'WARN' 'gateway:tailscale' "bind IP is {`$$gwIpEnv} but no 100.x address on this machine - tailscale down?"
+    }
+}
 else {
     $localIPs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
     if ($localIPs -contains $gwIp) {
@@ -274,10 +296,14 @@ if (Test-Path $GwTokenFile) {
 
 # (6) the 401/200 probes (the repo's verify.ps1 gauntlet, abbreviated): only meaningful
 #     with a listener on the bind IP; a 502/503 names the BACKEND, not the gateway.
-if (-not $gwIp -or ($gwListeners -notcontains $gwIp)) {
-    Doc 'INFO' 'gateway:probe' "skipped - no listener on $gwIp`:$gwPort"
+#     The probe target is the EFFECTIVE ip: the config literal when there is one, else
+#     the machine's live tailscale IP (placeholder Caddyfiles - check (3)).
+if (-not $wantIp) {
+    Doc 'INFO' 'gateway:probe' 'skipped - no bind IP known (Caddyfile placeholder + no tailscale IP?)'
+} elseif ($gwListeners -notcontains $wantIp) {
+    Doc 'INFO' 'gateway:probe' "skipped - no listener on ${wantIp}:$gwPort"
 } else {
-    $gwUrl = "http://${gwIp}:${gwPort}/v1/models"
+    $gwUrl = "http://${wantIp}:${gwPort}/v1/models"
     $rc = "$(curl.exe -s -m 10 -o NUL -w '%{http_code}' $gwUrl 2>$null)"
     if ($rc -eq '401') { Doc 'PASS' 'gateway:probe' '401 without token (auth enforced)' }
     else { $gwIssues++; Doc 'WARN' 'gateway:probe' "expected 401 without token, got HTTP $rc" }
