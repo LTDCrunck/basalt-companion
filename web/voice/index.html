@@ -879,6 +879,28 @@ const globe = {
 };
 globe.ctx = globe.canvas.getContext("2d");
 
+// Pulse demo mode (?pulse=1 [&phase=0..1], 2026-12-29): the pulse source is the
+// TTS envelope, so a headless capture (no audio anywhere) renders only the idle
+// breathing and every frame looks identical. This mode feeds the SAME amplitude
+// path a synthetic speech-like envelope; ?phase pins the loop position so
+// per-frame captures are deterministic (the GIF recipe pins one phase per frame).
+const GLOBE_PULSE = { on: false, loop: 2.0, off: 0 };
+{
+    const qp = new URLSearchParams(location.search);
+    if (qp.has("pulse")) {
+        GLOBE_PULSE.on = true;
+        const ph = parseFloat(qp.get("phase") || "0");
+        GLOBE_PULSE.off = (isNaN(ph) ? 0 : ph) * GLOBE_PULSE.loop;
+    }
+}
+function globePulseEnv(u) {
+    // speech-like RMS shape over one loop: one swell + syllable ripple
+    const x = ((u % GLOBE_PULSE.loop) + GLOBE_PULSE.loop) % GLOBE_PULSE.loop;
+    const swell = Math.max(0, Math.sin((x / GLOBE_PULSE.loop) * Math.PI * 2));
+    const syll = 0.55 + 0.45 * Math.sin(x * 19.0);
+    return Math.min(1, 0.05 + swell * syll * 1.2);
+}
+
 function globeResize() {
   // The canvas's OWN rect drives the sizing: identical to the stage rect in
   // expanded mode, and correct in circle mode (the stage/canvas fill the
@@ -967,7 +989,8 @@ function globeFrame(nowMs) {
   const t = nowMs / 1000 - globe.t0;
   const c = audioCtx;
   const ct = c ? c.currentTime : t;
-  const env = globeEnvelopeAt(ct);
+  let env = globeEnvelopeAt(ct);
+  if (GLOBE_PULSE.on) env = globePulseEnv(GLOBE_PULSE.off);   // demo mode: pinned synthetic pulse
   // fluid attack/release smoothing of the pulse
   globe.envSmooth += (env - globe.envSmooth) * (env > globe.envSmooth ? 0.35 : 0.12);
   // circle-mode VU ring: the same attack/release pattern on the mic level
@@ -976,6 +999,7 @@ function globeFrame(nowMs) {
   const speakingNow = speaking || act > 0.02;
   const base = speakingNow ? 0.85 : (micStream ? 0.5 : 0.3);
   globe.yaw += 0.0035 + act * 0.004;
+  if (GLOBE_PULSE.on) globe.yaw = 0.6 + GLOBE_PULSE.off * 0.21;   // demo mode: deterministic gentle rotation per phase
 
   const ctx2 = globe.ctx;
   const { W, H, cx, cy } = globe;
