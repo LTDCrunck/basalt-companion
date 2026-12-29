@@ -61,10 +61,38 @@ The globe pulses in sync with the assistant's voice while it speaks (animated):
 
 <img src="assets/screenshots/voice-globe.gif" alt="The globe pulses while the assistant speaks">
 
-## Quick start
+## Prerequisites (full stack)
 
-Prerequisites: Windows 11, PowerShell 7, the Edge WebView2 runtime, and a Basalt engine
-tree at `C:\Basalt` (see [Getting Started](https://github.com/LTDCrunck/basalt-companion/wiki/Getting-Started)).
+The companion orchestrates an existing stack; it does not install it. Sizes below are
+measured on the box this was built for (64 GB RAM / RTX 5070 Ti).
+
+**Required core**
+
+| What | Notes |
+|---|---|
+| Windows 10/11 x64 | the tray app and the harnesses are WinForms/WinRT |
+| PowerShell 7 at `C:\Program Files\PowerShell\7\pwsh.exe` | the entry script, the watchdog and doctor hardcode this path |
+| Basalt engine tree at `C:\Basalt` | serve binaries (~2 GiB), `run-basalt.ps1`, `basalt_config.json`, `data\profiles\*.prof` (0.8.0+ fatal without them), `logs\` - the engine's own README installs this |
+| At least one model pack in `C:\Basalt\models` | measured: Qwen4-35B NVFP4 32 GiB, Qwen4 STQ 2.25bpw 24 GiB, Nano-95B MXFP4 55 GiB, FN-UD IQ3_XXS 82 GiB |
+| RAM + GPU sized per pack | the launcher waits for >=35 GiB FREE RAM before loading the Qwen4 packs (it page-locks ~29 GiB of experts); VRAM per pack - the default pack runs on a 16 GB card |
+| Disk headroom | the companion prompts below 10 GiB free; budget pack + engine + voice on top of that |
+
+**Optional - the stack degrades, never breaks**
+
+| Missing | What happens |
+|---|---|
+| Edge WebView2 runtime | the web dashboard falls back to the classic GDI+ window; the voice overlay refuses to start |
+| Tailscale + the gateway repo (Caddy, token) | remote access is simply unavailable: the gateway verdict reads DOWN with a "tailscale down" detail; every local feature keeps working; the doctor calls gateway-down DEGRADED, never DOWN |
+| Strata backend (`%LOCALAPPDATA%\Strata` + the CLI) | a handoff ends cleanly (`ok=false`, "strata CLI not found") and the machine stays on Basalt |
+| Voice stack (python on PATH with `numpy` + `sherpa-onnx`, `voice\server.py`, STT models ~1.3 GiB, kokoro TTS assets ~2.3 GiB) | the sidecar never starts; the voice items read off/down and the overlay shows a connection error; the rest of the companion is unaffected |
+| ntfy topic | alerts stay local (toast + events.jsonl) |
+| GitHub / Hugging Face reachability | update checks degrade silently |
+| Autostart + watchdog registration | the companion runs until you close it |
+
+Full walkthrough, hardware notes and the voice-stack details:
+[Getting Started](https://github.com/LTDCrunck/basalt-companion/wiki/Getting-Started).
+
+## Quick start
 
 ```powershell
 # run it (self-relaunches with -STA when needed)
