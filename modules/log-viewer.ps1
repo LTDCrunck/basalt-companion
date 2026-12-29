@@ -42,19 +42,25 @@ $script:EventViewerMaxRows = 2000   # mirrored constant (the gate-window precede
 function Get-EventClass([string]$event) {
     # Map an event name to its class chip. Prefix-based (the event taxonomy is
     # free-form JSONL - the map degrades to 'other' for anything unlisted).
+    # Memoised: the regex ladder ran per row per refresh tick per paint.
     $e = [string]$event
-    if ($e -match '^(health[.]|health$)') { return 'health' }
-    if ($e -match '^gate[.]')   { return 'gate' }
-    if ($e -match '^alert[.]')  { return 'alert' }
-    if ($e -match '^handoff[.]') { return 'handoff' }
-    if ($e -match '^model[.]')  { return 'model' }
-    if ($e -match '^voice[.]')  { return 'voice' }
-    if ($e -match '^(gateway[.]|token[.]|tailnet[.])') { return 'gateway' }
-    if ($e -match '^cost[.]')   { return 'cost' }
-    if ($e -match '^config[.]') { return 'config' }
-    if ($e -match '^digest[.]') { return 'digest' }
-    if ($e -match '^notify[.]') { return 'notify' }
-    return 'other'
+    if (-not $script:EvClassCache) { $script:EvClassCache = @{} }
+    $hit = $script:EvClassCache[$e]
+    if ($null -ne $hit) { return $hit }
+    $r = 'other'
+    if ($e -match '^(health[.]|health$)') { $r = 'health' }
+    elseif ($e -match '^gate[.]')   { $r = 'gate' }
+    elseif ($e -match '^alert[.]')  { $r = 'alert' }
+    elseif ($e -match '^handoff[.]') { $r = 'handoff' }
+    elseif ($e -match '^model[.]')  { $r = 'model' }
+    elseif ($e -match '^voice[.]')  { $r = 'voice' }
+    elseif ($e -match '^(gateway[.]|token[.]|tailnet[.])') { $r = 'gateway' }
+    elseif ($e -match '^cost[.]')   { $r = 'cost' }
+    elseif ($e -match '^config[.]') { $r = 'config' }
+    elseif ($e -match '^digest[.]') { $r = 'digest' }
+    elseif ($e -match '^notify[.]') { $r = 'notify' }
+    $script:EvClassCache[$e] = $r
+    return $r
 }
 
 function Get-EventClasses {
@@ -66,6 +72,11 @@ function Get-EventDetailOneline($obj) {
     # The row's detail phrase: 'k=v' pairs joined, truncated (~90 chars).
     # $obj is the parsed event's detail (PSCustomObject or $null) - never throws.
     if (-not $obj) { return '' }
+    # memoised on the detail object: the property-enumeration + join ran per
+    # row per refresh tick per paint (the 2000-row stress probe: 729 ms/tick)
+    try {
+        if ($obj.PSObject.Properties['__oneline']) { return [string]$obj.__oneline }
+    } catch { }
     try {
         $parts = New-Object System.Collections.Generic.List[string]
         foreach ($p in @($obj.PSObject.Properties)) {
@@ -77,6 +88,7 @@ function Get-EventDetailOneline($obj) {
         }
         $txt = $parts -join ' '
         if ($txt.Length -gt 90) { $txt = $txt.Substring(0, 87) + '...' }
+        try { $obj | Add-Member -NotePropertyName '__oneline' -NotePropertyValue $txt } catch { }
         return $txt
     } catch { return '' }
 }
@@ -97,10 +109,15 @@ function Get-EventRowCells($row) {
     # Pure - the harness pins it. Corr is shown truncated (the full GUID lives
     # in the detail pane); the detail column gets the oneline phrase.
     if (-not $row) { return @('', '', '', '', '', '') }
+    try {
+        if ($row.PSObject.Properties['__cells']) { return [string[]]$row.__cells }
+    } catch { }
     $corr = [string]$row.corr
     if ($corr.Length -gt 8) { $corr = $corr.Substring(0, 8) + '...' }
-    return @([string]$row.ts, [string]$row.source, (Get-EventClass $row.event),
-             [string]$row.event, $corr, (Get-EventDetailOneline $row.detailObj))
+    $cells = @([string]$row.ts, [string]$row.source, (Get-EventClass $row.event),
+               [string]$row.event, $corr, (Get-EventDetailOneline $row.detailObj))
+    try { $row | Add-Member -NotePropertyName '__cells' -NotePropertyValue ([string[]]$cells) } catch { }
+    return $cells
 }
 
 function Get-EventSeverity($row) {
@@ -108,6 +125,9 @@ function Get-EventSeverity($row) {
     # Pure and intentionally small: only events whose outcome a user should SEE
     # at a glance are mapped; everything else stays neutral.
     if (-not $row) { return '' }
+    try {
+        if ($row.PSObject.Properties['__sev']) { return [string]$row.__sev }
+    } catch { }
     $e = [string]$row.event
     $to = ''; $ok = $null; $hasOk = $false
     $d = $row.detailObj
@@ -117,24 +137,24 @@ function Get-EventSeverity($row) {
             if ($d.PSObject.Properties['ok']) { $hasOk = $true; $ok = $d.ok }
         } catch { }
     }
-    if ($e -match '^alert[.]')      { return 'crit' }
-    if ($e -match '^gateway[.]down$') { return 'crit' }
-    if ($e -match '^health[.]transition$') {
-        if ($to -eq 'red') { return 'crit' }
-        if ($to -eq 'yellow') { return 'warn' }
-        if ($to -eq 'green') { return 'ok' }
-        return ''
+    $r = ''
+    if ($e -match '^alert[.]')        { $r = 'crit' }
+    elseif ($e -match '^gateway[.]down$') { $r = 'crit' }
+    elseif ($e -match '^health[.]transition$') {
+        if ($to -eq 'red') { $r = 'crit' }
+        elseif ($to -eq 'yellow') { $r = 'warn' }
+        elseif ($to -eq 'green') { $r = 'ok' }
     }
-    if ($e -match '^handoff[.]result$') {
-        if ($hasOk) { if ($ok -eq $true) { return 'ok' } elseif ($ok -eq $false) { return 'crit' } }
-        return ''
+    elseif ($e -match '^handoff[.]result$') {
+        if ($hasOk) { if ($ok -eq $true) { $r = 'ok' } elseif ($ok -eq $false) { $r = 'crit' } }
     }
-    if ($e -match '^gate[.]hold$')     { return 'warn' }
-    if ($e -match '^health[.]burst$')  { return 'warn' }
-    if ($e -match '^config[.]reject$') { return 'warn' }
-    if ($e -match '^voice[.]down$')    { return 'warn' }
-    if ($e -match '^voice[.]up$')      { return 'ok' }
-    return ''
+    elseif ($e -match '^gate[.]hold$')     { $r = 'warn' }
+    elseif ($e -match '^health[.]burst$')  { $r = 'warn' }
+    elseif ($e -match '^config[.]reject$') { $r = 'warn' }
+    elseif ($e -match '^voice[.]down$')    { $r = 'warn' }
+    elseif ($e -match '^voice[.]up$')      { $r = 'ok' }
+    try { $row | Add-Member -NotePropertyName '__sev' -NotePropertyValue $r } catch { }
+    return $r
 }
 
 function Get-EventSortKey($row, [string]$col) {
@@ -232,6 +252,95 @@ function Get-EventLogTail([string]$path, [int]$maxLines) {
     return $out.ToArray()
 }
 
+function Get-EventTailCached([string]$path, [int]$maxLines) {
+    # The refresh-tick cache. A full re-read + ConvertFrom-Json per line every
+    # 4 s cost ~1.2 s on a 2000-row file (the 2026-12-29 stress probe) and the
+    # UI thread eats it, so:
+    #   - unchanged file (path + length + mtime + cap) -> cached rows for free;
+    #   - same file GREW on a clean line boundary -> parse ONLY the appended
+    #     bytes, prepend them (newest-first) and re-cap (incremental tail);
+    #   - anything else (truncation, rotation, a dirty line boundary) -> full
+    #     re-read. The incremental path never advances past the last complete
+    #     line, so a partial line mid-write is re-read next tick, never lost.
+    $len = -1; $mt = [datetime]::MinValue
+    try {
+        $fi = Get-Item $path -ErrorAction Stop
+        $len = $fi.Length; $mt = $fi.LastWriteTimeUtc
+    } catch { }
+    $c = $script:EvTailCache
+    if ($c -and ($c.path -eq $path) -and ($c.len -eq $len) -and ($c.mtime -eq $mt) -and ($c.max -eq $maxLines)) {
+        return $c.rows
+    }
+    if ($c -and ($c.path -eq $path) -and ($c.max -eq $maxLines) -and ($len -gt $c.len) -and ($c.len -gt 0)) {
+        try {
+            $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try {
+                [void]$fs.Seek($c.len, [System.IO.SeekOrigin]::Begin)
+                $segLen = [int]($len - $c.len)
+                $buf = New-Object byte[] $segLen
+                $read = 0
+                while ($read -lt $segLen) {
+                    $n = $fs.Read($buf, $read, $segLen - $read)
+                    if ($n -le 0) { break }
+                    $read += $n
+                }
+            } finally { $fs.Dispose() }
+            $seg = [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
+            # NO seg[0] check: the cache.len invariant is "sits at the start of
+            # a line" (set by the full-read branch below), so the segment ALWAYS
+            # begins at a line boundary. The old 'seg[0] -ne newline' test was
+            # backwards and made every append fall back to a full re-parse.
+            $lastNl = $seg.LastIndexOf("`n")
+            $keepBytes = if ($lastNl -ge 0) { $lastNl + 1 } else { 0 }
+            $segKeep = $seg.Substring(0, $keepBytes)
+            $newRows = New-Object System.Collections.Generic.List[object]
+            foreach ($ln in ($segKeep -split "`n")) {
+                if (-not $ln.Trim()) { continue }
+                try {
+                    $obj = $ln | ConvertFrom-Json -ErrorAction Stop
+                    if (-not $obj -or -not $obj.PSObject.Properties['ts']) { continue }
+                    $corr = ''; try { if ($obj.PSObject.Properties['corr']) { $corr = [string]$obj.corr } } catch { }
+                    $detailObj = $null; try { if ($obj.PSObject.Properties['detail']) { $detailObj = $obj.detail } } catch { }
+                    $ts = [string]$obj.ts; $seq = [string]$obj.seq
+                    $src = [string]$obj.source; $ev = [string]$obj.event
+                    $newRows.Add([PSCustomObject]@{
+                        ts = $ts; seq = $seq; pid = [string]$obj.pid; source = $src; event = $ev
+                        corr = $corr; detailObj = $detailObj; raw = $ln; key = "$ts|$seq|$src"
+                    })
+                } catch { }
+            }
+            $combined = New-Object System.Collections.Generic.List[object]
+            for ($i = $newRows.Count - 1; $i -ge 0; $i--) { $combined.Add($newRows[$i]) }   # newest first
+            foreach ($r in @($c.rows)) { $combined.Add($r) }
+            $rows = @($combined | Select-Object -First $maxLines)
+            $script:EvTailCache = @{
+                path = $path; len = ($c.len + $keepBytes); mtime = $mt
+                max = $maxLines; rows = $rows
+            }
+            return $rows
+        } catch { }   # any incremental surprise degrades to the full re-read
+    }
+    $rows = @(Get-EventLogTail $path $maxLines)
+    # The line-start invariant: cache.len may only point at a line boundary, so
+    # the next incremental read never starts mid-line. A file that currently
+    # ends mid-line gets the -1 sentinel (incremental declines; full re-reads
+    # continue until the writer completes the line).
+    $cacheLen = $len
+    try {
+        if ($len -gt 0) {
+            $fs2 = [System.IO.File]::Open($path, [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try {
+                [void]$fs2.Seek(-1, [System.IO.SeekOrigin]::End)
+                $cacheLen = $(if ($fs2.ReadByte() -eq 10) { $len } else { -1 })
+            } finally { $fs2.Dispose() }
+        }
+    } catch { $cacheLen = $len }
+    $script:EvTailCache = @{ path = $path; len = $cacheLen; mtime = $mt; max = $maxLines; rows = $rows }
+    return $rows
+}
+
 function Test-EventRowMatch($row, [string]$source, [string]$class, [string]$search, [string]$corr) {
     # The pure filter test: empty filter values pass everything. The free-text
     # search matches the RAW line (case-insensitive). The corr filter is an exact
@@ -314,6 +423,20 @@ function Get-EventSeverityFore([string]$sev) {
 
 # ---------- window layer ----------
 
+function Send-EventLvmScroll($lv, [int]$dy) {
+    # Lazy W32: relative LVM_SCROLL - the scroll-restore primitive, because
+    # ListView.TopItemIndex is GET-ONLY on this .NET build (the 2026-12-29
+    # probe) and setting it throws 'cannot be found ... can be set'.
+    if (-not $script:EvW32Ready) {
+        Add-Type -Namespace BasaltCompanion -Name EvW32 -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+'@
+        $script:EvW32Ready = $true
+    }
+    return [BasaltCompanion.EvW32]::SendMessage($lv.Handle, 0x1019, [IntPtr]::Zero, [IntPtr]$dy)
+}
+
 function Fill-EventRowList($lv, $rows) {
     # Update the grid IN PLACE, keyed by ts|seq|source (the Fill-GateRowList
     # pattern - the 2026-12-21 scroll-jump lesson: surviving rows keep their
@@ -338,10 +461,16 @@ function Fill-EventRowList($lv, $rows) {
             $cells = @(Get-EventRowCells $r)
             if ($map.ContainsKey($key)) {
                 $item = $map[$key].Item
-                for ($i = 0; $i -lt 6; $i++) {
-                    if ($item.SubItems[$i].Text -cne $cells[$i]) { $item.SubItems[$i].Text = $cells[$i] }
+                # REFERENCE-EQUALITY SKIP: the tail cache hands back the SAME
+                # row objects on unchanged ticks, and the cells memo hangs off
+                # the row - so an identical instance needs zero cell work (the
+                # 2000-row stress probe: the comparison loop was ~800 ms/tick).
+                if (-not ($item.Tag -eq $r)) {
+                    for ($i = 0; $i -lt 6; $i++) {
+                        if ($item.SubItems[$i].Text -cne $cells[$i]) { $item.SubItems[$i].Text = $cells[$i] }
+                    }
+                    $item.Tag = $r
                 }
-                $item.Tag = $r
             } else {
                 # NB: a fresh ListViewItem ALWAYS carries one subitem (the text
                 # column) - the first cell goes into it and the other five are
@@ -367,18 +496,38 @@ function Fill-EventRowList($lv, $rows) {
         $same = ($cur.Count -eq $wantOrder.Count)
         if ($same) { for ($i = 0; $i -lt $cur.Count; $i++) { if ($cur[$i] -cne $wantOrder[$i]) { $same = $false; break } } }
         if (-not $same) {
-            # ListViewItem.Index is READ-ONLY on this build (the 2026-12-29
-            # probe), so reposition by remove+insert - which keeps the SAME
-            # instance (the in-place identity lesson) and converges because
-            # each placement only shifts items after the target index.
+            # MOVE THE MISPLACED ITEMS ONLY: the common case (a new event
+            # lands on top of a newest-first list) needs ONE move, not a
+            # rebuild - the 2000-row stress probe showed a full detach/re-add
+            # tick costing ~1.6 s. Guarded against every state the probes
+            # exposed on this build: an item that is not in the list yet is
+            # added ONLY while unparented ('more than one place' trap), and a
+            # move removes before inserting so the index math can never run
+            # out of range. Same ListViewItem instances throughout (the
+            # in-place identity lesson); the scroll is restored by key in
+            # Update-EventViewerLive right after.
             $idx = 0
             foreach ($key in $wantOrder) {
-                $it = $map[$key].Item
+                $ent = $null
+                if ($map.ContainsKey($key)) { $ent = $map[$key] }
+                if (-not $ent -or -not $ent.Item) { continue }
+                $it = $ent.Item
+                if ($it.Index -lt 0) {
+                    # not in the list yet (created this tick or re-attached):
+                    # append it, then the move below seats it at $idx
+                    if (-not $it.Parent) { [void]$lv.Items.Add($it) }
+                }
                 if ($it.Index -ne $idx) {
                     $lv.Items.RemoveAt($it.Index)
                     $lv.Items.Insert($idx, $it)
                 }
                 $idx++
+            }
+            # keys the list still carries but the filter dropped
+            foreach ($it in @($lv.Items)) {
+                if (-not $keep.ContainsKey([string]$it.Tag.key)) {
+                    try { $it.Remove() } catch { }
+                }
             }
         }
     } finally {
@@ -469,7 +618,20 @@ function Update-EventViewerLive($f) {
         }
         $search = ''; try { $search = ([string]$f.EvSearch.Text).Trim() } catch { }
         $corr = [string]$f.EvCorr
-        $all = @(Get-EventLogTail (Join-Path $Dir 'events.jsonl') $script:EventViewerMaxRows)
+        $path = Join-Path $Dir 'events.jsonl'
+        $sig = "$source|$class|$sinceLabel|$search|$corr|$($f.EvSortCol)|$($f.EvSortDesc)"
+        # EARLY SKIP: an unchanged file AND unchanged filters/sort AND a grid
+        # that already reflects them make the whole tick cost nothing - the idle
+        # case (no new event) must not re-walk 2000 rows every 4 s.
+        $fileUnchanged = $false
+        try {
+            $fi2 = Get-Item $path -ErrorAction Stop
+            $fileUnchanged = ($script:EvTailCache -and ($script:EvTailCache.path -eq $path) -and
+                ($script:EvTailCache.len -eq $fi2.Length) -and ($script:EvTailCache.mtime -eq $fi2.LastWriteTimeUtc) -and
+                ($script:EvTailCache.max -eq $script:EventViewerMaxRows))
+        } catch { }
+        if ($fileUnchanged -and ($f.EvSig -eq $sig) -and ($f.EvRows.Items.Count -gt 0)) { return }
+        $all = @(Get-EventTailCached $path $script:EventViewerMaxRows)
         $now = Get-Date
         $kept = New-Object System.Collections.Generic.List[object]
         foreach ($r in $all) {
@@ -508,11 +670,22 @@ function Update-EventViewerLive($f) {
                 $f.EvDetail.Text = ''
             }
             if ($topKey -and $lv.RowMap.ContainsKey($topKey)) {
-                $lv.TopItemIndex = $lv.RowMap[$topKey].Item.Index
+                try {
+                    # restore the scroll by key with a relative LVM_SCROLL
+                    # (dy = wanted top index minus the current one); its own
+                    # try/catch so a scroll quirk never spoils the refresh
+                    $wantIdx = $lv.RowMap[$topKey].Item.Index
+                    $curTop = 0
+                    try { if ($lv.TopItem) { $curTop = $lv.Items.IndexOf($lv.TopItem) } } catch { }
+                    if ($curTop -lt 0) { $curTop = 0 }
+                    $dy = $wantIdx - $curTop
+                    if ($dy -ne 0) { [void](Send-EventLvmScroll $lv $dy) }
+                } catch { }
             }
         } finally { $lv.EvSuppress = $false }
         $f.EvCount.Text = "$($keptArr.Count) of $($all.Count) events$(if ($corr) { " (corr episode)" })$(if ($sinceHours -gt 0) { " (within $sinceLabel)" })"
         $f.EvCorrClear.Visible = [bool]$corr
+        $f.EvSig = $sig
     } catch { try { $f.EvCount.Text = "refresh failed: $($_.Exception.Message)" } catch { } }
 }
 
@@ -896,6 +1069,7 @@ function Show-EventViewer {
             @('EvCopy', $bCopy), @('EvCopyList', $bCopyList),
             @('EvCorrLink', $corrLink), @('EvCorrClear', $corrClear),
             @('EvSortCol', 'time'), @('EvSortDesc', $true),
+            @('EvSig', $null),
             @('EvCorr', ''), @('EvSelected', $null))) {
             $f | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1]
         }
@@ -913,10 +1087,13 @@ function Show-EventViewer {
             $script:eventViewerWin = $null
         })
 
-        Update-EventViewerLive $f
         $script:eventViewerWin = $f
+        # The first fill rides SHOWN, not construction: the window appears
+        # instantly and the (one-time) parse happens right after paint instead
+        # of delaying the window by ~a second (the 2000-row stress probe).
         $f.Add_Shown({
             try {
+                Update-EventViewerLive $f
                 if ($split.SplitterDistance -le 0 -or $split.SplitterDistance -gt ($split.Height - 140)) {
                     $split.SplitterDistance = [Math]::Max(180, [int]($split.Height * 0.62))
                 }

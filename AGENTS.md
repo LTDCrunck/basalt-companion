@@ -91,7 +91,15 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        fill appended new events to the BOTTOM). Owner-draw args
                        on this build are DrawListViewItemEventArgs (.Item/
                        .ItemIndex) - the classic .Index comes back $null.
-                       Tray item.
+                       Perf (2026-12-29, the live freeze + refresh-error fix):
+                       stat-keyed tail cache with an incremental append parse
+                       (cache.len always sits at a line-start), reference-
+                       equality cell skip, early-skip tick when file + filters
+                       are unchanged (idle tick ~4 ms), guarded
+                       move-misplaced reorder (the old detach/re-add threw
+                       'item in more than one place'), first fill rides SHOWN so
+                       the window opens instantly. 2000-row stress: idle 4 ms,
+                       change tick ~260 ms, scroll 2 ms. Tray item.
   crash-report.ps1     same wave: New-CrashBundle - 8-member zip in
                        C:\Basalt\crash-reports (keep 10) via a hidden runner
                        (doctor summary.txt), crash-bundle-result.json +

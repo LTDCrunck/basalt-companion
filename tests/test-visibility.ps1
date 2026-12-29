@@ -270,7 +270,7 @@ $pump.Add_Tick({
         Check (($heads -join ',') -eq 'Time,Source,Class,Event,Corr,Detail') "the column headers read ($($heads -join ','))"
         Check ($w.EvRows.Items.Count -eq 13) "the window renders the fixture rows ($($w.EvRows.Items.Count))"
         Check ($w.EvRows.RowMap.Count -eq 13) 'the row map keys every rendered row'
-        Check ($w.EvCount.Text -match '13 of 13') 'the count label reports the fixture set'
+        Check ($w.EvCount.Text -match '13 of 13') "the count label reports the fixture set (got [$($w.EvCount.Text)])"
         # ---- open-on-newest: the detail pane is never empty on open ----
         Check ($null -ne $w.EvSelected) 'the newest event is selected on open'
         Check ($w.EvDetail.Text -match 'digest\.daily') 'the detail pane shows the newest event (pretty JSON)'
