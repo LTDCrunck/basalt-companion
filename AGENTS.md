@@ -736,8 +736,13 @@ config, probes its state, and spawns its scripts. (Full suite + the depth ladder
 
 - **modules\gateway.ps1** (GA): `Get-GatewayStatus([bool]$backendOk)` folds caddy-up (a
   listener on the Caddyfile's bind port - parsed LIVE, the single source of truth for
-  ip/port), bind SCOPE (the Tailscale IP only, no 0.0.0.0/::/*), Tailscale state +
-  IP-drift (the Caddyfile's IP vs the live `tailscale ip -4`), the token file +
+  the port; since 2026-12-29 the production Caddyfile pins the PORT but binds the IP
+  through `{$BASALT_TAILNET_IP}` - autostart.vbs injects the live tailscale IP at every
+  start, the parser records ipEnv, and the probe folds the LIVE tailscale IP into scope
+  + gauntlet, so a post-start IP change surfaces as a scope mismatch), bind SCOPE (the
+  Tailscale IP only, no 0.0.0.0/::/*), Tailscale state +
+  IP-drift (the Caddyfile's IP vs the live `tailscale ip -4` - literal configs only;
+  placeholder configs have nothing to drift against), the token file +
   user/SYSTEM ACL, and the 401-without / 200-with gauntlet into ONE **composite
   verdict**: `working` / `degraded` / `down` / `off`. Never conflate "caddy up" with
   "remote works" - the verdict is caddy AND tailscale AND token AND backend. `off` is
@@ -1387,9 +1392,11 @@ GitHub pin follow the new structure; suite now 1259 across 14 harnesses, all
 green. The live companion restarted on the new tree.
 ## Related
 
-- Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
-  IP only (`100.x.y.z:8443` - the literal is machine-local, the public docs
-  stay identifier-free), Bearer-token gated, proxies to loopback 8081.
+- Sister repo: `D:\_code\basalt-tailnet-gateway` (PUBLIC since 2026-12-29:
+  github.com/LTDCrunck/basalt-tailnet-gateway, MIT) — Caddy gateway binding the
+  Tailscale IP only, Bearer-token gated, proxies to loopback 8081. The Caddyfile pins
+  the PORT and binds the IP through `{$BASALT_TAILNET_IP}` (autostart.vbs injects it
+  at every start - ADR-8); the literal tailnet IP lives in no public file.
   Ops recipes in its `docs\runbook.md`; health gauntlet `scripts\verify.ps1`. The
   companion probes its state + spawns its scripts (Wave A - see the tailnet gateway
   awareness section); the repo stays the source of truth for its config.

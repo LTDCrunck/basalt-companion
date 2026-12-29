@@ -34,6 +34,8 @@ MCP clients as typed tools.
   with a window that shows exactly what is consuming the blocked resource.
 - **Remote access awareness** — a composite verdict (working / degraded / down / off) for
   the Caddy + Tailscale gateway in front of the engine, with restart and token rotation.
+  The gateway itself lives in its own repo:
+  [LTDCrunck/basalt-tailnet-gateway](https://github.com/LTDCrunck/basalt-tailnet-gateway).
 - **Daily digest + analytics** — a once-a-day money/quality report (local energy cost vs
   hosted APIs), daily sample CSVs with 14-day retention.
 - **MCP server** — a stdio JSON-RPC server (`mcp-server.ps1`) exposing 16 tools and
