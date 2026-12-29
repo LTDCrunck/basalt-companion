@@ -1,24 +1,37 @@
-# basalt-companion module: the unified log & event viewer (quickwins W2 #16, 2026-12-28)
+# basalt-companion module: the unified log & event viewer (quickwins W2 #16, 2026-12-28;
+# AAA UX rebuild 2026-12-29)
 # Show-EventViewer - ONE read-only window over events.jsonl (the structured event
-# log both the UI process and the worker write): rows 'ts | source | event |
-# detail-oneline', newest first, cap $script:EventViewerMaxRows (~2000).
+# log both the UI process and the worker write).
+#
+# The 2026-12-29 rebuild replaces the single-line label rows with a real ANALYSIS
+# surface (user request: "triple A and better, all fields enough space"):
+#   - owner-drawn ListView grid with COLUMNS: time | source | class | event |
+#     corr | detail (the detail column fills the remaining width), column-header
+#     click sorts (default time-descending, click toggles), severity edge-bars +
+#     event-cell colour (crit red / warn amber / ok green), striped rows;
+#   - a resizable window with a SPLITTER between the grid and a LARGE detail
+#     pane: word-wrapped pretty-printed JSON of the selected event plus a
+#     human-readable header line (ts / source / class / event / corr);
+#   - keyboard: arrows/Home/End/PgUp/PgDn navigate, Ctrl+C or double-click
+#     copies the selected event's JSON;
+#   - filters: source, class, a "within" time window (15m/1h/24h/7d), free-text
+#     search over the raw lines and the corr-episode link;
+#   - live refresh stays IN PLACE keyed by ts|seq|source (the gate-window
+#     RowMap lesson) and now also RESTORES the list order (the old in-place fill
+#     appended new events to the BOTTOM of a newest-first list - a real wart);
+#     scroll position and selection survive the refresh.
 # Filters: source (ui/worker), class chips (health/gate/alert/handoff/model/
 # voice/gateway/cost/config/digest/notify/other), free-text search over the RAW
 # lines and the corr-GUID filter (click the corr id in the detail pane -> only
 # that episode; the handoff episodes share ONE corr GUID across processes).
-# Detail pane: the pretty-printed JSON of the selected event + Copy / Open
-# events.jsonl / Open companion.log / Open handoff.log.
 #
 # Rotation-tolerant: events.jsonl rotates at >5 MB to .1/.2/.3 (modules\events.ps1);
 # the tail reader spans the rotations oldest->newest so the viewer never loses
 # history at a rotation boundary, and tolerates the two writers' interleaved
 # appends + corrupt lines (skipped, never fatal).
 #
-# House pattern (gate-window.ps1): FixedDialog + re-entrancy guard + the 4 s
-# refresh ONLY while open (window-owned I/O - the 2 s poll tick stays I/O-free).
-# List rows update IN PLACE keyed by ts|seq|source (the Fill-GateRowList RowMap
-# pattern - the wholesale rebuild reset the scroll every refresh; the source
-# segment disambiguates the two writers' INDEPENDENT seq counters).
+# House pattern (gate-window.ps1): FixedDialog->Sizable + re-entrancy guard + the
+# 4 s refresh ONLY while open (window-owned I/O - the 2 s poll tick stays I/O-free).
 # Zero load-time side effects beyond the one mirrored constant; functions only.
 # Dot-sourced by the entry script (after events.ps1, before tray.ps1). Never run
 # standalone. Read-only: the viewer writes no events.
@@ -69,13 +82,107 @@ function Get-EventDetailOneline($obj) {
 }
 
 function Get-EventRowText($row) {
-    # The list row label: 'ts | source | event | detail-oneline'.
+    # The legacy one-line label form ('ts | source | event | detail-oneline') -
+    # kept as the harness-pinned summary shape; the window renders COLUMNS now.
     if (-not $row) { return '' }
     $d = Get-EventDetailOneline $row.detailObj
     $txt = "$($row.ts) | $($row.source) | $($row.event)"
     if ($d) { $txt += " | $d" }
     if ($row.corr) { $txt += " | corr $($row.corr.Substring(0, [Math]::Min(8, $row.corr.Length)))" }
     return $txt
+}
+
+function Get-EventRowCells($row) {
+    # The grid cells in column order: time, source, class, event, corr, detail.
+    # Pure - the harness pins it. Corr is shown truncated (the full GUID lives
+    # in the detail pane); the detail column gets the oneline phrase.
+    if (-not $row) { return @('', '', '', '', '', '') }
+    $corr = [string]$row.corr
+    if ($corr.Length -gt 8) { $corr = $corr.Substring(0, 8) + '...' }
+    return @([string]$row.ts, [string]$row.source, (Get-EventClass $row.event),
+             [string]$row.event, $corr, (Get-EventDetailOneline $row.detailObj))
+}
+
+function Get-EventSeverity($row) {
+    # 'crit' | 'warn' | 'ok' | '' - the row's edge-bar / event-colour signal.
+    # Pure and intentionally small: only events whose outcome a user should SEE
+    # at a glance are mapped; everything else stays neutral.
+    if (-not $row) { return '' }
+    $e = [string]$row.event
+    $to = ''; $ok = $null; $hasOk = $false
+    $d = $row.detailObj
+    if ($d) {
+        try {
+            if ($d.PSObject.Properties['to']) { $to = [string]$d.to }
+            if ($d.PSObject.Properties['ok']) { $hasOk = $true; $ok = $d.ok }
+        } catch { }
+    }
+    if ($e -match '^alert[.]')      { return 'crit' }
+    if ($e -match '^gateway[.]down$') { return 'crit' }
+    if ($e -match '^health[.]transition$') {
+        if ($to -eq 'red') { return 'crit' }
+        if ($to -eq 'yellow') { return 'warn' }
+        if ($to -eq 'green') { return 'ok' }
+        return ''
+    }
+    if ($e -match '^handoff[.]result$') {
+        if ($hasOk) { if ($ok -eq $true) { return 'ok' } elseif ($ok -eq $false) { return 'crit' } }
+        return ''
+    }
+    if ($e -match '^gate[.]hold$')     { return 'warn' }
+    if ($e -match '^health[.]burst$')  { return 'warn' }
+    if ($e -match '^config[.]reject$') { return 'warn' }
+    if ($e -match '^voice[.]down$')    { return 'warn' }
+    if ($e -match '^voice[.]up$')      { return 'ok' }
+    return ''
+}
+
+function Get-EventSortKey($row, [string]$col) {
+    # The sort key for one column (pure; the harness pins it).
+    switch ([string]$col) {
+        'source' { return [string]$row.source }
+        'class'  { return (Get-EventClass $row.event) }
+        'event'  { return [string]$row.event }
+        'detail' { return (Get-EventDetailOneline $row.detailObj) }
+        'corr'   { return [string]$row.corr }
+        default  { return [string]$row.ts }
+    }
+}
+
+function Sort-EventRows($rows, [string]$col, [bool]$descending) {
+    # Deterministic sort: primary key + the ts string as the tie-breaker (the
+    # reversed list keeps both directions stable). Returns an ARRAY (comma
+    # operator - the 1-element unroll trap, AGENTS.md Pitfalls).
+    $arr = @($rows)
+    if ($arr.Count -lt 2) { return $arr }
+    $dec = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $arr) {
+        $dec.Add([PSCustomObject]@{ r = $r; k = (Get-EventSortKey $r $col); t = [string]$r.ts })
+    }
+    $sorted = @($dec | Sort-Object -Property @{ Expression = 'k' }, @{ Expression = 't' })
+    if ($descending) {
+        $rev = New-Object System.Collections.Generic.List[object]
+        for ($i = $sorted.Count - 1; $i -ge 0; $i--) { $rev.Add($sorted[$i]) }
+        $sorted = $rev.ToArray()
+    }
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($x in $sorted) { $out.Add($x.r) }
+    # NO comma operator: the pipeline unrolls and the consumers re-wrap with @()
+    # (the house array contract - the comma here double-wrapped and made every
+    # caller see ONE element: the inner array)
+    return $out.ToArray()
+}
+
+function Test-EventRowSince($row, $now, [double]$hours) {
+    # The "within" time-window filter (pure; $now injected for the harness).
+    # An unparseable ts row is KEPT (a window filter never hides unreadable rows).
+    if (-not $hours -or $hours -le 0) { return $true }
+    $dt = [datetime]::MinValue
+    $ok = [datetime]::TryParseExact([string]$row.ts, 'yyyy-MM-dd HH:mm:ss',
+        [System.Globalization.CultureInfo]::InvariantCulture,
+        [System.Globalization.DateTimeStyles]::NoCurrentDateDefault, [ref]$dt)
+    if (-not $ok) { return $true }
+    return ($dt -ge $now.AddHours(-$hours))
 }
 
 function Get-EventLogTail([string]$path, [int]$maxLines) {
@@ -155,83 +262,144 @@ function Get-EventPrettyJson($row) {
     } catch { return [string]$row.raw }
 }
 
-# ---------- window layer ----------
+# ---------- draw cache (lazy: zero load-time side effects) ----------
 
-function Fill-EventRowList($flow, $rows) {
-    # Update one row container IN PLACE, keyed by ts|seq|source (the
-    # Fill-GateRowList pattern - the 2026-12-21 scroll-jump lesson: existing
-    # rows keep their panel instance, new keys append, dead keys are removed;
-    # the scroll position survives the 4 s refresh). The row map hangs off the
-    # flow panel. Removal uses ControlCollection.Remove (the @($flow.Controls)
-    # trap family, AGENTS.md Pitfalls).
-    $flow.SuspendLayout()
-    if (-not $flow.PSObject.Properties['RowMap']) {
-        $flow | Add-Member -NotePropertyName RowMap -NotePropertyValue @{}
+function Init-EventDrawCache {
+    # The owner-draw resources, created ONCE per process and NEVER disposed at
+    # the call sites (the palette-cached brush lesson, AGENTS.md Pitfalls).
+    if ($script:EvDraw) { return $script:EvDraw }
+    $script:EvDraw = @{
+        Font     = New-Object System.Drawing.Font('Consolas', 9)
+        Fmt      = New-Object System.Drawing.StringFormat
+        Bg       = New-Object System.Drawing.SolidBrush($Col.panel)
+        BgAlt    = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(36, 39, 54))
+        BgSel    = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(78, 66, 40))
+        BgHead   = New-Object System.Drawing.SolidBrush($Col.bg)
+        PenHead  = New-Object System.Drawing.Pen($Col.panelBorder)
+        FgText   = New-Object System.Drawing.SolidBrush($Col.text)
+        FgMuted  = New-Object System.Drawing.SolidBrush($Col.muted)
+        FgRed    = New-Object System.Drawing.SolidBrush($Col.red)
+        FgAmber  = New-Object System.Drawing.SolidBrush($Col.amber)
+        FgGreen  = New-Object System.Drawing.SolidBrush($Col.green)
+        FgHead   = New-Object System.Drawing.SolidBrush($Col.muted)
+        BRed     = New-Object System.Drawing.SolidBrush($Col.red)
+        BAmber   = New-Object System.Drawing.SolidBrush($Col.amber)
+        BGreen   = New-Object System.Drawing.SolidBrush($Col.green)
     }
-    $map = $flow.RowMap
-    $keep = @{}
-    foreach ($r in @($rows)) {
-        $key = [string]$r.key
-        $keep[$key] = $true
-        $txt = Get-EventRowText $r
-        if ($map.ContainsKey($key)) {
-            try {
-                $lbl = $map[$key].Label
-                if ($lbl.Text -ne $txt) { $lbl.Text = $txt }
-                $lbl.Tag = $r
-            } catch { }
-        } else {
-            try {
-                $p = New-Object System.Windows.Forms.Panel
-                $p.Height = 22
-                $p.Width = 940
-                $p.Margin = New-Object System.Windows.Forms.Padding(0)
-                $lbl = New-Object System.Windows.Forms.Label
-                $lbl.AutoSize = $false
-                $lbl.Width = 934
-                $lbl.Height = 20
-                $lbl.Font = New-Object System.Drawing.Font('Consolas', 8.25)
-                $lbl.ForeColor = $Col.text
-                $lbl.Text = $txt
-                $lbl.Tag = $r
-                $lbl.Cursor = [System.Windows.Forms.Cursors]::Hand
-                $lbl.Add_Click({ param($s) try { Select-EventRow $s.FindForm() $s.Tag } catch { } })
-                $p.Controls.Add($lbl)
-                $p | Add-Member -NotePropertyName RowLabel -NotePropertyValue $lbl
-                [void]$flow.Controls.Add($p)
-                $map[$key] = @{ Panel = $p; Label = $lbl }
-            } catch { }
-        }
-    }
-    foreach ($key in @($map.Keys)) {
-        if (-not $keep.ContainsKey($key)) {
-            try {
-                [void]$flow.Controls.Remove($map[$key].Panel)
-                $map[$key].Panel.Dispose()
-            } catch { }
-            $map.Remove($key)
-        }
-    }
-    $flow.ResumeLayout()
+    $script:EvDraw.Fmt.Trimming = [System.Drawing.StringTrimming]::None
+    $script:EvDraw.Fmt.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
+    $script:EvDraw.Fmt.Alignment = [System.Drawing.StringAlignment]::Near
+    return $script:EvDraw
 }
 
-function Select-EventRow($f, $row) {
-    # Row selection: repaint the row labels (the selection goes amber) + fill
-    # the detail pane. $row is the row object hung off the label (the closure
-    # trap: the handler resolves through the sender's Tag, never a local).
-    if (-not $f -or $f.IsDisposed -or -not $row) { return }
-    $f.EvSelected = $row
+function Get-EventSeverityBrush([string]$sev) {
+    $d = Init-EventDrawCache
+    switch ($sev) {
+        'crit' { return $d.BRed }
+        'warn' { return $d.BAmber }
+        'ok'   { return $d.BGreen }
+        default { return $null }
+    }
+}
+
+function Get-EventSeverityFore([string]$sev) {
+    $d = Init-EventDrawCache
+    switch ($sev) {
+        'crit' { return $d.FgRed }
+        'warn' { return $d.FgAmber }
+        'ok'   { return $d.FgGreen }
+        default { return $d.FgText }
+    }
+}
+
+# ---------- window layer ----------
+
+function Fill-EventRowList($lv, $rows) {
+    # Update the grid IN PLACE, keyed by ts|seq|source (the Fill-GateRowList
+    # pattern - the 2026-12-21 scroll-jump lesson: surviving rows keep their
+    # ListViewItem instance, new keys append, dead keys are removed). The 2026-12-29
+    # rebuild additionally RESTORES the newest-first order after the fact by
+    # moving items with the Index property (the old flow-panel fill appended new
+    # events to the BOTTOM of a newest-first list - a real ordering wart), and
+    # preserves the scroll position by key.
+    $lv.SuspendLayout()
+    if (-not $lv.PSObject.Properties['RowMap']) {
+        $lv | Add-Member -NotePropertyName RowMap -NotePropertyValue @{}
+    }
+    $map = $lv.RowMap
+    $keep = @{}
+    $wantOrder = New-Object System.Collections.Generic.List[string]
+    $lv.BeginUpdate()
     try {
-        foreach ($kv in @($f.EvRows.RowMap.GetEnumerator())) {
-            $lbl = $kv.Value.Label
-            $want = $(if ([string]$kv.Value.Label.Tag.key -eq [string]$row.key) { $Col.amber } else { $Col.text })
-            if ($lbl.ForeColor -ne $want) { $lbl.ForeColor = $want }
+        foreach ($r in @($rows)) {
+            $key = [string]$r.key
+            $keep[$key] = $true
+            $wantOrder.Add($key)
+            $cells = @(Get-EventRowCells $r)
+            if ($map.ContainsKey($key)) {
+                $item = $map[$key].Item
+                for ($i = 0; $i -lt 6; $i++) {
+                    if ($item.SubItems[$i].Text -cne $cells[$i]) { $item.SubItems[$i].Text = $cells[$i] }
+                }
+                $item.Tag = $r
+            } else {
+                # NB: a fresh ListViewItem ALWAYS carries one subitem (the text
+                # column) - the first cell goes into it and the other five are
+                # added, else every column shifts by one (2026-12-29 probe)
+                $item = New-Object System.Windows.Forms.ListViewItem
+                $item.SubItems[0].Text = $cells[0]
+                for ($i = 1; $i -lt 6; $i++) { [void]$item.SubItems.Add($cells[$i]) }
+                $item.Tag = $r
+                [void]$lv.Items.Add($item)
+                $map[$key] = @{ Item = $item }
+            }
         }
-    } catch { }
+        foreach ($key in @($map.Keys)) {
+            if (-not $keep.ContainsKey($key)) {
+                try { $map[$key].Item.Remove() } catch { }
+                $map.Remove($key)
+            }
+        }
+        # order restore: only when the sequence actually differs (the steady
+        # state must not churn 2000 Index assignments every 4 s)
+        $cur = New-Object System.Collections.Generic.List[string]
+        foreach ($it in @($lv.Items)) { $cur.Add([string]$it.Tag.key) }
+        $same = ($cur.Count -eq $wantOrder.Count)
+        if ($same) { for ($i = 0; $i -lt $cur.Count; $i++) { if ($cur[$i] -cne $wantOrder[$i]) { $same = $false; break } } }
+        if (-not $same) {
+            # ListViewItem.Index is READ-ONLY on this build (the 2026-12-29
+            # probe), so reposition by remove+insert - which keeps the SAME
+            # instance (the in-place identity lesson) and converges because
+            # each placement only shifts items after the target index.
+            $idx = 0
+            foreach ($key in $wantOrder) {
+                $it = $map[$key].Item
+                if ($it.Index -ne $idx) {
+                    $lv.Items.RemoveAt($it.Index)
+                    $lv.Items.Insert($idx, $it)
+                }
+                $idx++
+            }
+        }
+    } finally {
+        $lv.EndUpdate()
+        $lv.ResumeLayout()
+    }
+}
+
+function Fill-EventDetailPane($f, $row) {
+    # Fill the detail pane (header line + pretty JSON + the corr link) for the
+    # selected row. Shared by the user-selection path and the refresh path so
+    # both render identically. Never throws.
+    if (-not $f -or $f.IsDisposed -or -not $row) { return }
     try {
         $txt = Get-EventPrettyJson $row
         $f.EvDetail.Text = $txt
         $f.EvCopy.Enabled = ($txt.Length -gt 0)
+        $hdr = "$($row.ts)  ·  $($row.source)  ·  $(Get-EventClass $row.event)  ·  $($row.event)"
+        if ($row.corr) { $hdr += "  ·  corr $($row.corr)" }
+        $f.EvDetailHeader.Text = $hdr
+        $f.EvDetailHeader.ForeColor = $Col.text
         # the corr link: only for events that carry a corr GUID
         if ($row.corr) {
             $f.EvCorrLink.Visible = $true
@@ -244,40 +412,115 @@ function Select-EventRow($f, $row) {
     } catch { }
 }
 
+function Select-EventRow($f, $row) {
+    # Row selection: mark the ListViewItem selected (the grid repaints the
+    # selection itself) + fill the detail pane. $row is the row object hung off
+    # the item's Tag (the closure trap: resolve through the sender's Tag, never
+    # a local). NO scroll forcing here - the refresh path restores the scroll
+    # position after re-selecting, so the view never jumps under the user.
+    if (-not $f -or $f.IsDisposed -or -not $row) { return }
+    $f.EvSelected = $row
+    $lv = $f.EvRows
+    try {
+        $key = [string]$row.key
+        if ($lv.RowMap.ContainsKey($key)) {
+            $item = $lv.RowMap[$key].Item
+            if (-not $item.Selected) {
+                $lv.EvSuppress = $true
+                try { $item.Selected = $true } finally { $lv.EvSuppress = $false }
+            }
+        }
+    } catch { }
+    Fill-EventDetailPane $f $row
+}
+
+function Sync-EventDetailSelection($f) {
+    # The SelectedIndexChanged bridge: while Fill/refresh suppresses it, do
+    # nothing; otherwise the user's click/keyboard selection drives the pane.
+    if (-not $f -or $f.IsDisposed) { return }
+    try {
+        $lv = $f.EvRows
+        if ($lv.EvSuppress) { return }
+        $sel = $null
+        foreach ($it in @($lv.SelectedItems)) { $sel = $it.Tag; break }
+        if ($sel) { Select-EventRow $f $sel }
+    } catch { }
+}
+
 function Update-EventViewerLive($f) {
     # The window's refresh: re-read the tail (window-owned I/O), apply the
-    # filters, fill the rows IN PLACE, update the count + the detail pane.
+    # filters, fill the grid IN PLACE, update the count + the detail pane.
     # Runs from the window's own 4 s timer and on every filter change.
     if (-not $f -or $f.IsDisposed) { return }
     try {
         # the combo value 'all' means NO filter (Test-EventRowMatch treats '' as
-        # pass-everything); the class list likewise.
+        # pass-everything); the class list likewise; 'within' maps to hours.
         $source = ''; try { $source = [string]$f.EvSource.SelectedItem } catch { }
         if ($source -eq 'all') { $source = '' }
         $class = ''; try { $class = [string]$f.EvClass.SelectedItem } catch { }
         if ($class -eq 'all') { $class = '' }
+        $sinceLabel = ''; try { $sinceLabel = [string]$f.EvSince.SelectedItem } catch { }
+        $sinceHours = 0.0
+        switch ($sinceLabel) {
+            '15 minutes' { $sinceHours = 0.25 }
+            '1 hour'     { $sinceHours = 1 }
+            '24 hours'   { $sinceHours = 24 }
+            '7 days'     { $sinceHours = 168 }
+        }
         $search = ''; try { $search = ([string]$f.EvSearch.Text).Trim() } catch { }
         $corr = [string]$f.EvCorr
         $all = @(Get-EventLogTail (Join-Path $Dir 'events.jsonl') $script:EventViewerMaxRows)
-        $kept = @()
-        foreach ($r in $all) { if (Test-EventRowMatch $r $source $class $search $corr) { $kept += $r } }
-        Fill-EventRowList $f.EvRows $kept
-        $f.EvCount.Text = "$($kept.Count) of $($all.Count) events$(if ($corr) { " (corr episode)" })"
-        # keep the selection alive across the refresh (the row object is rebuilt
-        # each read; match by key)
-        $sel = $f.EvSelected
-        if ($sel) {
-            $match = $null
-            foreach ($r in $kept) { if ([string]$r.key -eq [string]$sel.key) { $match = $r; break } }
-            if ($match) { Select-EventRow $f $match }
-            else {
-                $f.EvSelected = $null
-                $f.EvDetail.Text = '(the selected event left the current filter - select another row)'
-                $f.EvCorrLink.Visible = $false
-            }
+        $now = Get-Date
+        $kept = New-Object System.Collections.Generic.List[object]
+        foreach ($r in $all) {
+            if (-not (Test-EventRowMatch $r $source $class $search $corr)) { continue }
+            if (-not (Test-EventRowSince $r $now $sinceHours)) { continue }
+            $kept.Add($r)
         }
+        # sort (default: time descending = the newest-first read order)
+        $keptArr = @(Sort-EventRows $kept.ToArray() ([string]$f.EvSortCol) ([bool]$f.EvSortDesc))
+        # preserve scroll + selection across the in-place refresh: re-select
+        # FIRST, then restore the saved scroll position last (Select-EventRow
+        # no longer forces a scroll, so the view never jumps under the user)
+        $lv = $f.EvRows
+        $topKey = ''
+        try { if ($lv.TopItemIndex -ge 0 -and $lv.TopItemIndex -lt $lv.Items.Count) { $topKey = [string]$lv.Items[$lv.TopItemIndex].Tag.key } } catch { }
+        $lv.EvSuppress = $true
+        try {
+            Fill-EventRowList $lv $keptArr
+            $sel = $f.EvSelected
+            if ($sel) {
+                $match = $null
+                foreach ($r in $keptArr) { if ([string]$r.key -eq [string]$sel.key) { $match = $r; break } }
+                if ($match -and $lv.RowMap.ContainsKey([string]$match.key)) {
+                    $lv.RowMap[[string]$match.key].Item.Selected = $true
+                    Fill-EventDetailPane $f $match
+                } else {
+                    $f.EvSelected = $null
+                    $f.EvDetail.Text = ''
+                    $f.EvDetailHeader.Text = '(the selected event left the current filter - select another row)'
+                    $f.EvDetailHeader.ForeColor = $Col.muted
+                    $f.EvCorrLink.Visible = $false
+                }
+            } else {
+                $f.EvDetailHeader.Text = '(select an event row to inspect its full record)'
+                $f.EvDetailHeader.ForeColor = $Col.muted
+                $f.EvDetail.Text = ''
+            }
+            if ($topKey -and $lv.RowMap.ContainsKey($topKey)) {
+                $lv.TopItemIndex = $lv.RowMap[$topKey].Item.Index
+            }
+        } finally { $lv.EvSuppress = $false }
+        $f.EvCount.Text = "$($keptArr.Count) of $($all.Count) events$(if ($corr) { " (corr episode)" })$(if ($sinceHours -gt 0) { " (within $sinceLabel)" })"
         $f.EvCorrClear.Visible = [bool]$corr
     } catch { try { $f.EvCount.Text = "refresh failed: $($_.Exception.Message)" } catch { } }
+}
+
+function Copy-EventTextToClipboard($f, [string]$text, [string]$what) {
+    try {
+        [System.Windows.Forms.Clipboard]::SetText($text)
+        try { Toast 'Viewer' "$what copied to the clipboard." 'Info' } catch { }
+    } catch { }
 }
 
 function Show-EventViewer {
@@ -290,27 +533,30 @@ function Show-EventViewer {
     $script:eventViewerWin = $null
     $f = $null
     try {
+        [void](Init-EventDrawCache)
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Event log - events.jsonl (read-only)'
         $f.BackColor = $Col.bg
-        $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-        $f.MaximizeBox = $false; $f.MinimizeBox = $false
+        $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+        $f.MaximizeBox = $true; $f.MinimizeBox = $true
         $f.ShowInTaskbar = $false
         $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-        $f.ClientSize = New-Object System.Drawing.Size(980, 680)
+        $f.MinimumSize = New-Object System.Drawing.Size(940, 620)
+        $f.ClientSize = New-Object System.Drawing.Size(1280, 860)
+        $f.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
         $tbl = New-Object System.Windows.Forms.TableLayoutPanel
         $tbl.Dock = [System.Windows.Forms.DockStyle]::Fill
         $tbl.ColumnCount = 1
         # NB: [void] - ColumnStyleCollection.Add returns an Int32 index on this build
         [void]$tbl.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-        $tbl.Padding = New-Object System.Windows.Forms.Padding(12)
 
         # --- filter bar ---
         $bar = New-Object System.Windows.Forms.FlowLayoutPanel
         $bar.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
         $bar.AutoSize = $true
         $bar.WrapContents = $false
+        $bar.Padding = New-Object System.Windows.Forms.Padding(0, 8, 0, 6)
 
         $lblSrc = New-Object System.Windows.Forms.Label
         $lblSrc.AutoSize = $true; $lblSrc.Text = 'source:'
@@ -318,7 +564,7 @@ function Show-EventViewer {
         $lblSrc.Margin = New-Object System.Windows.Forms.Padding(0, 6, 4, 0)
         $cbSrc = New-Object System.Windows.Forms.ComboBox
         $cbSrc.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-        $cbSrc.Width = 110
+        $cbSrc.Width = 96
         foreach ($s in @('all', 'ui', 'worker')) { [void]$cbSrc.Items.Add($s) }
         $cbSrc.SelectedIndex = 0
         $cbSrc.Add_SelectedIndexChanged({ param($s) try { Update-EventViewerLive $s.FindForm() } catch { } })
@@ -329,18 +575,31 @@ function Show-EventViewer {
         $lblCls.Margin = New-Object System.Windows.Forms.Padding(10, 6, 4, 0)
         $cbCls = New-Object System.Windows.Forms.ComboBox
         $cbCls.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-        $cbCls.Width = 120
+        $cbCls.Width = 108
         [void]$cbCls.Items.Add('all')
         foreach ($c in @(Get-EventClasses)) { [void]$cbCls.Items.Add($c) }
         $cbCls.SelectedIndex = 0
         $cbCls.Add_SelectedIndexChanged({ param($s) try { Update-EventViewerLive $s.FindForm() } catch { } })
+
+        $lblSince = New-Object System.Windows.Forms.Label
+        $lblSince.AutoSize = $true; $lblSince.Text = 'within:'
+        $lblSince.ForeColor = $Col.muted
+        $lblSince.Margin = New-Object System.Windows.Forms.Padding(10, 6, 4, 0)
+        $cbSince = New-Object System.Windows.Forms.ComboBox
+        $cbSince.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+        $cbSince.Width = 108
+        foreach ($s in @('all', '15 minutes', '1 hour', '24 hours', '7 days')) { [void]$cbSince.Items.Add($s) }
+        $cbSince.SelectedIndex = 0
+        $cbSince.Add_SelectedIndexChanged({ param($s) try { Update-EventViewerLive $s.FindForm() } catch { } })
 
         $lblSearch = New-Object System.Windows.Forms.Label
         $lblSearch.AutoSize = $true; $lblSearch.Text = 'search:'
         $lblSearch.ForeColor = $Col.muted
         $lblSearch.Margin = New-Object System.Windows.Forms.Padding(10, 6, 4, 0)
         $txtSearch = New-Object System.Windows.Forms.TextBox
-        $txtSearch.Width = 220
+        $txtSearch.Width = 240
+        $txtSearch.BackColor = $Col.panel; $txtSearch.ForeColor = $Col.text
+        $txtSearch.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
         $txtSearch.Add_TextChanged({ param($s) try { Update-EventViewerLive $s.FindForm() } catch { } })
 
         $count = New-Object System.Windows.Forms.Label
@@ -350,7 +609,7 @@ function Show-EventViewer {
 
         $corrClear = New-Object System.Windows.Forms.Button
         $corrClear.Text = 'Clear corr filter'
-        $corrClear.Size = New-Object System.Drawing.Size(120, 24)
+        $corrClear.Size = New-Object System.Drawing.Size(118, 24)
         $corrClear.ForeColor = $Col.text
         $corrClear.Visible = $false
         $corrClear.Margin = New-Object System.Windows.Forms.Padding(10, 2, 0, 0)
@@ -364,28 +623,162 @@ function Show-EventViewer {
         })
         [void]$bar.Controls.Add($lblSrc);  [void]$bar.Controls.Add($cbSrc)
         [void]$bar.Controls.Add($lblCls);  [void]$bar.Controls.Add($cbCls)
+        [void]$bar.Controls.Add($lblSince); [void]$bar.Controls.Add($cbSince)
         [void]$bar.Controls.Add($lblSearch); [void]$bar.Controls.Add($txtSearch)
         [void]$bar.Controls.Add($count)
         [void]$bar.Controls.Add($corrClear)
 
-        # --- the event list (in-place rows, the gate-window pattern) ---
-        $rows = New-Object System.Windows.Forms.FlowLayoutPanel
-        $rows.FlowDirection = [System.Windows.Forms.FlowDirection]::TopDown
-        $rows.WrapContents = $false
-        $rows.AutoScroll = $true
-        # AutoSize MUST be false (the 2026-12-19 gate-window lesson: the default
-        # collapses the flow panel inside the table layout)
-        $rows.AutoSize = $false
-        $rows.Height = 300
-        $rows.Width = 956
-        $rows.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 8)
+        # --- the split: grid on top, a LARGE detail pane below ---
+        $split = New-Object System.Windows.Forms.SplitContainer
+        $split.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $split.Orientation = [System.Windows.Forms.Orientation]::Horizontal
+        $split.Panel1MinSize = 180
+        $split.Panel2MinSize = 140
+        $split.BackColor = $Col.bg
+        $split.SplitterWidth = 6
 
-        # --- the detail pane ---
+        $lv = New-Object System.Windows.Forms.ListView
+        $lv.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $lv.View = [System.Windows.Forms.View]::Details
+        # OwnerDraw MUST be on for DrawItem/DrawColumnHeader to fire at all (the
+        # 2026-12-29 capture showed the system painting over the handlers): the
+        # dark palette, the severity edge-bars and the amber selection tint are
+        # all drawn by the handlers below.
+        $lv.OwnerDraw = $true
+        $lv.FullRowSelect = $true
+        $lv.MultiSelect = $false
+        $lv.HideSelection = $false
+        $lv.BackColor = $Col.panel
+        $lv.ForeColor = $Col.text
+        $lv.Font = (Init-EventDrawCache).Font
+        $lv.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+        foreach ($pair in @(
+            @('Time', 148), @('Source', 68), @('Class', 66),
+            @('Event', 148), @('Corr', 82), @('Detail', 420))) {
+            $ch = New-Object System.Windows.Forms.ColumnHeader
+            $ch.Text = $pair[0]; $ch.Width = [int]$pair[1]
+            [void]$lv.Columns.Add($ch)
+        }
+        $lv | Add-Member -NotePropertyName RowMap -NotePropertyValue @{}
+        $lv | Add-Member -NotePropertyName EvSuppress -NotePropertyValue $false
+        $lv.Add_SelectedIndexChanged({ param($s) try { Sync-EventDetailSelection $s.FindForm() } catch { } })
+        # NB: on this .NET build the ListView owner-draw events carry
+        # DrawListViewItemEventArgs / DrawListViewColumnHeaderEventArgs - the
+        # members are .Item/.ItemIndex and .Header/.ColumnIndex, NOT the classic
+        # .Index/.Column of DrawItemEventArgs (the 2026-12-29 probe caught it:
+        # the old members came back $null and every paint silently threw).
+        $lv.Add_DrawItem({ param($s, $e)
+            $script:EvDrawIdx = $e.ItemIndex
+            try {
+                $d = Init-EventDrawCache
+                $item = $e.Item
+                if (-not $item) { return }
+                $bounds = $e.Bounds
+                $rowIx = $e.ItemIndex
+                $bgBrush = if ($item.Selected) { $d.BgSel } elseif (($rowIx % 2) -eq 1) { $d.BgAlt } else { $d.Bg }
+                $e.Graphics.FillRectangle($bgBrush, $bounds)
+                $row = $item.Tag
+                $sev = if ($row) { Get-EventSeverity $row } else { '' }
+                $sevBrush = Get-EventSeverityBrush $sev
+                if ($sevBrush) { $e.Graphics.FillRectangle($sevBrush, $bounds.X, $bounds.Y, 3, $bounds.Height) }
+                $cells = @($item.SubItems | ForEach-Object { $_.Text })
+                $x = $bounds.X + 8
+                for ($i = 0; $i -lt 6; $i++) {
+                    if ($i -lt $s.Columns.Count) {
+                        $w = $s.Columns[$i].Width
+                        # RectangleF: the DrawString(+StringFormat) overload on
+                        # this build resolves to PointF for a plain Rectangle
+                        $rect = New-Object System.Drawing.RectangleF([float]$x, [float]$bounds.Y, [float]([Math]::Max(8, $w - 10)), [float]$bounds.Height)
+                        # time/class/corr muted; source + detail text; event
+                        # carries the severity colour
+                        $brush = $d.FgMuted
+                        if ($i -eq 1 -or $i -eq 5) { $brush = $d.FgText }
+                        elseif ($i -eq 3) { $brush = (Get-EventSeverityFore $sev) }
+                        [void]$e.Graphics.DrawString([string]$cells[$i], $d.Font, $brush, $rect, $d.Fmt)
+                        $x += $w
+                    }
+                }
+            } catch { $script:EvDrawErr = "draw: $($_.Exception.Message)" }
+        })
+        $lv.Add_DrawColumnHeader({ param($s, $e)
+            try {
+                $d = Init-EventDrawCache
+                $e.Graphics.FillRectangle($d.BgHead, $e.Bounds)
+                $col = $e.Header
+                $txt = [string]$col.Text
+                $brush = $d.FgHead
+                if ([string]$f.EvSortCol -eq ([string]$col.Text).ToLowerInvariant()) {
+                    $txt = "$txt $(if ([bool]$f.EvSortDesc) { 'v' } else { '^' })"
+                    $brush = $d.FgAmber
+                }
+                $rect = New-Object System.Drawing.RectangleF([float]($e.Bounds.X + 8), [float]$e.Bounds.Y, [float]([Math]::Max(8, $col.Width - 10)), [float]$e.Bounds.Height)
+                [void]$e.Graphics.DrawString($txt, $d.Font, $brush, $rect, $d.Fmt)
+                [void]$e.Graphics.DrawRectangle($d.PenHead, $e.Bounds.X, $e.Bounds.Y, $e.Bounds.Width, $e.Bounds.Height - 1)
+            } catch { $script:EvHdrErr = "hdr: $($_.Exception.Message)" }
+        })
+        $lv.Add_ColumnClick({ param($s, $e)
+            try {
+                $wf = $s.FindForm()
+                $name = [string]$e.Column.Text
+                $col = $name.ToLowerInvariant()
+                if ([string]$wf.EvSortCol -eq $col) { $wf.EvSortDesc = -not [bool]$wf.EvSortDesc }
+                else { $wf.EvSortCol = $col; $wf.EvSortDesc = ($col -ne 'time') }
+                Update-EventViewerLive $wf
+            } catch { }
+        })
+        $lv.Add_KeyDown({ param($s, $e)
+            try {
+                if (($e.Control) -and ($e.KeyCode -eq [System.Windows.Forms.Keys]::C)) {
+                    $wf = $s.FindForm()
+                    $sel = $null
+                    foreach ($it in @($s.SelectedItems)) { $sel = $it; break }
+                    if ($sel -and $sel.Tag) { Copy-EventTextToClipboard $wf (Get-EventPrettyJson $sel.Tag) 'The selected event' }
+                    $e.SuppressKeyPress = $true
+                }
+            } catch { }
+        })
+        $lv.Add_MouseDoubleClick({ param($s)
+            try {
+                $wf = $s.FindForm()
+                $sel = $null
+                foreach ($it in @($s.SelectedItems)) { $sel = $it; break }
+                if ($sel -and $sel.Tag) { Copy-EventTextToClipboard $wf (Get-EventPrettyJson $sel.Tag) 'The selected event' }
+            } catch { }
+        })
+        $lv.Add_SizeChanged({ param($s)
+            # the Detail column absorbs the remaining width (the "enough space"
+            # contract): fixed columns + a sane minimum for the detail column
+            try {
+                $fixed = 0
+                for ($i = 0; $i -lt 5; $i++) { $fixed += $s.Columns[$i].Width }
+                $want = [Math]::Max(360, ($s.ClientSize.Width - $fixed - 28))
+                if ($s.Columns[5].Width -ne $want) { $s.Columns[5].Width = $want }
+            } catch { }
+        })
+        $split.Panel1.Controls.Add($lv)
+
+        # --- the detail pane: a readable header line + a large wrapped JSON box ---
+        $det = New-Object System.Windows.Forms.TableLayoutPanel
+        $det.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $det.ColumnCount = 1
+        [void]$det.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+        [void]$det.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize, 0)))
+        [void]$det.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+        $det.BackColor = $Col.bg
+
+        $hdrBar = New-Object System.Windows.Forms.FlowLayoutPanel
+        $hdrBar.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
+        $hdrBar.AutoSize = $true
+        $hdrBar.WrapContents = $false
+        $detHdr = New-Object System.Windows.Forms.Label
+        $detHdr.AutoSize = $true
+        $detHdr.ForeColor = $Col.muted
+        $detHdr.Margin = New-Object System.Windows.Forms.Padding(2, 4, 8, 2)
+        $detHdr.Text = '(select an event row to inspect its full record)'
         $corrLink = New-Object System.Windows.Forms.LinkLabel
         $corrLink.AutoSize = $true
         $corrLink.Visible = $false
-        $corrLink.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-        $corrLink.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 4)
+        $corrLink.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 2)
         $corrLink.Add_Click({
             param($s)
             try {
@@ -394,38 +787,61 @@ function Show-EventViewer {
                 Update-EventViewerLive $wf
             } catch { }
         })
+        [void]$hdrBar.Controls.Add($detHdr); [void]$hdrBar.Controls.Add($corrLink)
+        [void]$det.Controls.Add($hdrBar, 0, 0)
+
         $detail = New-Object System.Windows.Forms.TextBox
         $detail.Multiline = $true; $detail.ReadOnly = $true
-        $detail.ScrollBars = [System.Windows.Forms.ScrollBars]::Both
-        $detail.WordWrap = $false
-        $detail.Font = New-Object System.Drawing.Font('Consolas', 9)
-        $detail.BackColor = $Col.panel; $detail.ForeColor = $Col.text
+        $detail.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+        $detail.WordWrap = $true
+        $detail.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $detail.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+        $detail.BackColor = $Col.bg; $detail.ForeColor = $Col.text
         $detail.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-        $detail.Height = 190
-        $detail.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
-        $detail.Text = '(select an event row)'
+        $detail.Text = ''
+        [void]$det.Controls.Add($detail, 0, 1)
+        $split.Panel2.Controls.Add($det)
 
         # --- buttons ---
         $btns = New-Object System.Windows.Forms.FlowLayoutPanel
         $btns.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
         $btns.AutoSize = $true
+        $btns.WrapContents = $false
         $bCopy = New-Object System.Windows.Forms.Button
-        $bCopy.Text = 'Copy'
-        $bCopy.Size = New-Object System.Drawing.Size(80, 28)
+        $bCopy.Text = 'Copy selected event'
+        $bCopy.Size = New-Object System.Drawing.Size(148, 28)
         $bCopy.ForeColor = $Col.text
+        $bCopy.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
         $bCopy.Add_Click({
             param($s)
             try {
                 $wf = $s.FindForm()
-                [System.Windows.Forms.Clipboard]::SetText([string]$wf.EvDetail.Text)
-                try { Toast 'Viewer' 'The selected event was copied to the clipboard.' 'Info' } catch { }
+                Copy-EventTextToClipboard $wf ([string]$wf.EvDetail.Text) 'The selected event'
+            } catch { }
+        })
+        $bCopyList = New-Object System.Windows.Forms.Button
+        $bCopyList.Text = 'Copy filtered rows'
+        $bCopyList.Size = New-Object System.Drawing.Size(132, 28)
+        $bCopyList.ForeColor = $Col.text
+        $bCopyList.Margin = New-Object System.Windows.Forms.Padding(8, 6, 0, 0)
+        $bCopyList.Add_Click({
+            param($s)
+            try {
+                $wf = $s.FindForm()
+                $sb = New-Object System.Text.StringBuilder
+                [void]$sb.AppendLine("ts`tsource`tclass`t(event`tcorr`tdetail")
+                foreach ($it in @($wf.EvRows.Items)) {
+                    $cells = @($it.SubItems | ForEach-Object { $_.Text })
+                    [void]$sb.AppendLine(($cells -join "`t"))
+                }
+                Copy-EventTextToClipboard $wf $sb.ToString() 'The filtered rows'
             } catch { }
         })
         $bEv = New-Object System.Windows.Forms.Button
         $bEv.Text = 'Open events.jsonl'
-        $bEv.Size = New-Object System.Drawing.Size(140, 28)
+        $bEv.Size = New-Object System.Drawing.Size(136, 28)
         $bEv.ForeColor = $Col.text
-        $bEv.Margin = New-Object System.Windows.Forms.Padding(8, 0, 0, 0)
+        $bEv.Margin = New-Object System.Windows.Forms.Padding(8, 6, 0, 0)
         $bEv.Add_Click({
             param($s)
             try {
@@ -436,50 +852,50 @@ function Show-EventViewer {
         })
         $bLog = New-Object System.Windows.Forms.Button
         $bLog.Text = 'Open companion.log'
-        $bLog.Size = New-Object System.Drawing.Size(150, 28)
+        $bLog.Size = New-Object System.Drawing.Size(148, 28)
         $bLog.ForeColor = $Col.text
-        $bLog.Margin = New-Object System.Windows.Forms.Padding(8, 0, 0, 0)
+        $bLog.Margin = New-Object System.Windows.Forms.Padding(8, 6, 0, 0)
         $bLog.Add_Click({
             param($s)
             try { if (Test-Path $LogFile) { Start-Process notepad.exe $LogFile } else { try { Toast 'Viewer' 'companion.log not found.' 'Warning' } catch { } } } catch { }
         })
         $bHo = New-Object System.Windows.Forms.Button
         $bHo.Text = 'Open handoff.log'
-        $bHo.Size = New-Object System.Drawing.Size(140, 28)
+        $bHo.Size = New-Object System.Drawing.Size(136, 28)
         $bHo.ForeColor = $Col.text
-        $bHo.Margin = New-Object System.Windows.Forms.Padding(8, 0, 0, 0)
+        $bHo.Margin = New-Object System.Windows.Forms.Padding(8, 6, 0, 0)
         $bHo.Add_Click({
             param($s)
             try { if (Test-Path $HoLogFile) { Start-Process notepad.exe $HoLogFile } else { try { Toast 'Viewer' 'handoff.log not found.' 'Warning' } catch { } } } catch { }
         })
         $bClose = New-Object System.Windows.Forms.Button
         $bClose.Text = 'Close'
-        $bClose.Size = New-Object System.Drawing.Size(90, 28)
+        $bClose.Size = New-Object System.Drawing.Size(88, 28)
         $bClose.ForeColor = $Col.text
-        $bClose.Margin = New-Object System.Windows.Forms.Padding(8, 0, 0, 0)
+        $bClose.Margin = New-Object System.Windows.Forms.Padding(8, 6, 0, 0)
         $bClose.Add_Click({ param($s) $s.FindForm().Close() })
-        [void]$btns.Controls.Add($bCopy);  [void]$btns.Controls.Add($bEv)
-        [void]$btns.Controls.Add($bLog);   [void]$btns.Controls.Add($bHo)
-        [void]$btns.Controls.Add($bClose)
+        [void]$btns.Controls.Add($bCopy);  [void]$btns.Controls.Add($bCopyList)
+        [void]$btns.Controls.Add($bEv);    [void]$btns.Controls.Add($bLog)
+        [void]$btns.Controls.Add($bHo);    [void]$btns.Controls.Add($bClose)
 
-        for ($r = 0; $r -lt 5; $r++) {
-            $style = if ($r -eq 1) { New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 300) }
-                     elseif ($r -eq 3) { New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 190) }
-                     else { New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize, 0) }
-            $tbl.RowStyles.Add($style) | Out-Null
-        }
+        # --- layout: filter bar / split (grid + detail) / buttons ---
+        [void]$tbl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize, 0)))
+        [void]$tbl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+        [void]$tbl.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize, 0)))
+        $tbl.Padding = New-Object System.Windows.Forms.Padding(12, 0, 12, 10)
         $tbl.Controls.Add($bar, 0, 0)
-        $tbl.Controls.Add($rows, 0, 1)
-        $tbl.Controls.Add($corrLink, 0, 2)
-        $tbl.Controls.Add($detail, 0, 3)
-        $tbl.Controls.Add($btns, 0, 4)
+        $tbl.Controls.Add($split, 0, 1)
+        $tbl.Controls.Add($btns, 0, 2)
         $f.Controls.Add($tbl)
 
         # everything the refresh timer / handlers need hangs off the form
         foreach ($pair in @(
-            @('EvSource', $cbSrc), @('EvClass', $cbCls), @('EvSearch', $txtSearch),
-            @('EvCount', $count), @('EvRows', $rows), @('EvDetail', $detail),
-            @('EvCopy', $bCopy), @('EvCorrLink', $corrLink), @('EvCorrClear', $corrClear),
+            @('EvSource', $cbSrc), @('EvClass', $cbCls), @('EvSince', $cbSince),
+            @('EvSearch', $txtSearch), @('EvCount', $count), @('EvRows', $lv),
+            @('EvDetail', $detail), @('EvDetailHeader', $detHdr),
+            @('EvCopy', $bCopy), @('EvCopyList', $bCopyList),
+            @('EvCorrLink', $corrLink), @('EvCorrClear', $corrClear),
+            @('EvSortCol', 'time'), @('EvSortDesc', $true),
             @('EvCorr', ''), @('EvSelected', $null))) {
             $f | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1]
         }
@@ -499,7 +915,18 @@ function Show-EventViewer {
 
         Update-EventViewerLive $f
         $script:eventViewerWin = $f
-        $f.Add_Shown({ $f.Activate() })
+        $f.Add_Shown({
+            try {
+                if ($split.SplitterDistance -le 0 -or $split.SplitterDistance -gt ($split.Height - 140)) {
+                    $split.SplitterDistance = [Math]::Max(180, [int]($split.Height * 0.62))
+                }
+                $lv.Focus()
+                # open on the newest event: the detail pane is never empty
+                if ($lv.Items.Count -gt 0 -and -not $f.EvSelected) {
+                    $lv.Items[0].Selected = $true
+                }
+            } catch { }
+        })
         if ($script:dashboard) { [void]$f.ShowDialog($script:dashboard) } else { [void]$f.ShowDialog() }
     } catch { try { CLog "event viewer failed: $($_.Exception.Message)" } catch { } }
     finally {

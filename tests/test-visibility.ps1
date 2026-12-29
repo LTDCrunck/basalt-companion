@@ -5,11 +5,15 @@
 #     restore produces no snapshot, the 'restore' trigger note lands.
 #   Section 2: the event viewer DATA layer (#16) - the tail reader spans the
 #     rotations, caps, skips corrupt lines and returns newest-first; the class
-#     map; the source/class/search/corr filters - all on a fixture events file.
-#   Section 3: the event viewer WINDOW (#16) - gate-window-style headless probe:
-#     rows render, the filters apply through the window, selection fills the
-#     detail pane (+ the corr link), the refresh updates IN PLACE (the surviving
-#     row keeps its panel - the scroll-jump lesson), Copy works, close.
+#     map; the source/class/search/corr filters - all on a fixture events file;
+#     plus the 2026-12-29 AAA helpers (grid row cells, severity, sort, the
+#     within-time window) as pure headless checks.
+#   Section 3: the event viewer WINDOW (#16, AAA rebuild 2026-12-29) -
+#     gate-window-style headless probe: the columned grid renders, the filters
+#     (source/class/within/corr) apply through the window, header-sort reorders
+#     it, selection fills the LARGE wrapped detail pane (+ the corr link), the
+#     refresh updates IN PLACE (the surviving row keeps its ListViewItem - the
+#     scroll-jump lesson) and restores newest-first order, Copy works, close.
 #   Section 4: the crash bundle (#9) - the REAL hidden runner over a stub tree:
 #     the zip carries all eight members, summary.txt carries the (stubbed)
 #     doctor exit code, the tails are capped, missing logs DEGRADE (never
@@ -217,6 +221,34 @@ Check (@($rows | Where-Object { Test-EventRowMatch $_ '' '' 'DIRECTION' '' }).Co
 Check (@($rows | Where-Object { Test-EventRowMatch $_ '' '' '' 'ep123abc' }).Count -eq 2) 'the corr filter keeps exactly the episode (2)'
 Check (@($rows | Where-Object { Test-EventRowMatch $_ '' '' '' 'nosuchcorr' }).Count -eq 0) 'an unknown corr filter keeps nothing'
 Check (@($rows | Where-Object { Test-EventRowMatch $_ '' '' '' '' }).Count -eq 13) 'empty filters keep everything'
+
+# ---- 2d: the AAA-rebuild pure helpers (2026-12-29) ----
+$cells = @(Get-EventRowCells $hoRow)
+Check ($cells.Count -eq 6) 'the grid row carries six cells (time/source/class/event/corr/detail)'
+Check (($cells[0] -eq '2026-12-28 10:00:00') -and ($cells[1] -eq 'ui') -and ($cells[2] -eq 'handoff') -and ($cells[3] -eq 'handoff.start')) 'the cells are in column order with the class mapped'
+Check ($cells[4] -match '^ep123abc$') 'the corr cell carries the episode id'
+Check ($cells[5] -match 'direction=ToBasalt') 'the detail cell carries the oneline phrase'
+Check ((Get-EventSeverity $hoRow) -eq '') 'severity: a plain handoff.start is neutral'
+$alertRow = @($rows | Where-Object { [string]$_.event -eq 'alert.fire' })[0]
+Check ((Get-EventSeverity $alertRow) -eq 'crit') 'severity: alert.fire is crit'
+$gateRow = @($rows | Where-Object { [string]$_.event -eq 'gate.hold' })[0]
+Check ((Get-EventSeverity $gateRow) -eq 'warn') 'severity: gate.hold is warn'
+$htRow = @($rows | Where-Object { [string]$_.event -eq 'health.transition' })[0]
+Check ((Get-EventSeverity $htRow) -eq 'warn') 'severity: health.transition to yellow is warn'
+$vuRow = @($rows | Where-Object { [string]$_.event -eq 'voice.up' })[0]
+Check ((Get-EventSeverity $vuRow) -eq 'ok') 'severity: voice.up is ok'
+Check ((Get-EventSeverity $null) -eq '') 'severity: a missing row is neutral (never throws)'
+$asc = @(Sort-EventRows $rows 'event' $false)
+Check ([string]$asc[0].event -eq 'alert.fire') 'sort: ascending by event puts alert.fire first'
+$desc = @(Sort-EventRows $rows 'event' $true)
+Check ([string]$desc[0].event -eq 'worker.start') 'sort: descending by event puts worker.start first'
+Check (@(Sort-EventRows @($rows[0]) 'time' $true).Count -eq 1) 'sort: a single row survives (no pipeline unroll)'
+$now = [datetime]'2026-12-28 10:30:00'
+Check (Test-EventRowSince $vuRow $now 1) 'since: a row 20 min old passes a 1-hour window'
+Check (-not (Test-EventRowSince $vuRow $now 0.25)) 'since: a row 20 min old fails a 15-minute window'
+Check (Test-EventRowSince $vuRow $now 0) 'since: a zero window passes everything'
+$badTs = [PSCustomObject]@{ ts = 'not-a-time'; key = 'x' }
+Check (Test-EventRowSince $badTs $now 1) 'since: an unparseable ts is kept (never hides unreadable rows)'
 Write-Host ''
 
 # ============================================================================
@@ -231,40 +263,71 @@ $pump.Add_Tick({
         $w = $script:eventViewerWin
         if (-not $w -or $w.IsDisposed) { Check $false 'the viewer window opened'; [System.Windows.Forms.Application]::ExitThread(); return }
         Check ($w.Text -like 'Event log*') 'the window title'
-        Check ($w.EvRows.RowMap.Count -eq 13) "the window renders the fixture rows ($($w.EvRows.RowMap.Count))"
+        Check ($w.FormBorderStyle -eq [System.Windows.Forms.FormBorderStyle]::Sizable) 'the window is resizable (the AAA rebuild)'
+        Check ($w.EvRows.View -eq [System.Windows.Forms.View]::Details) 'the grid is a Details-view ListView'
+        Check ($w.EvRows.Columns.Count -eq 6) 'the grid carries six columns'
+        $heads = @($w.EvRows.Columns | ForEach-Object { $_.Text })
+        Check (($heads -join ',') -eq 'Time,Source,Class,Event,Corr,Detail') "the column headers read ($($heads -join ','))"
+        Check ($w.EvRows.Items.Count -eq 13) "the window renders the fixture rows ($($w.EvRows.Items.Count))"
+        Check ($w.EvRows.RowMap.Count -eq 13) 'the row map keys every rendered row'
         Check ($w.EvCount.Text -match '13 of 13') 'the count label reports the fixture set'
+        # ---- open-on-newest: the detail pane is never empty on open ----
+        Check ($null -ne $w.EvSelected) 'the newest event is selected on open'
+        Check ($w.EvDetail.Text -match 'digest\.daily') 'the detail pane shows the newest event (pretty JSON)'
+        Check ($w.EvDetail.WordWrap) 'the detail pane wraps (long values stay readable)'
+        Check ($w.EvDetail.Width -gt 500) "the detail pane is wide ($($w.EvDetail.Width) px)"
+        Check ($w.EvDetail.Height -gt 150) "the detail pane is tall ($($w.EvDetail.Height) px)"
         # ---- the source filter through the window ----
         $w.EvSource.SelectedItem = 'worker'
         Update-EventViewerLive $w
-        Check ($w.EvRows.RowMap.Count -eq 8) "the source filter narrows the list (8, got $($w.EvRows.RowMap.Count))"
+        Check ($w.EvRows.Items.Count -eq 8) "the source filter narrows the list (8, got $($w.EvRows.Items.Count))"
         $w.EvSource.SelectedItem = 'all'
         Update-EventViewerLive $w
-        Check ($w.EvRows.RowMap.Count -eq 13) 'back to all rows'
+        Check ($w.EvRows.Items.Count -eq 13) 'back to all rows'
+        # ---- the within-time filter through the window ----
+        $w.EvSince.SelectedItem = '15 minutes'
+        Update-EventViewerLive $w
+        Check ($w.EvRows.Items.Count -eq 0) "the 15-minute window keeps nothing of the fixture (got $($w.EvRows.Items.Count))"
+        Check ($w.EvCount.Text -match 'within 15 minutes') 'the count label marks the time window'
+        $w.EvSince.SelectedItem = 'all'
+        Update-EventViewerLive $w
+        Check ($w.EvRows.Items.Count -eq 13) 'clearing the time window restores the list'
+        # ---- sort: the header-click state drives the order ----
+        $w.EvSortCol = 'event'; $w.EvSortDesc = $false
+        Update-EventViewerLive $w
+        Check ([string]$w.EvRows.Items[0].SubItems[3].Text -eq 'alert.fire') 'sorting by event ascending reorders the grid'
+        $w.EvSortCol = 'time'; $w.EvSortDesc = $true
+        Update-EventViewerLive $w
+        Check ([string]$w.EvRows.Items[0].SubItems[0].Text -eq '2026-12-28 10:10:00') 'sorting by time descending restores newest-first'
         # ---- selection -> the detail pane ----
         $keys = @($w.EvRows.RowMap.Keys)
         $targetKey = $null
-        foreach ($k in $keys) { if ($w.EvRows.RowMap[$k].Label.Tag.corr -eq 'ep123abc') { $targetKey = $k; break } }
+        # the fixture carries TWO rows in the ep123abc episode - pick the
+        # handoff.start one deterministically (hashtable order is not stable)
+        foreach ($k in $keys) { $t = $w.EvRows.RowMap[$k].Item.Tag; if (($t.corr -eq 'ep123abc') -and ($t.event -eq 'handoff.start')) { $targetKey = $k; break } }
         Check ($null -ne $targetKey) 'a corr-carrying row exists in the list'
-        Select-EventRow $w $w.EvRows.RowMap[$targetKey].Label.Tag
+        Select-EventRow $w $w.EvRows.RowMap[$targetKey].Item.Tag
         Check ($w.EvDetail.Text -match '"event"') 'the detail pane pretty-prints the selected event'
+        Check ($w.EvDetailHeader.Text -match 'handoff\.start') 'the detail header names the selected event'
         Check ($w.EvCorrLink.Visible) 'the corr link shows for a corr-carrying event'
         Check ($w.EvCorrLink.Text -match 'ep123abc') 'the corr link names the episode'
         # ---- the corr filter (the click path, programmatic) ----
         $w.EvCorr = 'ep123abc'
         Update-EventViewerLive $w
-        Check ($w.EvRows.RowMap.Count -eq 2) "the corr filter keeps the episode only (2, got $($w.EvRows.RowMap.Count))"
+        Check ($w.EvRows.Items.Count -eq 2) "the corr filter keeps the episode only (2, got $($w.EvRows.Items.Count))"
         Check ($w.EvCount.Text -match 'corr episode') 'the count label marks the corr episode'
         Check ($w.EvCorrClear.Visible) 'the clear-corr button shows while the filter is active'
         $w.EvCorr = ''
         Update-EventViewerLive $w
-        Check ($w.EvRows.RowMap.Count -eq 13) 'clearing the corr filter restores the list'
+        Check ($w.EvRows.Items.Count -eq 13) 'clearing the corr filter restores the list'
         # ---- the IN-PLACE refresh (the scroll-jump lesson) ----
         $keepKey = @($w.EvRows.RowMap.Keys)[0]
-        $panelBefore = $w.EvRows.RowMap[$keepKey].Panel
+        $itemBefore = $w.EvRows.RowMap[$keepKey].Item
         Add-Content -Path (Join-Path $Dir 'events.jsonl') -Value '{"ts":"2026-12-28 11:00:00","seq":99,"pid":200,"source":"ui","event":"digest.daily","corr":"","detail":{"day":"appended"}}' -Encoding UTF8
         Update-EventViewerLive $w
-        Check ($w.EvRows.RowMap[$keepKey].Panel -eq $panelBefore) 'the surviving row keeps its EXISTING panel (in-place refresh)'
-        Check ($w.EvRows.RowMap.Count -eq 14) 'the appended event joins the list (14)'
+        Check ($w.EvRows.RowMap[$keepKey].Item -eq $itemBefore) 'the surviving row keeps its EXISTING ListViewItem (in-place refresh)'
+        Check ($w.EvRows.Items.Count -eq 14) 'the appended event joins the list (14)'
+        Check ([string]$w.EvRows.Items[0].SubItems[0].Text -eq '2026-12-28 11:00:00') 'the appended event lands at the TOP (newest-first order restored)'
         # ---- the Copy button ----
         $w.EvDetail.Text = '{"copied":"probe"}'
         $w.EvCopy.PerformClick()
@@ -272,6 +335,12 @@ $pump.Add_Tick({
         $clip = ''
         try { $clip = [System.Windows.Forms.Clipboard]::GetText() } catch { }
         Check ($clip -match 'copied') 'the Copy button puts the detail on the clipboard'
+        # ---- the filtered-rows copy (TSV) ----
+        $w.EvCopyList.PerformClick()
+        Start-Sleep -Milliseconds 200
+        $clip2 = ''
+        try { $clip2 = [System.Windows.Forms.Clipboard]::GetText() } catch { }
+        Check ($clip2 -match 'handoff\.start') 'the filtered-rows copy carries the filtered rows'
         $w.Close()
     } catch { Check $false "window probe: $($_.Exception.Message)" }
     [System.Windows.Forms.Application]::ExitThread()

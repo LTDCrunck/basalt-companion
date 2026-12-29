@@ -78,10 +78,20 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        effects; dot-sourced by the UI chain AND the worker.
                        Only the ANNOUNCE edge is damped - gate states, health
                        reasons and gate.hold/release events stay exact.
-  log-viewer.ps1       visibility & safety (quickwins W2, 2026-12-28):
-                       Show-EventViewer - read-only events.jsonl viewer (12 class
-                       chips, source/class/free-text/corr filters, pretty detail
-                       pane, in-place rows keyed ts|seq|source). Tray item.
+  log-viewer.ps1       visibility & safety (quickwins W2, 2026-12-28; AAA UX
+                       rebuild 2026-12-29): Show-EventViewer - read-only
+                       events.jsonl ANALYSIS window: owner-drawn columned grid
+                       (time/source/class/event/corr/detail; header-click sort;
+                       severity edge-bars + striped rows; amber selection),
+                       resizable with a SPLITTER to a large word-wrapped
+                       pretty-JSON detail pane + a human-readable header line,
+                       source/class/within(15m-7d)/search/corr filters,
+                       Ctrl+C / double-click copy, in-place rows keyed
+                       ts|seq|source WITH newest-first order restore (the old
+                       fill appended new events to the BOTTOM). Owner-draw args
+                       on this build are DrawListViewItemEventArgs (.Item/
+                       .ItemIndex) - the classic .Index comes back $null.
+                       Tray item.
   crash-report.ps1     same wave: New-CrashBundle - 8-member zip in
                        C:\Basalt\crash-reports (keep 10) via a hidden runner
                        (doctor summary.txt), crash-bundle-result.json +
