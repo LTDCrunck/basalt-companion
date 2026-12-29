@@ -1470,6 +1470,24 @@ projection - only the placement changed. New tests\test-suspend.ps1 (86
 checks, headless, in CI); the fidelity harness's section 10 + the gate-window
 GitHub pin follow the new structure; suite now 1259 across 14 harnesses, all
 green. The live companion restarted on the new tree.
+
+The 2026-12-29 audit-remediation program (P1-P8, the user-approved wave) landed
+in ten commits: P1 90b2d97 (the ONE machine-path config source), P2+P3 d742262
+(the vendored TTS fallback that fails loudly + the Python dependency
+manifest), P4 fb2bca0 (the voice tool-loop guardrails: the confirm-before-act
+knob - schema v7 - + the events.jsonl audit trail + the per-startup sidecar
+token gate), P5 cf3d53a (the ntfy trust-model docs), P6 ef3125a (the opt-in
+honest handoff exit code), P7 f638463 (the MCP protocolVersion negotiation +
+the capped stdin reader), P8 b42e4e9/893a4c1/5cc7fc2/05b2f8a (the count
+reconciliation + the CHANGELOG + the issue templates + the inline-JS
+extraction + the tray-voice/worker-gates module split). Every harness stayed
+green through the wave; the suite stands at 1317 checks across the 14
+harnesses (the canonical table above); the live companion runs the new tree.
+Known non-green (pre-existing, proven identical on the pre-P4 tree): the
+test-voice-sessions screen-tool check - the engine 0.12.0 answers "what
+window is open" with list_windows instead of look_at_screen (model-behaviour
+drift, not a companion regression).
+
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` (PUBLIC since 2026-12-29:
