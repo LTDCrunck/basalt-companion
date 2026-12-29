@@ -20,11 +20,18 @@
 
 $ErrorActionPreference = 'Stop'
 
+# Audit P1 (2026-12-29): the paths resolve from the single config source
+# (modules\paths.ps1 + companion.config.json); the fallback is this script's
+# own directory. The generated watchdog-hidden.vbs is self-locating (its own
+# folder = the repo root), so no absolute path is baked into the task either.
+$pp = Join-Path $PSScriptRoot 'modules\paths.ps1'
+if (Test-Path -LiteralPath $pp) { try { . $pp; Initialize-CompanionPaths | Out-Null } catch { } }
+$CompanionDir = if ($script:CompanionDir) { [string]$script:CompanionDir } else { $PSScriptRoot }
+
 $TaskName   = 'Basalt Companion Watchdog'
-$PwshExe    = 'C:\Program Files\PowerShell\7\pwsh.exe'
-$WatchdogPs = 'C:\Basalt\companion\modules\watchdog.ps1'
-$VbsPath    = 'C:\Basalt\companion\watchdog-hidden.vbs'
-$LogFile    = 'C:\Basalt\companion\companion.log'
+$WatchdogPs = Join-Path $CompanionDir 'modules\watchdog.ps1'
+$VbsPath    = Join-Path $CompanionDir 'watchdog-hidden.vbs'
+$LogFile    = Join-Path $CompanionDir 'companion.log'
 
 function RLog([string]$m) {
     # CLog lives in the companion's scope - append the same line format directly.
@@ -40,7 +47,13 @@ try {
 ' which starts the watchdog with SW_HIDE from birth - zero flash, not even a frame.
 ' Same pattern as start-hidden.vbs (the autostart entry). register-watchdog.ps1
 ' re-writes this file on every registration.
-CreateObject("WScript.Shell").Run "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File ""C:\Basalt\companion\modules\watchdog.ps1"" -Once", 0, False
+' Self-locating (audit P1, 2026-12-29): the repo root is THIS file's folder, so
+' no absolute path is baked in - move or clone the repo and re-registration
+' keeps working. pwsh.exe resolves from PATH (the historical shape).
+Dim fso, root
+Set fso = CreateObject("Scripting.FileSystemObject")
+root = fso.GetParentFolderName(WScript.ScriptFullName)
+CreateObject("WScript.Shell").Run "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File """ & root & "\modules\watchdog.ps1"" -Once", 0, False
 '@
     [System.IO.File]::WriteAllText($VbsPath, $vbs, (New-Object System.Text.UTF8Encoding($false)))
     $action    = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$VbsPath`""

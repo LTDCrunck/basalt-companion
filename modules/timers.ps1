@@ -250,12 +250,12 @@ $script:pollTimer.Add_Tick({
                             try { Remove-Item $grf2 -Force -ErrorAction SilentlyContinue } catch {}
                         }
                     } catch {
-                        Toast 'Gateway' "Rotation result unreadable: $($_.Exception.Message) - check C:\Basalt\gateway\basalt-token.txt" 'Error'
+                        Toast 'Gateway' "Rotation result unreadable: $($_.Exception.Message) - check $(if ($GatewayTokenFile) { $GatewayTokenFile } else { 'the gateway token file' })" 'Error'
                         Write-Event 'ui' 'token.rotate.failed' @{ message = 'result unreadable' } ([string]$script:gwRotateCorr)
                         $script:gwRotateCorr = ''
                     }
                 } elseif ($grElapsed -gt 180) {
-                    Toast 'Gateway' 'No token-rotation result after 3 min - check C:\Basalt\gateway and the tray menu.' 'Error'
+                    Toast 'Gateway' "No token-rotation result after 3 min - check $(if ($GatewayTokenFile) { Split-Path -Parent $GatewayTokenFile } else { 'the gateway directory' }) and the tray menu." 'Error'
                     Write-Event 'ui' 'token.rotate.failed' @{ elapsedSec = 180 } ([string]$script:gwRotateCorr)
                     $script:gwRotateCorr = ''
                 }

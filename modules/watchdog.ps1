@@ -28,10 +28,16 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
-$CompanionDir = 'C:\Basalt\companion'
+# Audit P1 (2026-12-29): the companion dir + pwsh resolve from the single
+# path-config source (modules\paths.ps1 + companion.config.json). Without it
+# (or the config file) the $PSScriptRoot-relative defaults keep the watchdog
+# working in any checkout - no absolute literal is re-declared here.
+$pp = Join-Path $PSScriptRoot 'paths.ps1'
+if (Test-Path -LiteralPath $pp) { try { . $pp; Initialize-CompanionPaths | Out-Null } catch { } }
+$CompanionDir = if ($script:CompanionDir) { [string]$script:CompanionDir } else { Split-Path -Parent $PSScriptRoot }
 $LogFile      = Join-Path $CompanionDir 'companion.log'
 $ExitedFile   = Join-Path $CompanionDir '.exited'
-$PwshExe      = 'C:\Program Files\PowerShell\7\pwsh.exe'
+$PwshExe      = if ($script:PwshExe) { [string]$script:PwshExe } else { try { (Get-Process -Id $PID).Path } catch { 'pwsh.exe' } }
 $CompanionPs1 = Join-Path $CompanionDir 'basalt-companion.ps1'
 $MutexName    = 'BasaltCompanionMutex'
 $WdMutexName  = 'BasaltWatchdogMutex'

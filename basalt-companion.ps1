@@ -3,6 +3,11 @@
 # tails the launcher run-log and the newest engine.log, checks GitHub (engine releases)
 # and Hugging Face (pack revisions) for updates, toasts when something is new.
 #
+# Machine paths (audit P1, 2026-12-29): ONE config source - companion.config.json
+# next to this script (+ BASALT_* env overrides), resolved by modules\paths.ps1
+# into this script's scope; missing/invalid config degrades to $PSScriptRoot-
+# relative defaults (the pre-audit values) with a logged warning.
+#
 # Handoff: the tray menu can switch the machine between Basalt (Qwen4, port 8081) and
 # Strata (IQ3_S Flash-Next) - one model server fits this RAM/VRAM at a time. During a
 # handoff Strata takes port 8081 with aliases for the pinned model IDs, so clients
@@ -19,6 +24,13 @@
 # dot-sourced files under modules\. Dot-sourcing runs each module in THIS script's
 # scope, so the $script:-scoped state and functions stay shared exactly as before.
 # Load order matters because a few modules run top-level statements at load time:
+#   modules\paths.ps1           the ONE machine-path config source (audit P1,
+#                               2026-12-29): companion.config.json + BASALT_* env
+#                               overrides -> $PSScriptRoot-relative defaults.
+#                               Dot-sourced + Initialize-CompanionPaths FIRST;
+#                               projects $CompanionDir/$BasaltDir/$PwshExe/
+#                               $StateFile/$LogFile/$Gateway*/$TtsSetupExe/...
+#                               into this script's scope.
 #   modules\logging.ps1         CLog/Log-Throttled + the "companion starting" log line
 #   modules\state.ps1           palette, state.json load/save, all $script: runtime
 #                               variables (the single-instance mutex sits between these
@@ -132,23 +144,28 @@ param([switch]$ShowDashboard, [switch]$ShowVoiceOverlay)
 
 $ErrorActionPreference = 'Continue'
 
-$Dir         = $PSScriptRoot          # this script's directory (C:\Basalt\companion)
-$BasaltDir   = Split-Path -Parent $Dir
-$StateFile   = "$Dir\state.json"
-$LogFile     = "$Dir\companion.log"
+# ---------- machine paths: ONE config source (audit P1, 2026-12-29) ----------
+# companion.config.json next to this script (+ BASALT_* env overrides) ->
+# modules\paths.ps1 resolves it and projects $CompanionDir/$BasaltDir/$PwshExe/
+# $StateFile/$LogFile/$HoResultFile/$HoLogFile/$HoEngineLog/$StrataLaunchDir/
+# $Gateway*/$TailscaleExe/$CrashReportDir/$EngineCacheRoot/$OpenCodeJson/
+# $TtsSetupExe into THIS script's scope. A missing/invalid config degrades to
+# the $PSScriptRoot-relative defaults (the pre-audit values) + warnings (logged
+# once logging.ps1 is up). The historical literals live in paths.ps1 only; on
+# another machine the one file to edit is companion.config.json.
+. "$PSScriptRoot\modules\paths.ps1"
+Initialize-CompanionPaths | Out-Null
+
+$Dir         = $script:CompanionDir    # this script's directory (the repo root)
 $FnSeedFile  = "$Dir\fn-local-sha.txt"
 $StatusUrl   = "http://127.0.0.1:8081/v1/status"
 $RunLogDir   = "$BasaltDir\logs"
 $LauncherPs1 = "$BasaltDir\run-basalt.ps1"
-$PwshExe     = 'C:\Program Files\PowerShell\7\pwsh.exe'
-# handoff (Basalt <-> Strata) pieces
+# handoff (Basalt <-> Strata) pieces - $HoResultFile/$HoLogFile/$HoEngineLog are
+# projected by Initialize-CompanionPaths (the $HoEngineLog stem matches
+# handoff.ps1's baseStem default; iq3_s-256k retired 2026-12-21, 7592bd8)
 $HandoffPs1   = "$Dir\handoff.ps1"
-$HoResultFile = "$Dir\handoff-result.json"
-$HoLogFile    = "$Dir\handoff.log"
-# matches handoff.ps1's baseStem default (iq3_s-256k retired 2026-12-21, 7592bd8)
-$HoEngineLog  = "$env:USERPROFILE\AppData\Local\Strata\launch\balanced-256k-handoff.engine.log"
-# model selector + KV pieces
-$StrataLaunchDir   = "$env:USERPROFILE\AppData\Local\Strata\launch"
+# model selector + KV pieces ($StrataLaunchDir is projected)
 $PinnedChatId      = 'Qwen4-35B-A3B'          # the model ID this chat pins in opencode.jsonc (provider basalt)
 # Strata qwen4 family KV sizes (strata_control\qwen4_fit.py): bytes/token + the sparse-attention
 # indexer (always on top). Per-1k-token costs in the KV window derive from these.
@@ -159,24 +176,24 @@ $PinnedChatId      = 'Qwen4-35B-A3B'          # the model ID this chat pins in o
 # KV_CHOICES - the Strata paths key on modules\kv.ps1 $script:StrataKvModes instead).
 $KvBytesPerToken   = @{ fp16 = 20480; int8 = 10560; fp8 = 10560; k8v4 = 8160; q4_0 = 5760; nvfp4 = 5760; k8v5 = 8160 }
 $KvIndexerBytes    = 1280
-# tailnet gateway pieces (Wave A, 2026-12-14): the repo D:\_code\basalt-tailnet-gateway
-# stays the SOURCE OF TRUTH (orchestrate, never re-implement); these are the
-# companion-side install constants only. modules\gateway.ps1 mirrors the same defaults
-# (guarded) for the worker pipeline, which receives them via worker-host's $Cfg.
-$GatewayRepoDir    = 'D:\_code\basalt-tailnet-gateway'
-$GatewayCaddyfile  = "$GatewayRepoDir\gateway\Caddyfile"
-$GatewayTokenFile  = 'C:\Basalt\gateway\basalt-token.txt'
-$GatewayAccessLog  = 'C:\Basalt\gateway\access.log'
-$GatewayStartupLog = 'C:\Basalt\gateway\caddy-startup.log'
-$GatewayAutostart  = "$GatewayRepoDir\gateway\autostart.vbs"
-$GatewayVerifyPs   = "$GatewayRepoDir\scripts\verify.ps1"
-$GatewayRotatePs   = "$GatewayRepoDir\scripts\rotate-token.ps1"
+# tailnet gateway pieces (Wave A, 2026-12-14): the gateway repo stays the SOURCE
+# OF TRUTH (orchestrate, never re-implement). The companion-side install
+# constants ($GatewayRepoDir/$GatewayCaddyfile/$GatewayTokenFile/
+# $GatewayAccessLog/$GatewayStartupLog/$GatewayAutostart/$GatewayVerifyPs/
+# $GatewayRotatePs + $TailscaleExe) are projected by Initialize-CompanionPaths
+# from the single config source (audit P1). modules\gateway.ps1 mirrors the
+# same defaults (guarded) for the worker pipeline, which receives them via
+# worker-host's $Cfg.
 # floating voice companion (2026-12-15): the voice sidecar (voice\server.py on
 # port 8378 - 8377 is the playroom, 8081 stays the engine invariant), its
 # overlay page and its STT model hardlinks. modules\voice-service.ps1 spawns /
 # health-probes / respawns the sidecar; modules\voice-overlay.ps1 hosts the
 # frameless topmost WebView2 window. The TTS engine (kokoro-sapi setup.exe) is
-# referenced by absolute path (assets shared under %LOCALAPPDATA%\KokoroSapi).
+# referenced by absolute path ($TtsSetupExe, projected by
+# Initialize-CompanionPaths; assets shared under %LOCALAPPDATA%\KokoroSapi).
+# P2 (2026-12-29): the resolution prefers the OpenChamber session build and
+# falls back to the COMMITTED voice\setup.exe - the sidecar resolves the same
+# candidates and fails loudly when neither exists.
 $VoiceDir       = "$Dir\voice"
 $VoiceServerPy  = "$VoiceDir\server.py"
 $VoiceLogPath   = "$VoiceDir\voice-service.log"
@@ -184,7 +201,6 @@ $VoiceHealthScript = Join-Path $PSScriptRoot 'modules\voice-health.ps1'
 $VoiceSvcPort   = 8378
 $VoiceWebDir    = "$Dir\web\voice"
 $VoiceModelsDir = "$Dir\models\stt"
-$TtsSetupExe    = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
 # WinForms wants an STA thread; if launched without -STA, relaunch ourselves correctly.
 if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) {
     $reArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-File',$PSCommandPath)
@@ -219,6 +235,9 @@ if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Ou
 
 # ---------- modules (dot-sourced into this script's scope; order matters) ----------
 . "$PSScriptRoot\modules\logging.ps1"
+# Audit P1: surface any path-config degradation (missing/invalid
+# companion.config.json, absent TTS exe) in the human log.
+foreach ($w in @($script:CompanionConfigWarnings)) { CLog "paths: $w" }
 
 # ---------- single instance ----------
 # NB: stays in the entry script on purpose - `exit` inside a dot-sourced module file

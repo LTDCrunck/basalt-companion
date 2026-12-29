@@ -2,7 +2,8 @@
 # One model server fits this machine at a time, so a handoff is:
 #   drain -> stop the current backend -> wait for RAM/VRAM/port to free
 #   -> start the other backend -> verify -> write a result JSON.
-# Result file: C:\Basalt\companion\handoff-result.json   Progress log: C:\Basalt\companion\handoff.log
+# Result file: <repo>\handoff-result.json   Progress log: <repo>\handoff.log
+# (the paths resolve from the single config source - audit P1, 2026-12-29)
 # Exit code is always 0; the result file carries the truth.
 # M8 (2026-12-13 wave 5): the runner writes tagged MILESTONE lines to handoff.log at
 # every phase boundary and mirrors the milestone list into the result JSON; with
@@ -29,9 +30,16 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
-$StrataHome   = "$env:USERPROFILE\AppData\Local\Strata"
+# Audit P1 (2026-12-29): the machine paths resolve from the single config
+# source (modules\paths.ps1 + companion.config.json). A missing module or
+# config degrades to $PSScriptRoot-relative derivation - no literal is
+# re-declared here.
+if (Test-Path -LiteralPath "$PSScriptRoot\modules\paths.ps1") {
+    try { . "$PSScriptRoot\modules\paths.ps1"; Initialize-CompanionPaths | Out-Null } catch { }
+}
+$StrataHome   = if ($script:StrataHome) { [string]$script:StrataHome } else { Join-Path $env:LOCALAPPDATA 'Strata' }
 $StrataCmd    = "$StrataHome\terminal\current\bin\strata.cmd"
-$LaunchDir    = "$StrataHome\launch"
+$LaunchDir    = if ($script:StrataLaunchDir) { [string]$script:StrataLaunchDir } else { Join-Path $StrataHome 'launch' }
 # The base run config decides the handoff's profile names: <stem>-handoff.{json,.engine.log}.
 # The companion passes -BaseConfig for the Strata model the tray's Models menu selected;
 # the default is the surviving balanced-256k base (iq3_s-256k retired 2026-12-21, 7592bd8 -
@@ -42,12 +50,12 @@ $BaseCfgFile  = $BaseConfig
 $HoCfgFile    = "$LaunchDir\$baseStem-handoff.json"
 $HoProfile    = "$baseStem-handoff"                  # saved-profile name in %APPDATA%\Strata\profiles
 $HoEngineLog  = "$LaunchDir\$baseStem-handoff.engine.log"
-$HoResult     = 'C:\Basalt\companion\handoff-result.json'
-$HoLog        = 'C:\Basalt\companion\handoff.log'
-$BasaltDir    = 'C:\Basalt'
-$OpenCodeJson = "$env:USERPROFILE\.config\opencode\opencode.jsonc"
+$HoResult     = if ($script:HoResultFile) { [string]$script:HoResultFile } else { Join-Path $PSScriptRoot 'handoff-result.json' }
+$HoLog        = if ($script:HoLogFile)    { [string]$script:HoLogFile }    else { Join-Path $PSScriptRoot 'handoff.log' }
+$BasaltDir    = if ($script:BasaltDir)    { [string]$script:BasaltDir }    else { Split-Path -Parent $PSScriptRoot }
+$OpenCodeJson = if ($script:OpenCodeJson) { [string]$script:OpenCodeJson } else { Join-Path $env:USERPROFILE '.config\opencode\opencode.jsonc' }
 $StrataPort   = 8081                                  # handoff: Strata takes Basalt's port so pinned clients survive
-$PwshExe      = 'C:\Program Files\PowerShell\7\pwsh.exe'
+$PwshExe      = if ($script:PwshExe) { [string]$script:PwshExe } else { try { (Get-Process -Id $PID).Path } catch { 'pwsh.exe' } }
 $StartWaitS   = 1500                                  # runtime start budget (ceiling 1800; recorded ready ~1008 s cold)
 
 function HLog([string]$m) {
@@ -79,7 +87,7 @@ function Parse-JsonLine([string[]]$lines) {
 # end. No new channel: the companion already tails both files. The progress pump
 # gives liveness during the blocking `runtime start --wait` black box (Strata cold
 # load 15-20 min): a hidden sibling writes PROGRESS lines every 60 s until stopped.
-$Dir = 'C:\Basalt\companion'
+$Dir = if ($script:CompanionDir) { [string]$script:CompanionDir } else { $PSScriptRoot }
 if (Test-Path "$PSScriptRoot\modules\events.ps1") { . "$PSScriptRoot\modules\events.ps1" }
 $script:hoT0 = Get-Date
 $script:hoMilestones = New-Object System.Collections.Generic.List[object]

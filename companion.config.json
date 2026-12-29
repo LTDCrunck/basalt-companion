@@ -1,0 +1,20 @@
+{
+  "_readme": [
+    "basalt-companion machine-path config (audit P1, 2026-12-29) - ONE source for the machine-specific absolute paths.",
+    "Empty/absent values auto-derive from the repo location + %LOCALAPPDATA%/%USERPROFILE% (see modules\\paths.ps1).",
+    "Env overrides win over this file: BASALT_COMPANION_CONFIG, BASALT_DIR, BASALT_GATEWAY_REPO, BASALT_PWSH_EXE.",
+    "On another machine: edit the filled values below - that is the only file to edit.",
+    "Keys: companionDir, basaltDir, pwshExe, gatewayRepoDir, gatewayDir, tailscaleExe, crashReportDir, strataHome, engineCacheRoot, openCodeJson, ttsSetupExe."
+  ],
+  "companionDir": "",
+  "basaltDir": "C:\\Basalt",
+  "pwshExe": "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+  "gatewayRepoDir": "D:\\_code\\basalt-tailnet-gateway",
+  "gatewayDir": "",
+  "tailscaleExe": "C:\\Program Files\\Tailscale\\tailscale.exe",
+  "crashReportDir": "",
+  "strataHome": "",
+  "engineCacheRoot": "",
+  "openCodeJson": "",
+  "ttsSetupExe": ""
+}

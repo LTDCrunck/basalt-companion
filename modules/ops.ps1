@@ -45,7 +45,18 @@ if (-not $script:OpsHandoffPs1)        { $script:OpsHandoffPs1        = Join-Pat
 if (-not $script:OpsDoctorPs1)         { $script:OpsDoctorPs1         = Join-Path $script:OpsRepoDir 'doctor.ps1' }
 if (-not $script:OpsLauncherPs1)       { $script:OpsLauncherPs1       = Join-Path $script:OpsBasaltDir 'run-basalt.ps1' }
 if (-not $script:OpsAnalyticsDir)      { $script:OpsAnalyticsDir      = Join-Path $script:OpsRepoDir 'analytics' }
-if (-not $script:OpsPwshExe)           { $script:OpsPwshExe           = 'C:\Program Files\PowerShell\7\pwsh.exe' }
+if (-not $script:OpsPwshExe) {
+    # Audit P1 (2026-12-29): resolve from the single path-config source (sibling
+    # modules\paths.ps1 + companion.config.json). A pre-set $script:OpsPwshExe
+    # still wins - the harness stub seam is unchanged. Without the config
+    # source the bare PATH name is the last resort (never a hard failure).
+    if (-not $script:CompanionPathDefaults) {
+        try { $pathsMod = Join-Path $PSScriptRoot 'paths.ps1'; if (Test-Path -LiteralPath $pathsMod) { . $pathsMod } } catch { }
+    }
+    if (Get-Command Get-CompanionResolvedPaths -ErrorAction SilentlyContinue) {
+        try { $script:OpsPwshExe = [string](Get-CompanionResolvedPaths).PwshExe } catch { $script:OpsPwshExe = 'pwsh.exe' }
+    } else { $script:OpsPwshExe = 'pwsh.exe' }
+}
 if (-not $script:OpsStatusUrl)         { $script:OpsStatusUrl         = 'http://127.0.0.1:8081/v1/status' }
 if (-not $script:OpsStrataLaunchDir)   { $script:OpsStrataLaunchDir   = Join-Path $env:LOCALAPPDATA 'Strata\launch' }
 if (-not $script:OpsPinnedChatId)      { $script:OpsPinnedChatId      = 'Qwen4-35B-A3B' }   # the model ID opencode.jsonc pins (the entry script's $PinnedChatId)

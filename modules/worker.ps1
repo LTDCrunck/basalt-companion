@@ -105,9 +105,10 @@ $script:AlertYellowMin   = if ($Cfg.ContainsKey('AlertYellowMin'))   { [double]$
 $script:AlertYellowOn    = if ($Cfg.ContainsKey('AlertYellowOn'))    { [bool]$Cfg.AlertYellowOn }      else { $true }
 # Wave A (2026-12-14): gateway/tailnet path constants - the same ContainsKey-guarded
 # seam as EngineCacheRoot above. Absent keys fall back to the defaults
-# modules\gateway.ps1 sets at load (identical literals; the entry script's constants
-# win there because it sets them BEFORE dot-sourcing gateway.ps1).
-foreach ($gk in @('GatewayRepoDir','GatewayCaddyfile','GatewayTokenFile','GatewayAccessLog','GatewayStartupLog','GatewayAutostart','GatewayVerifyPs','GatewayRotatePs')) {
+# modules\gateway.ps1 sets at load (config-aware since the P1 audit pass,
+# 2026-12-29; the worker-host $Cfg forward wins there because it arrives via
+# this loop BEFORE gateway.ps1 is dot-sourced).
+foreach ($gk in @('GatewayRepoDir','GatewayCaddyfile','GatewayTokenFile','GatewayAccessLog','GatewayStartupLog','GatewayAutostart','GatewayVerifyPs','GatewayRotatePs','TailscaleExe')) {
     if ($Cfg.ContainsKey($gk) -and $Cfg[$gk]) { Set-Variable -Name $gk -Scope Script -Value ([string]$Cfg[$gk]) }
 }
 # Wave B S5 (2026-12-14): the gateway-alert sustain gate (minutes) - the same

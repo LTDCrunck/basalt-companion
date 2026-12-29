@@ -33,15 +33,27 @@
 # worker.ps1 (after events.ps1).
 
 # ---------- path defaults (guarded: entry-script constants and worker $Cfg win) ----------
-if (-not $script:GatewayRepoDir)    { $script:GatewayRepoDir    = 'D:\_code\basalt-tailnet-gateway' }
-if (-not $script:GatewayCaddyfile)  { $script:GatewayCaddyfile  = "$script:GatewayRepoDir\gateway\Caddyfile" }
-if (-not $script:GatewayTokenFile)  { $script:GatewayTokenFile  = 'C:\Basalt\gateway\basalt-token.txt' }
-if (-not $script:GatewayAccessLog)  { $script:GatewayAccessLog  = 'C:\Basalt\gateway\access.log' }
-if (-not $script:GatewayStartupLog) { $script:GatewayStartupLog = 'C:\Basalt\gateway\caddy-startup.log' }
-if (-not $script:GatewayAutostart)  { $script:GatewayAutostart  = "$script:GatewayRepoDir\gateway\autostart.vbs" }
-if (-not $script:GatewayVerifyPs)   { $script:GatewayVerifyPs   = "$script:GatewayRepoDir\scripts\verify.ps1" }
-if (-not $script:GatewayRotatePs)   { $script:GatewayRotatePs   = "$script:GatewayRepoDir\scripts\rotate-token.ps1" }
-$script:TailscaleExe = 'C:\Program Files\Tailscale\tailscale.exe'
+# Audit P1 (2026-12-29): these mirrors resolve from the single path-config
+# source (sibling modules\paths.ps1 + companion.config.json) instead of
+# re-declared literals. Pre-set $script: variables still win - the harness
+# stub seam is unchanged. Without the config source the variables stay unset
+# and every probe degrades to "missing" (the graceful path), never throws.
+if (-not $script:CompanionPathDefaults) {
+    try { $pathsMod = Join-Path $PSScriptRoot 'paths.ps1'; if (Test-Path -LiteralPath $pathsMod) { . $pathsMod } } catch { }
+}
+$script:GatewayPathDefaults = $null
+if (Get-Command Get-CompanionResolvedPaths -ErrorAction SilentlyContinue) {
+    try { $script:GatewayPathDefaults = Get-CompanionResolvedPaths } catch { }
+}
+if (-not $script:GatewayRepoDir -and $script:GatewayPathDefaults)    { $script:GatewayRepoDir    = $script:GatewayPathDefaults.GatewayRepoDir }
+if (-not $script:GatewayCaddyfile -and $script:GatewayPathDefaults)  { $script:GatewayCaddyfile  = $script:GatewayPathDefaults.GatewayCaddyfile }
+if (-not $script:GatewayTokenFile -and $script:GatewayPathDefaults)  { $script:GatewayTokenFile  = $script:GatewayPathDefaults.GatewayTokenFile }
+if (-not $script:GatewayAccessLog -and $script:GatewayPathDefaults)  { $script:GatewayAccessLog  = $script:GatewayPathDefaults.GatewayAccessLog }
+if (-not $script:GatewayStartupLog -and $script:GatewayPathDefaults) { $script:GatewayStartupLog = $script:GatewayPathDefaults.GatewayStartupLog }
+if (-not $script:GatewayAutostart -and $script:GatewayPathDefaults)  { $script:GatewayAutostart  = $script:GatewayPathDefaults.GatewayAutostart }
+if (-not $script:GatewayVerifyPs -and $script:GatewayPathDefaults)   { $script:GatewayVerifyPs   = $script:GatewayPathDefaults.GatewayVerifyPs }
+if (-not $script:GatewayRotatePs -and $script:GatewayPathDefaults)   { $script:GatewayRotatePs   = $script:GatewayPathDefaults.GatewayRotatePs }
+if (-not $script:TailscaleExe -and $script:GatewayPathDefaults)      { $script:TailscaleExe      = $script:GatewayPathDefaults.TailscaleExe }
 # Wave B S2 (2026-12-14): the tailscale localapi fallback for Get-TailscalePeers.
 # CONFIRMED REFUSED on this box (no listener on 41112/9002, 2026-12-14) - the
 # `tailscale status --json` exe path is the live one; the fallback stays for

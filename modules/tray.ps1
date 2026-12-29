@@ -5,6 +5,21 @@
 # (with the legacy balloon as fallback), 'Companion health' menu item. Signatures kept:
 # Toast(title, text, kind), Set-TrayText, Rebuild-Menu, Update-MenuLabels,
 # Update-MenuDynamic; $script:icons stays @{green/yellow/red}.
+#
+# Audit P1 (2026-12-29): the gateway-path fallbacks in Start-GatewayRestart /
+# Start-GatewayRotate / Show-TokenRotated / Set-GatewayRemote resolve from the
+# single path-config source (sibling modules\paths.ps1) instead of re-declared
+# literals. In production the entry script's projected constants win (the
+# Wave A seam); the fallbacks only serve partial dot-sources (harnesses, older
+# trees) - and they now read the same config the entry script does.
+if (-not $script:CompanionPathDefaults) {
+    try { $pathsMod = Join-Path $PSScriptRoot 'paths.ps1'; if (Test-Path -LiteralPath $pathsMod) { . $pathsMod } } catch { }
+}
+$script:TrayPathDefaults = $null
+if (Get-Command Get-CompanionResolvedPaths -ErrorAction SilentlyContinue) {
+    try { $script:TrayPathDefaults = Get-CompanionResolvedPaths } catch { }
+}
+
 function Set-TrayText([string]$t) {
     # NotifyIcon.Text has a hard 127-char cap - exceeding it threw the poll tick
     # while a handoff progress line was showing.
@@ -431,12 +446,13 @@ exit 0
 function Start-GatewayRestart([string]$trigger) {
     if ($script:gwRestartCorr) { Toast 'Gateway' 'A gateway restart is already in progress.' 'Info'; return }
     # Path constants come from the entry script (the Wave A foundation); the fallbacks
-    # keep this usable when they are absent (harnesses, older trees).
-    $gwRepo     = if ($GatewayRepoDir)    { $GatewayRepoDir }    else { 'D:\_code\basalt-tailnet-gateway' }
+    # keep this usable when they are absent (harnesses, older trees) - audit P1:
+    # they resolve from the single config source ($script:TrayPathDefaults).
+    $gwRepo     = if ($GatewayRepoDir)    { $GatewayRepoDir }    else { [string]$script:TrayPathDefaults.GatewayRepoDir }
     $caddyfile  = if ($GatewayCaddyfile)  { $GatewayCaddyfile }  else { Join-Path $gwRepo 'gateway\Caddyfile' }
     $autostart  = if ($GatewayAutostart)  { $GatewayAutostart }  else { Join-Path $gwRepo 'gateway\autostart.vbs' }
     $verifyPs   = if ($GatewayVerifyPs)   { $GatewayVerifyPs }   else { Join-Path $gwRepo 'scripts\verify.ps1' }
-    $startupLog = if ($GatewayStartupLog) { $GatewayStartupLog } else { 'C:\Basalt\gateway\caddy-startup.log' }
+    $startupLog = if ($GatewayStartupLog) { $GatewayStartupLog } else { [string]$script:TrayPathDefaults.GatewayStartupLog }
     $resultFile = Join-Path $Dir 'gateway-restart-result.json'
     $corr = [guid]::NewGuid().ToString()
     $script:gwRestartCorr = $corr
@@ -533,9 +549,9 @@ function Start-GatewayRotate([string]$trigger) {
     if ($script:gwRestartCorr) { Toast 'Gateway' 'A gateway restart is in progress - wait for it, then rotate.' 'Warning'; return }
     # Path constants come from the entry script (the Wave A foundation); the fallbacks
     # keep this usable when they are absent (harnesses, older trees) - the same pattern
-    # as Start-GatewayRestart.
-    $rotatePs   = if ($GatewayRotatePs)   { $GatewayRotatePs }   else { 'D:\_code\basalt-tailnet-gateway\scripts\rotate-token.ps1' }
-    $tokenFile  = if ($GatewayTokenFile)  { $GatewayTokenFile }  else { 'C:\Basalt\gateway\basalt-token.txt' }
+    # as Start-GatewayRestart (audit P1: they resolve from the single config source).
+    $rotatePs   = if ($GatewayRotatePs)   { $GatewayRotatePs }   else { [string]$script:TrayPathDefaults.GatewayRotatePs }
+    $tokenFile  = if ($GatewayTokenFile)  { $GatewayTokenFile }  else { [string]$script:TrayPathDefaults.GatewayTokenFile }
     $resultFile = Join-Path $Dir 'gateway-rotate-result.json'
     $corr = [guid]::NewGuid().ToString()
     $script:gwRotateCorr = $corr
@@ -567,7 +583,7 @@ function Show-TokenRotated {
     # directory). Copy-to-clipboard + the client-apiKey reminder. The token string
     # rides $script: scope for the Copy button's closure (a function-local would
     # resolve to $null once this function returns - the debounce-timer pitfall).
-    $tokFile = if ($GatewayTokenFile) { $GatewayTokenFile } else { 'C:\Basalt\gateway\basalt-token.txt' }
+    $tokFile = if ($GatewayTokenFile) { $GatewayTokenFile } else { [string]$script:TrayPathDefaults.GatewayTokenFile }
     $tok = ''
     try { if (Test-Path $tokFile) { $tok = ([string](Get-Content $tokFile -Raw -ErrorAction Stop)).Trim() } } catch { }
     $script:gwShownToken = $tok
@@ -587,7 +603,7 @@ function Show-TokenRotated {
         $lbl.Font = New-Object System.Drawing.Font('Consolas', 10.5)
         $lbl.ForeColor = $Col.green
         $lbl.Location = New-Object System.Drawing.Point(14, 12)
-        $lbl.Text = if ($tok) { $tok } else { '(token file unreadable - check C:\Basalt\gateway\basalt-token.txt)' }
+        $lbl.Text = if ($tok) { $tok } else { "(token file unreadable - check $tokFile)" }
         $f.Controls.Add($lbl)
         $rem = New-Object System.Windows.Forms.Label
         $rem.AutoSize = $true
@@ -656,7 +672,7 @@ function Set-GatewayWanted([bool]$wanted, [string]$trigger) {
         }
     } catch { Log-Throttled 'gateway off marker' $_.Exception.Message }
     Write-Event 'ui' 'gateway.remote' @{ wanted = $wanted; trigger = [string]$trigger } ''
-    $autostart = if ($GatewayAutostart) { $GatewayAutostart } else { 'D:\_code\basalt-tailnet-gateway\gateway\autostart.vbs' }
+    $autostart = if ($GatewayAutostart) { $GatewayAutostart } else { [string]$script:TrayPathDefaults.GatewayAutostart }
     $caddyUp = [bool](@(Get-Process -Name caddy -ErrorAction SilentlyContinue).Count -gt 0)
     if (-not $wanted) {
         if ($caddyUp) {

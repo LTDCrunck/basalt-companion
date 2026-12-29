@@ -27,7 +27,22 @@ function Start-Worker {
         StatusUrl    = $StatusUrl
         RunLogDir    = $RunLogDir
         HoEngineLog  = $HoEngineLog
-        EngineCacheRoot = "$env:USERPROFILE\.cache\basalt"
+        # Audit P1 (2026-12-29): the engine-cache root + the gateway/tailnet
+        # path constants resolve from the single config source in this scope
+        # (Initialize-CompanionPaths); forward them so the worker's documented
+        # Wave A $Cfg seam wins over the gateway.ps1 load defaults. Harness
+        # $Cfg shapes without these keys keep working (the worker's
+        # ContainsKey guards skip absent OR null values).
+        EngineCacheRoot    = $EngineCacheRoot
+        GatewayRepoDir     = $GatewayRepoDir
+        GatewayCaddyfile   = $GatewayCaddyfile
+        GatewayTokenFile   = $GatewayTokenFile
+        GatewayAccessLog   = $GatewayAccessLog
+        GatewayStartupLog  = $GatewayStartupLog
+        GatewayAutostart   = $GatewayAutostart
+        GatewayVerifyPs    = $GatewayVerifyPs
+        GatewayRotatePs    = $GatewayRotatePs
+        TailscaleExe       = $TailscaleExe
         AlertNtfyTopic  = [string]$script:AlertNtfyTopic   # M3: empty = local-only alerts
         AlertRealertMin = $script:AlertRealertMin          # M3: re-alert window (minutes)
         AlertRedMin     = $script:AlertRedMin              # M3: red sustain gate (minutes)

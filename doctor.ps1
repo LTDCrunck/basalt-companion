@@ -40,9 +40,20 @@ param(
                                           # precedent for harness stub trees)
 )
 $ErrorActionPreference = 'Continue'
+# Audit P1 (2026-12-29): the machine paths resolve from the single config
+# source (modules\paths.ps1 + companion.config.json). The CLI parameters keep
+# winning over the config (the harness stub trees - verify-companion-doctor.ps1
+# passes -Dir/-BasaltDir/-StrataLaunchDir/-GatewayRepoDir explicitly).
+$dirParam = $Dir; $basaltParam = $BasaltDir; $strataParam = $StrataLaunchDir; $gwRepoParam = $GatewayRepoDir
+$pp = Join-Path $PSScriptRoot 'modules\paths.ps1'
+if (Test-Path -LiteralPath $pp) { try { . $pp; Initialize-CompanionPaths | Out-Null } catch { } }
+if ($dirParam)    { $Dir = $dirParam }
+if ($basaltParam) { $BasaltDir = $basaltParam }
+if ($strataParam) { $StrataLaunchDir = $strataParam }
+if ($gwRepoParam) { $GatewayRepoDir = $gwRepoParam }
 if (-not $BasaltDir) { $BasaltDir = Split-Path -Parent $Dir }
 if (-not $StrataLaunchDir) { $StrataLaunchDir = Join-Path $env:LOCALAPPDATA 'Strata\launch' }
-$PwshExe = 'C:\Program Files\PowerShell\7\pwsh.exe'
+$PwshExe = if ($script:PwshExe) { [string]$script:PwshExe } else { try { (Get-Process -Id $PID).Path } catch { 'pwsh.exe' } }
 
 # ---------- check bookkeeping ----------
 $script:docWarn = 0; $script:docFail = 0
@@ -177,7 +188,7 @@ foreach ($stem in $stems) {
 # emits PASS/WARN/INFO ONLY (gateway-down alone must yield DEGRADED/exit 1, never
 # DOWN/exit 2 - the engine check above owns the backend). Read-only: probes are curl
 # GETs; the token VALUE never crosses an output boundary (sha256 fingerprint only).
-$GwRepoDir    = if ($GatewayRepoDir) { $GatewayRepoDir } else { 'D:\_code\basalt-tailnet-gateway' }
+$GwRepoDir    = if ($GatewayRepoDir) { $GatewayRepoDir } else { if ($script:CompanionPathDefaults) { [string]$script:CompanionPathDefaults.GatewayRepoDir } else { $null } }
 $GwDir        = Join-Path $BasaltDir 'gateway'
 $GwCaddyfile  = Join-Path $GwRepoDir 'gateway\Caddyfile'
 $GwAutostart  = Join-Path $GwRepoDir 'gateway\autostart.vbs'

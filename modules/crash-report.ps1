@@ -21,8 +21,18 @@
 # Zero load-time side effects beyond the mirrored constants; functions only.
 # Dot-sourced by the entry script (after events.ps1, before tray.ps1). Never run
 # standalone.
-$script:CrashReportDir      = 'C:\Basalt\crash-reports'          # the plan's explicit path (house-local)
-$script:CrashEngineCacheRoot = "$env:USERPROFILE\.cache\basalt"  # mirrors worker-host's EngineCacheRoot
+# Audit P1 (2026-12-29): the two mirrored constants resolve from the single
+# config source - in production the entry script has ALREADY projected them
+# (Initialize-CompanionPaths runs first), the guards below only serve partial
+# dot-sources (harnesses), which keep pre-setting/overriding them as before.
+if (-not $script:CrashReportDir) {
+    $script:CrashReportDir = if ($script:CompanionConfig -and $script:CompanionConfig.CrashReportDir) { [string]$script:CompanionConfig.CrashReportDir }
+                             elseif ($BasaltDir) { Join-Path $BasaltDir 'crash-reports' }
+                             else { $null }
+}
+if (-not $script:CrashEngineCacheRoot) {
+    $script:CrashEngineCacheRoot = if ($script:EngineCacheRoot) { [string]$script:EngineCacheRoot } else { "$env:USERPROFILE\.cache\basalt" }
+}
 $script:CrashKeepZips       = 10                                  # newest N bundles kept
 $script:crashBundleCorr     = ''
 $script:crashWatchTimer     = $null
