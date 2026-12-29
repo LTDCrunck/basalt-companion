@@ -39,9 +39,9 @@ Message shape (missing/`null` numeric fields must render as `-`, never 0):
   "kv":     { "backend": "basalt", "modelLabel": "Qwen4-35B-A3B abliterated (NVFP4, uncensored)", "kv": "int8", "ctx": "1048576", "resident": "auto" },
   "gateway": {
     "verdict": "working | degraded | down | off",
-    "detail": "caddy up, tailscale up, token ok, bind 100.69.92.43:8443",
+    "detail": "caddy up, tailscale up, token ok, bind 100.x.y.z:8443",
     "caddyUp": true, "scopeOk": true, "tokenOk": true, "tailscaleUp": true,
-    "ipDrift": false, "backendOk": true, "ip": "100.69.92.43", "port": 8443
+    "ipDrift": false, "backendOk": true, "ip": "100.x.y.z", "port": 8443
   },
   "remoteWanted": true,
   "gatewayAccess": { "remoteToday": 36, "localToday": 128, "unauth401": 2, "lastRemoteAgo": "12m ago", "remoteInFlight": null },

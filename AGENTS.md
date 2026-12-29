@@ -1388,7 +1388,8 @@ green. The live companion restarted on the new tree.
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale
-  IP only (`100.69.92.43:8443`), Bearer-token gated, proxies to loopback 8081.
+  IP only (`100.x.y.z:8443` - the literal is machine-local, the public docs
+  stay identifier-free), Bearer-token gated, proxies to loopback 8081.
   Ops recipes in its `docs\runbook.md`; health gauntlet `scripts\verify.ps1`. The
   companion probes its state + spawns its scripts (Wave A - see the tailnet gateway
   awareness section); the repo stays the source of truth for its config.

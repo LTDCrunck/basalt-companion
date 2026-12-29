@@ -796,7 +796,7 @@ function Invoke-GatewayProbe {
 #   remote  = non-loopback remote_ip AND NOT this machine's own tailscale IP.
 #             The refinement matters because the gateway binds the Tailscale
 #             interface ONLY: even this box's own probes (the worker's 401/200
-#             gauntlet) arrive with remote_ip = 100.69.92.43 - counting them as
+#             gauntlet) arrive with remote_ip = the box's tailnet IP - counting them as
 #             "remote" would drown the real remote traffic (~36 req/hr) in the
 #             probe cadence (~2 req/min). Own-IP identification rides the
 #             freshest probe result (gatewayState.liveIp, fallback .ip).
