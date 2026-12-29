@@ -169,7 +169,7 @@ lib\webview2\          vendored Microsoft.Web.WebView2 SDK (MIT)
 handoff.ps1            the backend handoff runner
 doctor.ps1             read-only self-diagnostic (exit code = health)
 tests\                 test-*.ps1 / verify-*.ps1 - the verification suite: 14
-                       harnesses, 1312 checks (the per-harness breakdown lives in
+                       harnesses, 1317 checks (the per-harness breakdown lives in
                        AGENTS.md's tests\ layout entry) + live/interactive probes
 ```
 

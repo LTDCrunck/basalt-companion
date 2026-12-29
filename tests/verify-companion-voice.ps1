@@ -130,7 +130,15 @@ Check ($gi -match 'voice/_tts-cache/') '.gitignore covers the TTS cache'
 
 # ov2 (2026-12-15): the movable overlay + circle mode + tool chip - the page
 # and the host module must carry the pinned contract on both sides.
-$voIdx = Get-Content "$Repo\web\voice\index.html" -Raw
+# P8c (2026-12-29): the page's inline script was extracted into overlay.js -
+# the behaviour pins below match the page SOURCE as a whole (html + js); the
+# section C window probe proves the loaded page's real behaviour.
+$voIdxHtml = Get-Content "$Repo\web\voice\index.html" -Raw
+$voIdxJs = Get-Content "$Repo\web\voice\overlay.js" -Raw
+$voIdx = $voIdxHtml + "`n" + $voIdxJs
+Check ($voIdxHtml -match '<script src="overlay\.js"></script>') 'the page loads the extracted overlay.js (audit P8c)'
+Check (-not ($voIdxHtml -match '<script>')) 'index.html carries no inline script block any more (audit P8c)'
+Check ($voIdxJs -match 'PAGE_VERSION') 'overlay.js carries the page script (audit P8c)'
 Check ($voIdx -match 'sendCmd\("moveBy"') 'page drives the drag via cmd moveBy'
 Check ($voIdx -match 'setPointerCapture') 'page drag uses setPointerCapture'
 Check ($voIdx -match 'sendCmd\(minified \? "minify" : "restore"\)') 'page minify/restore cmds'
@@ -239,6 +247,10 @@ Check ($srvSrc -match 'write_voice_event') 'server.py writes the events.jsonl au
 Check ($srvSrc -match 'voice\.tool') 'server.py audits every tool call as voice.tool (P4b)'
 Check ($srvSrc -match 'X-Basalt-Voice-Token') 'server.py enforces the token header (P4c)'
 Check ($srvSrc -match '__BASALT_VOICE_TOKEN__') 'server.py injects the token into the served page (P4c)'
+# P8c (2026-12-29): the extracted page JS is a static asset - a <script src>
+# cannot carry the custom token header, so the sidecar must exempt it.
+Check ($srvSrc -match '_static_asset') 'server.py exempts the static page assets from the token gate (P8c)'
+Check ($srvSrc -match 'not _static_asset\(path\)') 'the token gate consults _static_asset (P8c)'
 Check ($voContract -match 'tool-confirm') 'CONTRACT documents /tool-confirm'
 Check ($voContract -match 'X-Basalt-Voice-Token') 'CONTRACT documents the token header'
 Check ($voContract -match 'confirmActions') 'CONTRACT documents the confirm knob'

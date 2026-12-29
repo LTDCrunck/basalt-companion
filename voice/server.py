@@ -111,18 +111,20 @@ def _argv_token():
 
 
 # Audit P4c (2026-12-29): the per-startup token header. When set, every
-# endpoint EXCEPT GET /, GET /index.html and GET /health requires the
-# X-Basalt-Voice-Token header (the overlay page receives the token through
-# the sidecar's own HTML injection; selftest/manual clients read
-# voice\.voice-token). When unset (harness-spawned sidecars) token mode is
-# OFF and every request is accepted - backward compatible by design.
+# endpoint EXCEPT GET /, GET /index.html, GET /health and the static page
+# assets requires the X-Basalt-Voice-Token header (the overlay page receives
+# the token through the sidecar's own HTML injection; selftest/manual clients
+# read voice\.voice-token). When unset (harness-spawned sidecars) token mode
+# is OFF and every request is accepted - backward compatible by design.
 # Threat model (voice\README.md): a loopback guard against stray/cross-origin
 # requests (a custom header forces a CORS preflight this server never
 # answers), NOT a secret from local users.
 VOICE_TOKEN = os.environ.get("BASALT_VOICE_TOKEN") or _argv_token() or None
 # The token-free GET surface: the page itself (its injection carries the
 # token to the page) + /health (the host's health pipeline and the adopt
-# probe must work without knowing the token).
+# probe must work without knowing the token). The static-asset exemption
+# (P8c, _static_asset below) covers the extracted page JS - a <script src>
+# cannot carry the custom header.
 TOKEN_FREE_GET = ("/", "/index.html", "/health")
 ENGINE = "http://127.0.0.1:8081"
 
@@ -1475,6 +1477,22 @@ STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
                 ".png": "image/png"}
 
 
+def _static_asset(path: str) -> bool:
+    """P8c (2026-12-29): a GET path mapping to an existing static file under
+    WEB_DIR is token-EXEMPT - <script src>/<img>/<link> tags cannot carry the
+    custom token header, and the assets hold no secrets (the token rides the
+    injected index.html). The API endpoints dispatch BEFORE the static path,
+    so this only ever exempts real page files (the overlay page's JS was
+    extracted to overlay.js by the same audit item)."""
+    if not path or path in ("/", "/index.html"):
+        return False
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in STATIC_TYPES or ext == ".html":
+        return False
+    full = os.path.normpath(os.path.join(WEB_DIR, path.lstrip("/")))
+    return full.startswith(WEB_DIR) and os.path.isfile(full)
+
+
 class Handler(http.server.ThreadingHTTPServer and http.server.SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -1484,7 +1502,10 @@ class Handler(http.server.ThreadingHTTPServer and http.server.SimpleHTTPRequestH
         # Audit P4c: with a per-startup token configured, every endpoint
         # except TOKEN_FREE_GET requires the header (a cross-origin page
         # cannot set it without a preflight this server never answers).
-        if VOICE_TOKEN and path not in TOKEN_FREE_GET and \
+        # P8c (2026-12-29): static page assets (_static_asset) are exempt -
+        # <script src> cannot carry the custom header and the assets hold no
+        # secrets; the API surface keeps the gate.
+        if VOICE_TOKEN and path not in TOKEN_FREE_GET and not _static_asset(path) and \
                 (self.headers.get("X-Basalt-Voice-Token") or "") != VOICE_TOKEN:
             self._json(401, {"ok": False,
                              "error": "voice token required (X-Basalt-Voice-Token header)"})

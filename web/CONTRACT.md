@@ -1,9 +1,11 @@
 # Dashboard data contract (host <-> web)
 
-The WebView2 dashboard (`web\index.html`) is a self-contained HTML file (inline CSS/JS,
-no external resources). The PowerShell host (`modules\dashboard-wv2.ps1`) maps this
+The WebView2 dashboard (`web\index.html` + `web\dashboard.js` - the page script,
+extracted from the inline block by audit P8c, 2026-12-29) is self-contained in
+its folder (inline CSS + the adjacent script, no external resources). The
+PowerShell host (`modules\dashboard-wv2.ps1`) maps this
 folder to virtual host `app.basalt.local` and navigates to
-`https://app.basalt.local/index.html`.
+`https://app.basalt.local/index.html` (the folder mapping serves dashboard.js).
 
 ## Host -> page (state)
 
@@ -298,6 +300,8 @@ Font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI' fallback.
 
 ## Hard rules
 
-- No external resources (no CDN, no fonts download). Everything inline in `index.html`.
+- No external resources (no CDN, no fonts download). The page is `index.html` +
+  the adjacent `dashboard.js` (audit P8c extracted the inline script block;
+  same-folder only, no fetches).
 - No eval, no remote code. The page never fetches anything.
 - Keep the page under ~60 KB. It renders offline.

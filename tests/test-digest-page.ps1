@@ -163,7 +163,10 @@ try {
 Write-Host ''
 Write-Host 'Probe E: source + contract pins'
 $contract = Get-Content (Join-Path $Repo 'web\CONTRACT.md') -Raw
-$pageSrc  = Get-Content (Join-Path $Repo 'web\index.html') -Raw
+# P8c (2026-12-29): the page script was extracted from index.html into
+# dashboard.js - the source pins match the page as a whole (html + js).
+$pageSrc  = (Get-Content (Join-Path $Repo 'web\index.html') -Raw) + "`n" +
+            (Get-Content (Join-Path $Repo 'web\dashboard.js') -Raw)
 $workerSrc = Get-Content (Join-Path $Repo 'modules\worker.ps1') -Raw
 $timersSrc = Get-Content (Join-Path $Repo 'modules\timers.ps1') -Raw
 $statusSrc = Get-Content (Join-Path $Repo 'modules\status.ps1') -Raw

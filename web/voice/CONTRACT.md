@@ -7,11 +7,13 @@ The floating voice companion is a three-part feature (2026-12-15):
    never taken**). Spawned/monitored by `modules\voice-service.ps1` in the
    worker-host pattern; the blocking probing rides `modules\voice-health.ps1`
    (own runspace). Log: `voice\voice-service.log` (rotated at >2 MB).
-2. **Overlay page** `web\voice\index.html` - served BY the sidecar at `/`.
+ 2. **Overlay page** `web\voice\index.html` (+ `web\voice\overlay.js`, the page
+   script - extracted from the inline block by audit P8c, 2026-12-29; the .js
+   rides the sidecar's static-file path) - served BY the sidecar at `/`.
    Fills a frameless topmost WebView2 window (400x600) created by
    `modules\voice-overlay.ps1`. A slimmed descendant of the Voice Playroom
    page (v16): same AEC/AGC/VAD/streaming-STT/clamped-TTS machinery.
-3. **Host** - tray menu ('Voice companion' / 'Hide voice overlay' /
+ 3. **Host** - tray menu ('Voice companion' / 'Hide voice overlay' /
    'Voice service: <state>'), `start-voice-companion.cmd`
    (`basalt-companion.ps1 -ShowVoiceOverlay`), geometry persisted under
    `state.json` `dashboardGeom.voice`.
@@ -33,7 +35,7 @@ The floating voice companion is a three-part feature (2026-12-15):
 | `POST /client-log?msg=` / `GET /logs` | page-side log mirror + ring buffer (diagnostics). |
 | `POST /tool-confirm` | **audit P4a (2026-12-29)**: `{id, approve}` answers a pending `{type:"confirm"}` card -> `{ok:true, id, approve}`; 404 `{ok:false, id, error}` for an unknown/expired id; 400 on a bad body. Requires the token header (P4c) when one is configured. |
 
-**Token header (audit P4c, 2026-12-29):** when the companion spawns the sidecar with a per-startup token (`--token=` / `BASALT_VOICE_TOKEN`, mirrored to `voice\.voice-token`), every endpoint EXCEPT `GET /`, `GET /index.html` and `GET /health` requires the `X-Basalt-Voice-Token` header (401 otherwise). The page receives the token through the sidecar's own HTML injection (`window.__BASALT_VOICE_TOKEN__`) and attaches it to every fetch via `authHeaders()`. A cross-origin page cannot set the custom header without a CORS preflight the sidecar never answers - that is the whole threat model (stray/CSRF-style requests on the loopback port), NOT secrecy from local users (the token rides the process command line + the token file). Without a token (harness-spawned sidecars) every request is accepted - backward compatible by design.
+**Token header (audit P4c, 2026-12-29):** when the companion spawns the sidecar with a per-startup token (`--token=` / `BASALT_VOICE_TOKEN`, mirrored to `voice\.voice-token`), every endpoint EXCEPT `GET /`, `GET /index.html`, `GET /health` and the static page assets requires the `X-Basalt-Voice-Token` header (401 otherwise). The static-asset exemption (`_static_asset`, audit P8c) exists because the extracted page script loads as `<script src="overlay.js">` - a script tag cannot carry the custom header - and the assets hold no secrets (the token rides the injected HTML). The page receives the token through the sidecar's own HTML injection (`window.__BASALT_VOICE_TOKEN__`) and attaches it to every fetch via `authHeaders()`. A cross-origin page cannot set the custom header without a CORS preflight the sidecar never answers - that is the whole threat model (stray/CSRF-style requests on the loopback port), NOT secrecy from local users (the token rides the process command line + the token file). Without a token (harness-spawned sidecars) every request is accepted - backward compatible by design.
 
 **Audit trail (audit P4b, 2026-12-29):** every executed (or confirm-blocked) tool call appends ONE `voice.tool` line to the companion's `events.jsonl` - the same contract `modules\events.ps1` writes (`{ts,seq,pid,source:"voice",event,corr:"",detail}` with `detail:{name,detail,ok,ms,confirm?,args}`), UTF-8 no BOM, >5 MB rotation into the `.1/.2/.3` chain every 20 writes. The sidecar is the third writer of that file (the two-writer append pattern extended; appends are proven safe there). Best-effort: a broken audit trail never breaks a turn.
 
@@ -379,8 +381,11 @@ open cmd):
 
 ## Hard rules
 
-- The overlay page is self-contained (inline CSS/JS, no CDN) - same rule as
-  `web\index.html`.
+- The overlay page is self-contained in its folder (inline CSS + the adjacent
+  `overlay.js`, NO CDN, no external dependencies) - same rule as `web\index.html`.
+  The split is audit P8c (2026-12-29): the script block moved out of index.html
+  into overlay.js; the sidecar serves it from the same folder and token-exempts
+  static assets (a `<script src>` cannot carry the token header).
 - Port 8081 is the engine's; the sidecar takes 8378 and never binds anything
   else. The playroom (8377) stays untouched.
 - The sidecar is stdlib + numpy + sherpa-onnx only; the PowerShell side stays

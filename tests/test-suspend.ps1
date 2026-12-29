@@ -387,7 +387,10 @@ Check ($wv2.Contains('Resume-Suspend') -and $wv2.Contains('Start-Suspend')) 'the
 Check ($wv2 -match 'suspend\s+=\s+\$sus') 'Get-Wv2State pushes the suspend field'
 $timers = Get-Content (Join-Path $ModDir 'timers.ps1') -Raw
 Check ($timers.Contains('Test-SuspendActive')) 'the timers stop-completion toast routes through the suspend state'
-$html = Get-Content (Join-Path $repoRoot 'web\index.html') -Raw
+# P8c (2026-12-29): the page script was extracted from index.html into
+# dashboard.js - the pins below match the page as a whole (html + js).
+$html = (Get-Content (Join-Path $repoRoot 'web\index.html') -Raw) + "`n" +
+        (Get-Content (Join-Path $repoRoot 'web\dashboard.js') -Raw)
 Check ($html.Contains('id="suspendPanel"') -and $html.Contains('id="susToggle"')) 'index.html carries the MEMORY panel + the toggle'
 Check ($html.Contains("cmd('toggleSuspend')")) 'the toggle sends the cmd'
 Check ($html.Contains('renderSuspend')) 'the page renders the suspend state'

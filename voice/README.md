@@ -1,10 +1,11 @@
 # Voice companion stack - assets & reproduction (audit P2/P3, 2026-12-29)
 
 The voice companion is the optional sidecar of the basalt companion:
-`voice\server.py` (Python, port 8378) + `web\voice\index.html` (the overlay
-page it serves). The PowerShell side never installs or vendors anything for
-it - this file documents every asset the sidecar needs and how a fresh
-machine reproduces the whole stack from docs alone.
+`voice\server.py` (Python, port 8378) + `web\voice\index.html` + `web\voice\
+overlay.js` (the overlay page it serves - the script was extracted from the
+inline block by audit P8c, 2026-12-29). The PowerShell side never installs or
+vendors anything for it - this file documents every asset the sidecar needs
+and how a fresh machine reproduces the whole stack from docs alone.
 
 Nothing here is required for the rest of the companion: a missing asset
 degrades the voice domain only (doctor reports it WARN/INFO, never DOWN;
@@ -124,8 +125,10 @@ guardrails ship (all documented in `web\voice\CONTRACT.md`):
   Best-effort: a broken audit trail never breaks a turn.
 - **Per-startup token.** The companion spawns the sidecar with a fresh
   `--token=` (a GUID, mirrored to `voice\.voice-token`, gitignored). When
-  set, every endpoint except `GET /`, `GET /index.html` and `GET /health`
-  requires the `X-Basalt-Voice-Token` header; the page receives the token
+  set, every endpoint except `GET /`, `GET /index.html`, `GET /health` and
+  the static page assets (`_static_asset` - the extracted `overlay.js`; a
+  `<script src>` cannot carry the token header) requires the
+  `X-Basalt-Voice-Token` header; the page receives the token
   through the sidecar's HTML injection (`window.__BASALT_VOICE_TOKEN__`)
   and attaches it to every fetch. A sidecar spawned WITHOUT a token (the
   harnesses do) enforces nothing - backward compatible by design.

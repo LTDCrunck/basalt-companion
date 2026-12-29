@@ -321,7 +321,12 @@ function Resolve-WebFile([string]$rel) {
     return $null
 }
 $htmlPath = Resolve-WebFile 'web\index.html'
-$html = if ($htmlPath) { Get-Content $htmlPath -Raw -ErrorAction SilentlyContinue } else { $null }
+# P8c (2026-12-29): the page script was extracted from index.html into
+# dashboard.js - the pins below match the page as a whole (html + js).
+$html = if ($htmlPath) {
+    ((Get-Content $htmlPath -Raw -ErrorAction SilentlyContinue)) + "`n" +
+    ((Resolve-WebFile 'web\dashboard.js' | ForEach-Object { Get-Content $_ -Raw -ErrorAction SilentlyContinue }))
+} else { $null }
 Check ($html -match 'id="costPanel"') 'index.html carries the cost panel'
 Check ($html -match 'setCloudModel' -and $html -match 'setCost') 'index.html sends the setCloudModel + setCost cmds'
 Check ($html -match 'renderCost' -and $html -match 'costModel') 'index.html renders the cost block + the model selector'

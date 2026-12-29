@@ -22,7 +22,8 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
   `events.jsonl` audit trail + the per-startup sidecar token gate); P5 the ntfy
   trust model documented; P6 the opt-in honest `handoff.ps1 -ExitCode`; P7 MCP
   protocolVersion negotiation + the capped stdin reader; P8 hygiene (count
-  reconciliation, this changelog, issue templates).
+  reconciliation, this changelog, issue templates, the inline JS extracted
+  from both web pages into adjacent .js files, the big-module split).
 
 ## [1.0.0] - 2026-12-29
 
