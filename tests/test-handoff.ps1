@@ -28,8 +28,15 @@ function Test-ChatCompletion([string]$model) {
 
 "=== PHASE 1: ToStrata ==="
 $corr1 = (New-Guid).ToString('N')   # M8: the runner's handoff.milestone events join this corr
-& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToStrata -Corr $corr1
+# P6 (audit, 2026-12-29): -ExitCode makes the process exit code honest; this
+# live test pins the contract (ok -> 0, ok=false -> 1) alongside the result file.
+& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToStrata -Corr $corr1 -ExitCode
+$rc1 = $LASTEXITCODE
 $r1 = Show-Result 'ToStrata'
+if ($r1) {
+    $honest1 = ($r1.ok -and $rc1 -eq 0) -or (-not $r1.ok -and $rc1 -ne 0)
+    "exit-code contract (P6): ok=$($r1.ok) exit=$rc1 :: $(if ($honest1) { 'HONEST' } else { 'MISMATCH' })"
+}
 if (-not $r1 -or -not $r1.ok) {
     "=== PHASE 1 FAILED - not continuing ==="
     Get-Content $Log -Tail 12
@@ -45,8 +52,13 @@ $v = & nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits; "vram d
 
 "=== PHASE 2: ToBasalt ==="
 $corr2 = (New-Guid).ToString('N')
-& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToBasalt -Corr $corr2
+& $Pwsh -NoProfile -ExecutionPolicy Bypass -File $Ho -Direction ToBasalt -Corr $corr2 -ExitCode
+$rc2 = $LASTEXITCODE
 $r2 = Show-Result 'ToBasalt'
+if ($r2) {
+    $honest2 = ($r2.ok -and $rc2 -eq 0) -or (-not $r2.ok -and $rc2 -ne 0)
+    "exit-code contract (P6): ok=$($r2.ok) exit=$rc2 :: $(if ($honest2) { 'HONEST' } else { 'MISMATCH' })"
+}
 if (-not $r2 -or -not $r2.ok) {
     "=== PHASE 2 FAILED ==="
     Get-Content $Log -Tail 12

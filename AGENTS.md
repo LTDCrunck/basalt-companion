@@ -416,10 +416,14 @@ handoff.ps1            hidden runner: drain -> stop backend -> wait RAM/VRAM/por
                        MILESTONE lines per phase boundary, mirrored into the result
                        JSON (milestones[]), optional -Corr GUID -> handoff.milestone
                        events, and a hidden progress pump (PROGRESS lines / 60 s)
-                       during the blocking engine loads
+                       during the blocking engine loads. P6 (audit, 2026-12-29): an
+                       optional -ExitCode switch makes the PROCESS exit code honest
+                       (0 on ok, 1 on ok=false); default stays "exit 0, the result
+                       file carries the truth" for the companion that polls it
 tests\test-handoff.ps1  live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
                        never touches the companion process; M8: each phase passes a
                        -Corr GUID + asserts the milestone events/result mirror
+                       P6: each phase passes -ExitCode + asserts the honest code
 doctor.ps1             M9 self-diagnostic (2026-12-13 wave 6): one read-only command
                        bundling engine/port 8081, companion+worker liveness, state
                        schema sanity (M4), config validation (the M12 validators on
@@ -577,7 +581,9 @@ then also land in events.jsonl under that correlation; '' on manual runs).
 - Flow: drain -> stop current backend -> wait for RAM/VRAM/port free -> start the
   other -> verify -> write `handoff-result.json`. **Exit code is always 0; the result
   file carries the truth** (`ok`, `mode`, `message`, `rolledBack`, `direction`, `at`,
-  `milestones`).
+  `milestones`). The P6 `-ExitCode` switch (audit, 2026-12-29) opts a caller into the
+  honest code (0 on ok, 1 on ok=false, rolledBack included); the companion never passes
+  it, so the default contract is unchanged.
 - M8 telemetry: the runner writes tagged `MILESTONE <name> (+<elapsed>s)` lines at
   every phase boundary (draining/drained/basalt-stopped/mem-free/port-free/
   strata-start/strata-ready/strata-healthy/done...) and a hidden pump writes
@@ -914,7 +920,9 @@ landed:
   synthetic SendInput MOUSEEVENTF_ABSOLUTE on this box maps relative to
   the PRIMARY screen, not the virtual desktop (virtual-relative
   normalization lands +1216 px off with the dual-monitor layout).
-- **Handoff exit codes lie** (always 0). Read `handoff-result.json`, not `$LASTEXITCODE`.
+- **Handoff exit codes lie** (always 0 by default). Read `handoff-result.json`, not `$LASTEXITCODE`.
+  The P6 `-ExitCode` switch (opt-in per invocation) makes the code honest (0/1); it does not
+  change the default, so the pitfall stands for every existing caller.
 - **A launcher keeps the server alive.** `run-basalt.ps1` is crash-guarded: Stop
   retries the kill up to 3 times within 150 s, then warns the user to close the
   launcher terminal. Restart likewise starts a launcher itself if none appears in 150 s.

@@ -4,7 +4,11 @@
 #   -> start the other backend -> verify -> write a result JSON.
 # Result file: <repo>\handoff-result.json   Progress log: <repo>\handoff.log
 # (the paths resolve from the single config source - audit P1, 2026-12-29)
-# Exit code is always 0; the result file carries the truth.
+# Exit code is always 0 by default; the result file carries the truth. The
+# -ExitCode switch (audit P6, 2026-12-29) makes the PROCESS exit code honest
+# too: 0 on ok, 1 on ok=false (rolledBack results included - the rollback is
+# an annotation, the handoff still failed). The companion never reads the
+# code (it polls handoff-result.json), so the default is untouched for it.
 # M8 (2026-12-13 wave 5): the runner writes tagged MILESTONE lines to handoff.log at
 # every phase boundary and mirrors the milestone list into the result JSON; with
 # -Corr <guid> (the companion's handoff episode id) each milestone is also a
@@ -24,8 +28,10 @@ param(
     [switch]$GenerateOnly,       # ToStrata: write the handoff config/profile, touch no servers
     [string]$BaseConfig,         # Strata base run config to serve ($LaunchDir\<stem>.json; default balanced-256k)
     [string]$FromProfile,        # SwitchProfile: saved profile running now (drain/stop target + rollback)
-    [string]$Corr                # M8: correlation GUID from the companion's handoff.start event;
+    [string]$Corr,               # M8: correlation GUID from the companion's handoff.start event;
                                  # '' on manual runs - milestones then live in handoff.log only
+    [switch]$ExitCode            # P6: make the PROCESS exit code honest (0 on ok, 1 on
+                                 # ok=false); default off keeps "exit code always 0"
 )
 
 $ErrorActionPreference = 'Continue'
@@ -66,6 +72,10 @@ function Finish([bool]$ok, [string]$mode, [string]$message, [bool]$rolledBack = 
     try { [System.IO.File]::WriteAllText($HoResult, ($obj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false))) } catch {}
     Stop-ProgressPump
     HLog "FINISH ok=$ok mode=$mode rolledBack=$rolledBack :: $message"
+    # P6 (audit, 2026-12-29): -ExitCode makes the process exit code tell the
+    # same truth the result file does. Default stays 0 for every caller that
+    # polls handoff-result.json (the companion) or expects the old contract.
+    if ($ExitCode) { if ($ok) { exit 0 } else { exit 1 } }
     exit 0
 }
 function Parse-JsonOrNone([string]$text) {
