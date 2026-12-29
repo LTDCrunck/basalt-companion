@@ -12,6 +12,17 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 
 ## [Unreleased]
 
+### Changed
+- `companion.config.json` is now machine-local (gitignored); the committed
+  template is `companion.config.example.json` (copy + edit). A configless
+  checkout degrades to the derived `$PSScriptRoot`-relative defaults, which
+  match the documented layout (post-v1.1.0 R5).
+- Post-v1.1.0 polish round: the verification-suite count claim states its
+  counting method + a recount note (R2); the web dashboard is probed over its
+  production virtual-host path, `tests\test-web-dashboard-serving.ps1` (R3);
+  the STT models' upstream sources are documented in `voice\README.md` §4
+  (R4); a comment typo fixed in `mcp-server.ps1` (R1).
+
 ## [1.1.0] - 2026-12-29
 
 The audit-remediation wave: ten commits closing the P1-P8 audit findings.

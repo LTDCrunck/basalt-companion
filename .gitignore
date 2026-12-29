@@ -31,3 +31,6 @@ voice/.voice-token
 # quickwins W2 (2026-12-28): config-history snapshots + crash-bundle result file
 config-history/
 crash-bundle-result.json
+# machine-local path config (R5, 2026-12-29): companion.config.example.json is
+# the committed template; the live file is per-machine and gitignored
+companion.config.json

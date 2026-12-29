@@ -97,9 +97,11 @@ Full walkthrough, hardware notes and the voice-stack details:
 ## Path configuration
 
 The machine-specific absolute paths (the Basalt tree, the gateway repo, the pwsh7 exe) centralize in ONE
-config source (audit P1, 2026-12-29): **`companion.config.json`** at the repo root (committed with this
-machine's values). Empty values auto-derive from the repo location - `modules\paths.ps1` resolves everything
-and the repo root is the parent of `modules\`, so the tree is location-independent. Env overrides win over the
+config source (audit P1, 2026-12-29; R5 example-file pattern): **`companion.config.json`** at the repo root
+(gitignored - machine-local; `companion.config.example.json` is the committed template - copy it and fill in
+your machine's values). Empty values auto-derive from the repo location - `modules\paths.ps1` resolves
+everything and the repo root is the parent of `modules\`, so the tree is location-independent (a checkout at
+`<engineTree>\companion` derives `basaltDir = <engineTree>` with no config at all). Env overrides win over the
 file: `BASALT_COMPANION_CONFIG` (an alternate config file), `BASALT_DIR`, `BASALT_GATEWAY_REPO`,
 `BASALT_PWSH_EXE`. On another machine: edit that one file. A missing/invalid file degrades to the defaults +
 a `companion.log` warning, never a hard failure. The `.vbs`/`.cmd` launchers self-locate from their own
@@ -158,8 +160,9 @@ the internal architecture and the house traps for anyone extending it; `C:\Basal
 
 ```
 basalt-companion.ps1   entry point (STA relaunch, mutex, dot-source order, safety nets)
-companion.config.json  the ONE machine-path config source (audit P1) - on another machine
-                       this is the only file to edit; env overrides: BASALT_* (see below)
+companion.config.json  the ONE machine-path config source (audit P1; gitignored - machine-local,
+                       the committed template is companion.config.example.json) - on another machine copy
+                       the example over it and edit; env overrides: BASALT_* (see below)
 modules\               dot-sourced modules (state, worker, tray, dashboard, voice, gates,
                        notification policy, MCP ops layer, paths, …) — see AGENTS.md for the map
 web\                   self-contained web dashboard (index.html) + voice overlay page

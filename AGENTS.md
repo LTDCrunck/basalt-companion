@@ -25,8 +25,9 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        monolith. Load order matters - a few modules run top-level
                        statements at load time:
   paths.ps1            the ONE machine-path config source (audit P1, 2026-12-29):
-                       companion.config.json + BASALT_* env overrides ->
-                       $PSScriptRoot-relative defaults. Dot-sourced FIRST in the
+                       companion.config.example.json (the live file is gitignored -
+                       R5) + BASALT_* env overrides -> $PSScriptRoot-relative
+                       defaults. Dot-sourced FIRST in the
                        entry script; Initialize-CompanionPaths projects
                        $CompanionDir/$BasaltDir/$PwshExe/$Gateway*/$StrataLaunchDir/
                        $HoEngineLog/$CrashReportDir/$EngineCacheRoot/$TtsSetupExe/
@@ -556,12 +557,16 @@ CHANGELOG.md           the wave-history changelog (audit P8b, 2026-12-29):
                        Current status section below
 start-hidden.vbs       hidden start: self-locating (audit P1) - runs THIS file's
                        folder\basalt-companion.ps1 via pwsh.exe (PATH); no absolute path is baked in
-companion.config.json  the ONE machine-path config source (audit P1, 2026-12-29):
+companion.config.json  the ONE machine-path config source (audit P1, 2026-12-29;
+                       R5 example-file pattern: GITIGNORED - machine-local; the
+                       committed template is companion.config.example.json):
                        basaltDir/pwshExe/gatewayRepoDir/gatewayDir/tailscaleExe/
                        crashReportDir/strataHome/engineCacheRoot/openCodeJson/
                        ttsSetupExe (empty = auto-derived; BASALT_* env overrides
-                       win). On another machine this is the only file to edit -
-                       resolved by modules\paths.ps1
+                       win). On another machine: copy the example over this file
+                       and edit it - the only edit - or run configless (the
+                       derived defaults match the documented layout) - resolved
+                       by modules\paths.ps1
 state.json             committed state: schemaVersion, mode, modeSince, engine
                        installed/latest/notified, pack SHAs (local/published/
                        notified), strataProfile, basaltAliasHolder,

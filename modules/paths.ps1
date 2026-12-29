@@ -11,9 +11,10 @@
 #        BASALT_DIR               the Basalt engine tree (default: repo parent)
 #        BASALT_GATEWAY_REPO      the tailnet gateway repo
 #        BASALT_PWSH_EXE          the PowerShell 7 exe
-#   2. companion.config.json next to the entry script (committed with the
-#      values this machine runs; on ANOTHER machine that one file is the only
-#      edit). Missing, unreadable or invalid JSON degrades to the defaults
+#   2. companion.config.json next to the entry script (GITIGNORED - machine-
+#      local; companion.config.example.json is the committed template: copy
+#      it and fill in YOUR machine's values - on ANOTHER machine that one
+#      file is the only edit; a configless checkout degrades to the defaults
 #      below + a warning - never a hard failure (the graceful-degradation
 #      value). %VAR% expansion is applied to config values.
 #   3. $PSScriptRoot-relative defaults: the repo root is THIS file's parent, so

@@ -1,9 +1,9 @@
 {
   "_readme": [
-    "basalt-companion machine-path config (audit P1, 2026-12-29) - ONE source for the machine-specific absolute paths.",
-    "Empty/absent values auto-derive from the repo location + %LOCALAPPDATA%/%USERPROFILE% (see modules\\paths.ps1).",
+    "basalt-companion machine-path config TEMPLATE (audit P1, 2026-12-29; example-file pattern R5, 2026-12-29).",
+    "COPY this file to companion.config.json (gitignored - machine-local) and fill in YOUR machine's values; the committed example carries the reference machine's.",
+    "Empty/absent values auto-derive from the repo location + %LOCALAPPDATA%/%USERPROFILE% (see modules\\paths.ps1) - a checkout at <engineTree>\\companion derives basaltDir = <engineTree> with no config at all.",
     "Env overrides win over this file: BASALT_COMPANION_CONFIG, BASALT_DIR, BASALT_GATEWAY_REPO, BASALT_PWSH_EXE.",
-    "On another machine: edit the filled values below - that is the only file to edit.",
     "Keys: companionDir, basaltDir, pwshExe, gatewayRepoDir, gatewayDir, tailscaleExe, crashReportDir, strataHome, engineCacheRoot, openCodeJson, ttsSetupExe."
   ],
   "companionDir": "",
