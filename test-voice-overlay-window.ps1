@@ -29,7 +29,11 @@
 # Exit code 0 only when every check passes. verify-companion-voice.ps1 runs
 # this and pins its JSON result.
 $ErrorActionPreference = 'Stop'
-$Dir           = 'C:\Basalt\companion'
+# $PSScriptRoot-based with the production path as fallback (the verify-*
+# pattern: runs from any checkout OR a loose copy; a CI runner has no
+# C:\Basalt tree at all - the hardcoded path killed the probe there).
+$Dir           = $PSScriptRoot
+if (-not (Test-Path (Join-Path $Dir 'voice\server.py'))) { $Dir = 'C:\Basalt\companion' }
 $StateFile     = "$Dir\state.json"
 $LogFile       = "$Dir\companion.log"
 $FnSeedFile    = "$Dir\fn-local-sha.txt"
