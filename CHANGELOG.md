@@ -12,20 +12,54 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-29
+
+The audit-remediation wave: ten commits closing the P1-P8 audit findings.
+Verified by the full suite - 1317 checks across the 14 harnesses, all green
+on the final tree - plus a live two-way handoff test.
+
 ### Added
-- Audit program P1-P8 (2026-12-29, complete - ten commits; the full suite of
-  1317 checks across the 14 harnesses stayed green on the final tree): P1 one
-  machine-path config
-  source (`companion.config.json` + `modules\paths.ps1` + `BASALT_*` env
-  overrides; the launchers self-locate); P2 vendored TTS fallback
-  (`voice\setup.exe` + SHA256 pin) that fails loudly; P3 the Python dependency
-  manifest (`voice\requirements.txt` + `voice\README.md` asset docs); P4 voice
-  tool-loop guardrails (confirm-before-act knob - state schema v7 - + the
-  `events.jsonl` audit trail + the per-startup sidecar token gate); P5 the ntfy
-  trust model documented; P6 the opt-in honest `handoff.ps1 -ExitCode`; P7 MCP
-  protocolVersion negotiation + the capped stdin reader; P8 hygiene (count
-  reconciliation, this changelog, issue templates, the inline JS extracted
-  from both web pages into adjacent .js files, the big-module split).
+- One machine-path configuration source: `companion.config.json` +
+  `modules\paths.ps1`, with `BASALT_*` environment overrides. Every launcher,
+  runner and module self-locates from it - on another machine it is the only
+  file to edit.
+- Vendored TTS setup fallback (`voice\setup.exe`, SHA256-pinned) that fails
+  loudly instead of silently skipping, plus the voice sidecar's Python
+  dependency manifest (`voice\requirements.txt` + `voice\README.md`).
+- Confirm-before-act for the voice desktop tools: a tray-toggleable knob
+  (state schema v7, off by default) that gates the sidecar's tool loop behind
+  an explicit user confirmation.
+- An `events.jsonl` audit trail of every voice tool invocation (the sidecar
+  is a third writer of the file, same rotation contract as the companion).
+- Opt-in honest handoff exit code: `handoff.ps1 -ExitCode` (0 on success,
+  1 on failure, `rolledBack` included). The default contract - exit 0, the
+  result file carries the truth - is unchanged for the companion that polls
+  it.
+- The wave-history changelog (this file) + GitHub issue templates (bug
+  report and feature request forms).
+
+### Changed
+- The ntfy alert channel's trust model is documented: the topic NAME is the
+  bearer credential (an unauthenticated public ntfy.sh topic), the committed
+  `state.json` carries it, the payloads are operational telemetry only, quiet
+  hours gate the toasts and not the pushes, and self-hosting means repointing
+  the two hardcoded relay lines.
+- Both web dashboard pages' inline JavaScript extracted into adjacent `.js`
+  files; the voice sidecar serves them as token-exempt static assets (they
+  carry no secrets).
+- The two largest modules split at their natural seams, no behavior change:
+  `modules\tray-voice.ps1` (the PTT hotkey machinery + quick-prompt macros +
+  confirm-knob readers) and `modules\worker-gates.ps1` (the resource-gate
+  evaluation).
+
+### Security
+- The voice sidecar is token-gated per startup: the overlay page receives a
+  fresh token via HTML injection; every non-exempt endpoint requires it.
+- The MCP stdio server negotiates `protocolVersion` (a proposal is honored
+  only from the supported set, preferred `2025-06-18`; anything else gets the
+  preferred version) and caps its stdin reader at 8 MiB per line - an
+  over-long line is rejected with `-32700` and drained to the next newline,
+  so the framing stays aligned.
 
 ## [1.0.0] - 2026-12-29
 
