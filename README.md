@@ -38,7 +38,7 @@ MCP clients as typed tools.
   hosted APIs), daily sample CSVs with 14-day retention.
 - **MCP server** — a stdio JSON-RPC server (`mcp-server.ps1`) exposing 16 tools and
   4 resources so any MCP client (OpenCode, OpenChamber, …) can operate the companion
-  with typed calls instead of shell archaeology.
+  with typed calls instead of ad-hoc shell scripts.
 - **Self-diagnosis and resilience** — `doctor.ps1` (read-only, exit code = health),
   a watchdog (self-spawn + scheduled task), atomic state writes with schema migration,
   a structured event log (`events.jsonl`) with correlation GUIDs.
