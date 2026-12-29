@@ -297,14 +297,28 @@ Write-Host ''
 
 # ============================================================================
 Write-Host 'Test (viii): page + contract pins'
-$html = Get-Content (Join-Path (Split-Path $PSScriptRoot -Parent) 'web\index.html') -Raw -ErrorAction SilentlyContinue
-if (-not $html) { $html = Get-Content 'C:\Basalt\companion\web\index.html' -Raw }
+# File resolution for the two pins: the harness's OWN directory first (it sits
+# at the repo root in a checkout AND in the production tree - a CI runner has
+# no C:\Basalt), then one level up (a loose copy below a repo-like parent),
+# then the production tree. The original order skipped the harness's own
+# directory and leaned on the C:\Basalt fallback - fine on this box, $null on
+# a runner (the 2026-12-29 CI failure).
+function Resolve-WebFile([string]$rel) {
+    foreach ($base in @($PSScriptRoot, (Split-Path $PSScriptRoot -Parent), 'C:\Basalt\companion')) {
+        if (-not $base) { continue }
+        $p = Join-Path $base $rel
+        if (Test-Path $p) { return $p }
+    }
+    return $null
+}
+$htmlPath = Resolve-WebFile 'web\index.html'
+$html = if ($htmlPath) { Get-Content $htmlPath -Raw -ErrorAction SilentlyContinue } else { $null }
 Check ($html -match 'id="costPanel"') 'index.html carries the cost panel'
 Check ($html -match 'setCloudModel' -and $html -match 'setCost') 'index.html sends the setCloudModel + setCost cmds'
 Check ($html -match 'renderCost' -and $html -match 'costModel') 'index.html renders the cost block + the model selector'
 Check ($html -match 'savedEur' -and $html -match 'spend ') 'index.html renders the per-day spend/save lines in the daily row'
-$contract = Get-Content (Join-Path (Split-Path $PSScriptRoot -Parent) 'web\CONTRACT.md') -Raw -ErrorAction SilentlyContinue
-if (-not $contract) { $contract = Get-Content 'C:\Basalt\companion\web\CONTRACT.md' -Raw }
+$contractPath = Resolve-WebFile 'web\CONTRACT.md'
+$contract = if ($contractPath) { Get-Content $contractPath -Raw -ErrorAction SilentlyContinue } else { $null }
 Check ($contract -match 'setCloudModel' -and $contract -match 'setCost') 'CONTRACT.md documents the two cmds'
 Check ($contract -match '"cost"') 'CONTRACT.md documents the cost state field'
 Write-Host ''
