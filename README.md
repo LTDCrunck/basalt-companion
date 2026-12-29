@@ -167,7 +167,9 @@ voice\                 Python sidecar (STT/TTS/LLM proxy/vision/session memory) 
 lib\webview2\          vendored Microsoft.Web.WebView2 SDK (MIT)
 handoff.ps1            the backend handoff runner
 doctor.ps1             read-only self-diagnostic (exit code = health)
-tests\                 test-*.ps1 / verify-*.ps1 - 13 harnesses + probes, 1104 checks — the contract
+tests\                 test-*.ps1 / verify-*.ps1 - the verification suite: 14
+                       harnesses, 1312 checks (the per-harness breakdown lives in
+                       AGENTS.md's tests\ layout entry) + live/interactive probes
 ```
 
 ## License

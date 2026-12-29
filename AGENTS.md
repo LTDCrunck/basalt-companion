@@ -476,13 +476,14 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                        -binder / -worker / -doctor / -gateway / -voice / -cost plus
                        test-gate-window / test-notify-policy / test-visibility /
                        test-mcp-server / test-digest-page / test-suspend
-                       the verification harnesses (measured 2026-12-29:
-                       robustness 113 + fidelity 71 + binder 7 + worker 112 +
-                       doctor 45 + gateway 146 + cost 65 = 559) + the gate probe
-                       (50) + the notify policy probe (107) + the visibility
-                       probe (136) + the mcp probe (126) + the digest page probe
-                       (21) + voice 174 + the suspend probe (86) = 1259 across
-                       14 harnesses;
+                       the verification harnesses (measured 2026-12-29 AFTER
+                       audit P1-P7: robustness 113 + fidelity 71 + binder 7 +
+                       worker 112 + doctor 45 + gateway 161 + cost 65 = 574)
+                       + the gate probe (50) + the notify policy probe (110) +
+                       the visibility probe (136) + the mcp probe (134) + the
+                       digest page probe (21) + voice 198 + the suspend probe
+                       (89) = 1312 across 14 harnesses (the historical per-wave
+                       "suite now N" records below stay as they were written);
                        $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
