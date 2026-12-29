@@ -45,10 +45,11 @@ MCP clients as typed tools.
 
 ## Screenshots
 
-The live web dashboard (mock feed shown here — every panel, chart, the health chip with its
-reason line, the remote-access verdict and the daily cost row):
+The live dashboard - a capture of the running app, every panel: the memory switch, the health
+chip with its reason line, the remote-access verdict, the cloud-vs-local cost row, six metric
+charts, today's gap/RAM timeline and the daily spend/save row:
 
-![Basalt Companion web dashboard](assets/screenshots/dashboard-mock.png)
+![Basalt Companion web dashboard](assets/screenshots/dashboard.png)
 
 The floating voice companion — expanded overlay and minified circle mode (the capsule keeps the
 conversation alive):
