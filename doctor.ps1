@@ -529,16 +529,22 @@ $voicePy    = "$Dir\voice\server.py"
 $voiceHtml  = "$Dir\web\voice\index.html"
 $voiceNemo  = "$Dir\models\stt\sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8-2026-06-11\tokens.txt"
 $voicePara  = "$Dir\models\stt\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8\tokens.txt"
-$voiceTts   = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
+# Audit P2 (2026-12-29): the sidecar resolves the TTS exe from candidates -
+# the config override / session build ($TtsSetupExe, projected by
+# Initialize-CompanionPaths) and the COMMITTED in-repo fallback. Doctor
+# mirrors that: either candidate present = PASS; the message names both.
+$voiceTts      = $TtsSetupExe
+$voiceTtsRepo  = Join-Path $Dir 'voice\setup.exe'
+$voiceTtsHit   = @($voiceTts, $voiceTtsRepo) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+if ($voiceTtsHit) { Doc 'PASS' 'voice:tts' "kokoro-sapi setup.exe present ($voiceTtsHit)" }
+else { Doc 'WARN' 'voice:tts' 'kokoro-sapi setup.exe missing in BOTH the session build and voice\setup.exe - the sidecar will report the failure on every TTS call (restore one: see voice\README.md; assets stay shared under %LOCALAPPDATA%\KokoroSapi)' }
 if (Test-Path $voicePy) { Doc 'PASS' 'voice:server' 'voice\server.py present' }
 else { Doc 'WARN' 'voice:server' 'voice\server.py missing (the overlay cannot run without it)' }
 if (Test-Path $voiceHtml) { Doc 'PASS' 'voice:overlay' 'web\voice\index.html present' }
 else { Doc 'WARN' 'voice:overlay' 'web\voice\index.html missing' }
 if ((Test-Path $voiceNemo) -and (Test-Path $voicePara)) {
     Doc 'PASS' 'voice:models' 'Nemotron streaming + Parakeet STT models present (hardlinked into models\stt)'
-} else { Doc 'WARN' 'voice:models' 'STT models missing under models\stt (hardlink copies from the playroom session)' }
-if (Test-Path $voiceTts) { Doc 'PASS' 'voice:tts' 'kokoro-sapi setup.exe present' }
-else { Doc 'WARN' 'voice:tts' 'kokoro-sapi setup.exe missing (TTS unavailable; assets stay shared under %LOCALAPPDATA%\KokoroSapi)' }
+} else { Doc 'WARN' 'voice:models' 'STT models missing under models\stt (restore them - see voice\README.md "STT models")' }
 $voiceListeners = @(Get-NetTCPConnection -State Listen -LocalPort 8378 -ErrorAction SilentlyContinue)
 if ($voiceListeners.Count -gt 0) {
     try {

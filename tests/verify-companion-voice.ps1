@@ -92,9 +92,24 @@ if (Test-Path $nemoTokens) { Check $true 'Nemotron streaming model hardlink pres
 else { Note 'Nemotron model absent (models/ gitignored - CI checkouts lack the hardlinks)' }
 if (Test-Path $paraTokens) { Check $true 'Parakeet offline model hardlink present' }
 else { Note 'Parakeet model absent (models/ gitignored - CI checkouts lack the hardlinks)' }
-$ttsExe = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
-if (Test-Path $ttsExe) { Check $true 'kokoro-sapi setup.exe present' }
-else { Note 'kokoro-sapi setup.exe absent (TTS checks below will degrade)' }
+$ttsRepo = "$Repo\voice\setup.exe"
+$ttsSession = "$env:USERPROFILE\.config\openchamber\chats\2026-11-25\session-80e9cb2a-649d-4c9c-92b5-7c4ad0c3dc0e\kokoro-sapi-src\kokoro-sapi-0.1.0\target\release\setup.exe"
+# Audit P2 (2026-12-29): the COMMITTED in-repo fallback is the contract now -
+# it must exist AND match its pinned SHA256. The session build is a note only
+# (the session folder can be cleaned up without breaking TTS).
+Check (Test-Path $ttsRepo) 'voice\setup.exe (committed TTS fallback) present'
+$ttsHashFile = "$Repo\voice\setup.exe.sha256"
+if ((Test-Path $ttsRepo) -and (Test-Path $ttsHashFile)) {
+    $ttsWant = (((Get-Content $ttsHashFile -Raw) -split '\s+')[0]).ToLower()
+    $ttsGot = (Get-FileHash $ttsRepo -Algorithm SHA256).Hash.ToLower()
+    Check ($ttsGot -eq $ttsWant) 'voice\setup.exe matches its pinned SHA256'
+} else { Check $false 'voice\setup.exe.sha256 pin present and readable' }
+if (Test-Path $ttsSession) { Check $true 'session kokoro-sapi setup.exe present' }
+else { Note 'session kokoro-sapi setup.exe absent (the committed voice\setup.exe fallback covers TTS - audit P2)' }
+# The sidecar must fail LOUDLY on a missing exe, not degrade quietly (P2).
+$srvSrc = Get-Content "$Repo\voice\server.py" -Raw
+Check ($srvSrc -match 'TTS_EXE_ERROR') 'server.py carries the explicit TTS resolution error'
+Check ($srvSrc -match 'TTS exe not found') 'server.py names the missing exe in its error message'
 
 $entry = Get-Content "$Repo\basalt-companion.ps1" -Raw
 Check ($entry -match 'voice-service\.ps1') 'entry dot-sources voice-service.ps1'

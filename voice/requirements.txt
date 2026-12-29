@@ -1,0 +1,11 @@
+# Python dependencies (audit P3, 2026-12-29).
+# The voice sidecar (voice\server.py + sessions.py + screens.py) is Python
+# stdlib + exactly these two packages. The PowerShell side stays zero-dependency.
+#
+# Reference Python: 3.12 (tested on 3.12.10, Windows x64). The pins below are
+# the versions this stack is verified against - bump them deliberately and
+# re-run tests\verify-companion-voice.ps1 + tests\test-voice-sessions.ps1.
+#
+# Install:  python -m pip install -r voice\requirements.txt
+numpy==2.2.6
+sherpa-onnx==2.0.4

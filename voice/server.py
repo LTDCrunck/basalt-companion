@@ -107,9 +107,14 @@ NEMO_MODEL_DIR = os.path.join(
 PARAKEET_MODEL_DIR = os.path.join(
     MODELS_DIR, "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
 
-# kokoro-sapi `setup tts --serve` worker. The exe lives in the OpenChamber
-# session folder (assets are shared under %LOCALAPPDATA%\KokoroSapi); a copy
-# next to this server is the fallback if the session folder ever goes away.
+# kokoro-sapi `setup tts --serve` worker. Candidate order: the OpenChamber
+# session build first (assets are shared under %LOCALAPPDATA%\KokoroSapi),
+# then the COMMITTED in-repo fallback voice\setup.exe (audit P2, 2026-12-29 -
+# the session folder can be cleaned up without breaking TTS; the exe's SHA256
+# is pinned in voice\setup.exe.sha256, provenance in voice\README.md).
+# When NEITHER candidate exists the sidecar fails LOUDLY (audit P2 acceptance:
+# a startup ERROR line + /health tts.error + an explicit /tts error) instead
+# of degrading quietly.
 TTS_EXE_CANDIDATES = (
     os.path.join(os.path.expanduser("~"), ".config", "openchamber", "chats",
                  "2026-11-25",
@@ -118,8 +123,27 @@ TTS_EXE_CANDIDATES = (
                  "setup.exe"),
     os.path.join(ROOT, "setup.exe"),
 )
-TTS_EXE = next((p for p in TTS_EXE_CANDIDATES if os.path.isfile(p)),
-               TTS_EXE_CANDIDATES[0])
+
+
+def _resolve_tts_exe():
+    """First EXISTING candidate wins. Returns (exe_path | None, error | None).
+
+    The error message names every candidate it looked in, so a missing exe is
+    actionable from the service log alone (audit P2).
+    """
+    for p in TTS_EXE_CANDIDATES:
+        if os.path.isfile(p):
+            return p, None
+    return None, ("TTS exe not found - looked in:\n  "
+                  + "\n  ".join(TTS_EXE_CANDIDATES)
+                  + "\nThe kokoro-sapi setup.exe is missing: TTS will fail "
+                    "until one is restored (STT/LLM/vision are unaffected). "
+                    "Rebuild it from the OpenChamber session's kokoro-sapi-src "
+                    "or re-copy the committed voice\\setup.exe - see "
+                    "voice\\README.md.")
+
+
+TTS_EXE, TTS_EXE_ERROR = _resolve_tts_exe()
 TTS_CACHE = os.path.join(ROOT, "_tts-cache")
 
 # Phonon voices installed as SAPI voices (registry HKLM\...\Speech\Voices\Tokens;
@@ -257,6 +281,9 @@ def resolve_voice(voice: str):
 
 def synth_wav(text: str, voice: str) -> str:
     """One sentence -> 24 kHz mono WAV, cached by (voice, text)."""
+    if TTS_EXE is None:
+        # Audit P2: fail loudly with the actionable message, never quietly.
+        raise RuntimeError(TTS_EXE_ERROR)
     os.makedirs(TTS_CACHE, exist_ok=True)
     key = hashlib.sha1((voice + "\x00" + text).encode("utf-8")).hexdigest()[:20]
     path = os.path.join(TTS_CACHE, key + ".wav")
@@ -1282,7 +1309,8 @@ class Handler(http.server.ThreadingHTTPServer and http.server.SimpleHTTPRequestH
                     "offlineLoaded": bool(SHERPA_REC.get("rec")),
                     "sessions": len(STREAM_SESS),
                 },
-                "tts": {"exe": os.path.isfile(TTS_EXE),
+                "tts": {"exe": bool(TTS_EXE),
+                        "error": TTS_EXE_ERROR,
                         "workers": sorted(k for k, v in WORKERS.items()
                                           if v.proc.poll() is None)},
                 "engine": engine_probe(),
@@ -1499,6 +1527,13 @@ def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     slog("INFO", "server", f"voice sidecar up on http://127.0.0.1:{PORT}")
     print(f"basalt voice sidecar on http://127.0.0.1:{PORT}", flush=True)
+    if TTS_EXE_ERROR:
+        # Audit P2: a missing TTS exe is announced LOUDLY at startup - the
+        # companion captures this stdout into voice-service.log, and /health
+        # carries the same message in its tts.error field.
+        for _line in TTS_EXE_ERROR.splitlines():
+            print(f"basalt voice sidecar: {_line}", flush=True)
+        slog("ERROR", "tts", TTS_EXE_ERROR.replace("\n", " | "))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
