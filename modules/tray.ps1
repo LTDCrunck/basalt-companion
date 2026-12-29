@@ -1307,22 +1307,34 @@ function Show-PttKeyDialog {
 # ---------- tray + menu ----------
 $script:cms = New-Object System.Windows.Forms.ContextMenuStrip
 
+function Add-MenuGroup([string]$label, [string]$tip) {
+    # A top-level GROUP item: enabled, opens its own submenu (the dropdown must
+    # exist at build time - the empty-dropdown leaf trap noted below). The
+    # 2026-12-29 declutter routes every non-primary item through one of these;
+    # the fidelity harness (section 10) pins the structure.
+    $g = New-Object System.Windows.Forms.ToolStripMenuItem($label)
+    if ($tip) { $g.ToolTipText = $tip }
+    $script:cms.Items.Add($g) | Out-Null
+    return $g
+}
+
 function Rebuild-Menu {
+    # 2026-12-29 declutter (user report: the flat ~24-item menu was "very
+    # crowded and noisy"): THREE primary actions + SIX named groups; every item
+    # keeps its handler + $script:mi* projection variable and its relative
+    # order inside its group - only the PLACEMENT changed. The fidelity harness
+    # (section 10) pins the new structure; the gate-window harness pins the
+    # GitHub item's new home.
     $script:cms.Items.Clear()
     $script:miHeader = New-Object System.Windows.Forms.ToolStripMenuItem('(status)')
     $script:miHeader.Enabled = $false
     $script:cms.Items.Add($script:miHeader) | Out-Null
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
+    # ---- the three primary actions (everything else lives in a group) ----
     $miDash = New-Object System.Windows.Forms.ToolStripMenuItem('Open dashboard')
     $miDash.Add_Click({ Show-Dashboard })
     $script:cms.Items.Add($miDash) | Out-Null
-
-    # Explicit classic entry (2026-12-13): 'Open dashboard' prefers the WebView2 window;
-    # this one always opens the GDI+ window (also the automatic fallback target).
-    $miDashCl = New-Object System.Windows.Forms.ToolStripMenuItem('Open classic dashboard')
-    $miDashCl.Add_Click({ Show-ClassicDashboard })
-    $script:cms.Items.Add($miDashCl) | Out-Null
 
     # Floating voice companion (2026-12-15): opens the frameless topmost
     # overlay (web\voice\index.html via the voice sidecar on 8378). The sidecar
@@ -1334,51 +1346,22 @@ function Rebuild-Menu {
     })
     $script:cms.Items.Add($miVoice) | Out-Null
 
-    $miVoiceHide = New-Object System.Windows.Forms.ToolStripMenuItem('Hide voice overlay')
-    $miVoiceHide.Add_Click({
-        try { if ($script:voiceOvWin -and -not $script:voiceOvWin.IsDisposed) { $script:voiceOvWin.Hide() } } catch { }
+    # Resource gates (2026-12-19): the memory/GPU/disk window - PERMANENT, opens
+    # any time (the same window the gate announcement auto-opens: what is
+    # consuming the blocked resource + the End buttons to free it). Promoted to
+    # a primary action by the declutter - it is the frequent one.
+    $miRes = New-Object System.Windows.Forms.ToolStripMenuItem('Memory and resource usage...')
+    $miRes.Add_Click({
+        try { Show-GateWindow }
+        catch { Toast 'Companion' "Could not open the resource window: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($miVoiceHide) | Out-Null
+    $script:cms.Items.Add($miRes) | Out-Null
 
-    # Quickwins W4 #18 (2026-12-29): the push-to-talk key setting - the dialog
-    # captures the next key + the held modifiers and writes voice.hotkey
-    # (schema v5); the label projects the current knob (Update-MenuLabels).
-    # The global hotkey itself: Register-VoicePttHotkey (hidden owner form +
-    # the WM_HOTKEY message filter; the entry script initializes it).
-    $script:miVoicePtt = New-Object System.Windows.Forms.ToolStripMenuItem('Voice: set push-to-talk key...')
-    $script:miVoicePtt.Add_Click({
-        try { Show-PttKeyDialog }
-        catch { Toast 'Companion' "Could not open the push-to-talk settings: $($_.Exception.Message)" 'Error' }
-    })
-    $script:cms.Items.Add($script:miVoicePtt) | Out-Null
+    $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
-    # Quickwins W4 #19 (2026-12-29): the quick-prompt macros - PAGE-SIDE only
-    # (localStorage basalt.voice.macros; web\voice\index.html). The item
-    # focuses the overlay and posts {type:"cmd",cmd:"showMacros"} (the pending
-    # queue carries it when the page is not ready yet - the cold-start race).
-    $script:miVoiceMacros = New-Object System.Windows.Forms.ToolStripMenuItem('Voice quick prompts...')
-    $script:miVoiceMacros.Add_Click({
-        try {
-            Show-VoiceOverlay 'tray-macros'
-            Post-VoiceOvHostMsg ((@{ type = 'cmd'; cmd = 'showMacros' } | ConvertTo-Json -Compress))
-        }
-        catch { Toast 'Companion' "Could not open the quick prompts: $($_.Exception.Message)" 'Error' }
-    })
-    $script:cms.Items.Add($script:miVoiceMacros) | Out-Null
-
-    # Voice service health (projected by Update-VoiceServiceState on the poll
-    # tick; 'off' until the first overlay open - the sidecar is lazy by design).
-    $script:miVoiceSvc = New-Object System.Windows.Forms.ToolStripMenuItem('Voice service: off')
-    $script:miVoiceSvc.Enabled = $false
-    $script:cms.Items.Add($script:miVoiceSvc) | Out-Null
-
-    # Basalt serves a full web dashboard at the port root (issue #4, 2026-12-09: the menu had no
-    # entry for it). Port 8081 in both modes - Strata aliases it during a handoff.
-    $miWeb = New-Object System.Windows.Forms.ToolStripMenuItem('Open website (web UI)')
-    $miWeb.Add_Click({
-        try { Start-Process 'http://127.0.0.1:8081/' } catch { Toast 'Companion' "Could not open the browser: $($_.Exception.Message)" 'Error' }
-    })
-    $script:cms.Items.Add($miWeb) | Out-Null
+    # ---- Server: the engine lifecycle + the suspend switch + the selectors +
+    # the two secondary surfaces (the classic dashboard, the engine web UI) ----
+    $gServer = Add-MenuGroup 'Server' 'Start / restart / stop, suspend memory, schedule, handoff, models, KV cache'
 
     # Start/Restart/Stop are mode-aware: in Strata mode they route through handoff.ps1
     # (the engine-aware tree filters never touch the other backend). The Start
@@ -1391,7 +1374,7 @@ function Rebuild-Menu {
         try { Invoke-StartServer 'tray' }
         catch { Toast 'Companion' "Could not start the server: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($script:miStart) | Out-Null
+    $gServer.DropDownItems.Add($script:miStart) | Out-Null
 
     $script:miRestart = New-Object System.Windows.Forms.ToolStripMenuItem('Restart server')
     $script:miRestart.Add_Click({
@@ -1407,7 +1390,7 @@ function Rebuild-Menu {
         $script:op = 'restart'; $script:opT0 = Get-Date; $script:opPhase = 0
         Toast 'Basalt' 'Restarting... if your launcher terminal is open it comes back by itself (~1-4 min).' 'Info'
     })
-    $script:cms.Items.Add($script:miRestart) | Out-Null
+    $gServer.DropDownItems.Add($script:miRestart) | Out-Null
 
     $script:miStop = New-Object System.Windows.Forms.ToolStripMenuItem('Stop server')
     $script:miStop.Add_Click({
@@ -1424,7 +1407,21 @@ function Rebuild-Menu {
         $script:op = 'stop'; $script:opT0 = Get-Date; $script:opPhase = 0; $script:opKills = 1
         Toast 'Basalt' 'Stopping the server and its launcher - it stays stopped; the chat pauses meanwhile.' 'Info'
     })
-    $script:cms.Items.Add($script:miStop) | Out-Null
+    $gServer.DropDownItems.Add($script:miStop) | Out-Null
+
+    # 2026-12-29: the suspend/resume memory switch - the SAME op as the
+    # dashboard's MEMORY panel (Start-Suspend/Resume-Suspend in suspend.ps1):
+    # stop the engine + the voice sidecar, reclaim their RAM/VRAM, record what
+    # was running; resume restores the last state. The label projects the
+    # state (Update-MenuLabels).
+    $script:miSuspend = New-Object System.Windows.Forms.ToolStripMenuItem('Suspend memory')
+    $script:miSuspend.Add_Click({
+        try {
+            if (Test-SuspendActive) { Resume-Suspend 'tray' } else { Start-Suspend 'tray' }
+        }
+        catch { Toast 'Companion' "Could not toggle suspend: $($_.Exception.Message)" 'Error' }
+    })
+    $gServer.DropDownItems.Add($script:miSuspend) | Out-Null
 
     # Quickwins W1 #7 phase 2 (2026-12-28): the one-shot scheduled start -
     # the dialog writes notifications.scheduledStart {date,time}; the poll
@@ -1435,14 +1432,14 @@ function Rebuild-Menu {
         try { Show-ScheduleStartDialog }
         catch { Toast 'Companion' "Could not open the schedule dialog: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($script:miSchedStart) | Out-Null
+    $gServer.DropDownItems.Add($script:miSchedStart) | Out-Null
 
     $script:miHandoff = New-Object System.Windows.Forms.ToolStripMenuItem('Handoff to Strata (port 8081)')
     $script:miHandoff.Add_Click({
         if ($script:mode -eq 'basalt') { Start-Handoff 'ToStrata' -baseConfig (Get-StrataBaseConfig) }
         else { Start-Handoff 'ToBasalt' -baseConfig (Get-StrataBaseConfig) }
     })
-    $script:cms.Items.Add($script:miHandoff) | Out-Null
+    $gServer.DropDownItems.Add($script:miHandoff) | Out-Null
 
     # Models: the full-stack selector (Basalt entries + Strata base profiles, current marked).
     # NB: a ToolStripMenuItem with an EMPTY dropdown is a leaf (HasDropDownItems=False): no arrow,
@@ -1450,65 +1447,71 @@ function Rebuild-Menu {
     $script:miModels = New-Object System.Windows.Forms.ToolStripMenuItem('Models')
     try { Build-ModelsSubmenu $script:miModels } catch { CLog "models submenu (initial build): $($_.Exception.Message)" }
     $script:miModels.Add_DropdownOpened({ try { Build-ModelsSubmenu $script:miModels } catch { CLog "models submenu: $($_.Exception.Message)" } })
-    $script:cms.Items.Add($script:miModels) | Out-Null
+    $gServer.DropDownItems.Add($script:miModels) | Out-Null
 
     # KV cache: presets + the fine-tune window (current values, cost per 1k tokens). Same leaf trap.
     $script:miKv = New-Object System.Windows.Forms.ToolStripMenuItem('KV cache')
     try { Build-KvSubmenu $script:miKv } catch { CLog "kv submenu (initial build): $($_.Exception.Message)" }
     $script:miKv.Add_DropdownOpened({ try { Build-KvSubmenu $script:miKv } catch { CLog "kv submenu: $($_.Exception.Message)" } })
-    $script:cms.Items.Add($script:miKv) | Out-Null
+    $gServer.DropDownItems.Add($script:miKv) | Out-Null
 
-    # Resource gates (2026-12-19): the memory/GPU/disk window - PERMANENT, opens
-    # any time (the same window the gate announcement auto-opens: what is
-    # consuming the blocked resource + the End buttons to free it).
-    $miRes = New-Object System.Windows.Forms.ToolStripMenuItem('Memory and resource usage...')
-    $miRes.Add_Click({
-        try { Show-GateWindow }
-        catch { Toast 'Companion' "Could not open the resource window: $($_.Exception.Message)" 'Error' }
+    # Explicit classic entry (2026-12-13): 'Open dashboard' prefers the WebView2 window;
+    # this one always opens the GDI+ window (also the automatic fallback target).
+    $miDashCl = New-Object System.Windows.Forms.ToolStripMenuItem('Open classic dashboard')
+    $miDashCl.Add_Click({ Show-ClassicDashboard })
+    $gServer.DropDownItems.Add($miDashCl) | Out-Null
+
+    # Basalt serves a full web dashboard at the port root (issue #4, 2026-12-09: the menu had no
+    # entry for it). Port 8081 in both modes - Strata aliases it during a handoff.
+    $miWeb = New-Object System.Windows.Forms.ToolStripMenuItem('Open website (web UI)')
+    $miWeb.Add_Click({
+        try { Start-Process 'http://127.0.0.1:8081/' } catch { Toast 'Companion' "Could not open the browser: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($miRes) | Out-Null
+    $gServer.DropDownItems.Add($miWeb) | Out-Null
 
-    # Quickwins W1 #11 (2026-12-28): quiet hours - the state item (label
-    # projected by Update-MenuLabels; the click opens the settings form:
-    # enable + two time selectors) + the one-shot mute (a dated marker the
-    # policy test honours; the marker lives OUTSIDE the repo, the
-    # GwOffMarker precedent).
-    $script:miQuiet = New-Object System.Windows.Forms.ToolStripMenuItem('Quiet hours: off')
-    $script:miQuiet.Add_Click({
-        try { Show-QuietHoursSettings }
-        catch { Toast 'Companion' "Could not open the quiet-hours settings: $($_.Exception.Message)" 'Error' }
+    # ---- Voice: everything around the overlay + the sidecar ----
+    $gVoice = Add-MenuGroup 'Voice' 'Overlay, sidecar state, push-to-talk key, quick prompts'
+
+    $miVoiceHide = New-Object System.Windows.Forms.ToolStripMenuItem('Hide voice overlay')
+    $miVoiceHide.Add_Click({
+        try { if ($script:voiceOvWin -and -not $script:voiceOvWin.IsDisposed) { $script:voiceOvWin.Hide() } } catch { }
     })
-    $script:cms.Items.Add($script:miQuiet) | Out-Null
+    $gVoice.DropDownItems.Add($miVoiceHide) | Out-Null
 
-    $script:miMute = New-Object System.Windows.Forms.ToolStripMenuItem('Mute for 1 hour')
-    $script:miMute.Add_Click({
+    # Voice service health (projected by Update-VoiceServiceState on the poll
+    # tick; 'off' until the first overlay open - the sidecar is lazy by design).
+    $script:miVoiceSvc = New-Object System.Windows.Forms.ToolStripMenuItem('Voice service: off')
+    $script:miVoiceSvc.Enabled = $false
+    $gVoice.DropDownItems.Add($script:miVoiceSvc) | Out-Null
+
+    # Quickwins W4 #18 (2026-12-29): the push-to-talk key setting - the dialog
+    # captures the next key + the held modifiers and writes voice.hotkey
+    # (schema v5); the label projects the current knob (Update-MenuLabels).
+    # The global hotkey itself: Register-VoicePttHotkey (hidden owner form +
+    # the WM_HOTKEY message filter; the entry script initializes it).
+    $script:miVoicePtt = New-Object System.Windows.Forms.ToolStripMenuItem('Voice: set push-to-talk key...')
+    $script:miVoicePtt.Add_Click({
+        try { Show-PttKeyDialog }
+        catch { Toast 'Companion' "Could not open the push-to-talk settings: $($_.Exception.Message)" 'Error' }
+    })
+    $gVoice.DropDownItems.Add($script:miVoicePtt) | Out-Null
+
+    # Quickwins W4 #19 (2026-12-29): the quick-prompt macros - PAGE-SIDE only
+    # (localStorage basalt.voice.macros; web\voice\index.html). The item
+    # focuses the overlay and posts {type:"cmd",cmd:"showMacros"} (the pending
+    # queue carries it when the page is not ready yet - the cold-start race).
+    $script:miVoiceMacros = New-Object System.Windows.Forms.ToolStripMenuItem('Voice quick prompts...')
+    $script:miVoiceMacros.Add_Click({
         try {
-            if (Set-NotifyMute 60) {
-                $until = (Get-Date).AddMinutes(60)
-                Write-Event 'ui' 'notify.mute' @{ minutes = 60; until = $until.ToString('yyyy-MM-dd HH:mm:ss'); trigger = 'tray' } ''
-                Toast 'Companion' "Muted for 1 hour - local toasts + the gate-window auto-open wait until $($until.ToString('HH:mm')). ntfy keeps firing." 'Info'
-                try { Update-MenuLabels } catch {}
-            } else { Toast 'Companion' 'Could not write the mute marker.' 'Warning' }
-        } catch { Toast 'Companion' "Mute failed: $($_.Exception.Message)" 'Error' }
+            Show-VoiceOverlay 'tray-macros'
+            Post-VoiceOvHostMsg ((@{ type = 'cmd'; cmd = 'showMacros' } | ConvertTo-Json -Compress))
+        }
+        catch { Toast 'Companion' "Could not open the quick prompts: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($script:miMute) | Out-Null
+    $gVoice.DropDownItems.Add($script:miVoiceMacros) | Out-Null
 
-    $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
-
-    $miUpd = New-Object System.Windows.Forms.ToolStripMenuItem('Check for updates now')
-    $miUpd.Add_Click({ Check-Updates })
-    $script:cms.Items.Add($miUpd) | Out-Null
-
-    # 2026-12-21: permanent GitHub entry. The dynamic "Release notes" item only
-    # exists while an update is pending, which left no way to reach Basalt's
-    # GitHub page when everything is up to date (the 2026-12-21 report).
-    $miGit = New-Object System.Windows.Forms.ToolStripMenuItem('Basalt on GitHub')
-    $miGit.Add_Click({ Start-Process 'https://github.com/jesdga95/basalt' })
-    $script:cms.Items.Add($miGit) | Out-Null
-
-    $script:miGaps = New-Object System.Windows.Forms.ToolStripMenuItem('gap warnings today: 0')
-    $script:miGaps.Enabled = $false
-    $script:cms.Items.Add($script:miGaps) | Out-Null
+    # ---- Remote access: everything gateway (Wave A + Wave B) ----
+    $gRemote = Add-MenuGroup 'Remote access' 'Gateway verdict, restart, on/off, token rotation'
 
     # Wave A (G2): the composite remote-access verdict (caddy + tailscale + token +
     # backend), projected to $script:gatewayState by status.ps1 from the worker's
@@ -1516,7 +1519,7 @@ function Rebuild-Menu {
     # load, before any snapshot exists); Update-MenuLabels keeps verdict + detail fresh.
     $script:miGateway = New-Object System.Windows.Forms.ToolStripMenuItem('Gateway: pending')
     $script:miGateway.Enabled = $false
-    $script:cms.Items.Add($script:miGateway) | Out-Null
+    $gRemote.DropDownItems.Add($script:miGateway) | Out-Null
 
     # Wave A (G4): the restart action - validate -> kill -> autostart.vbs -> verify, in a
     # hidden runner (fire-and-forget; the result watch lives in timers.ps1). Deliberately
@@ -1526,7 +1529,7 @@ function Rebuild-Menu {
     $script:miGwRestart.Add_Click({
         try { Start-GatewayRestart 'tray' } catch { Toast 'Gateway' "Could not start the gateway restart: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($script:miGwRestart) | Out-Null
+    $gRemote.DropDownItems.Add($script:miGwRestart) | Out-Null
 
     # Wave B (S4): remote access on/off. The toggle sets $script:GatewayWanted (the
     # worker's Get-GatewayStatus reads it for the 'off' verdict), mirrors it to the
@@ -1541,7 +1544,7 @@ function Rebuild-Menu {
             Set-GatewayWanted (-not $cur) 'tray'
         } catch { Toast 'Gateway' "Could not toggle remote access: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($script:miGwRemote) | Out-Null
+    $gRemote.DropDownItems.Add($script:miGwRemote) | Out-Null
 
     # Wave B (S3): token rotation - the repo's scripts\rotate-token.ps1 is the ONLY
     # supported path (it writes the token, re-grants the user+SYSTEM ACL, restarts the
@@ -1553,38 +1556,38 @@ function Rebuild-Menu {
     $script:miGwRotate.Add_Click({
         try { Start-GatewayRotate 'tray' } catch { Toast 'Gateway' "Could not start the token rotation: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($script:miGwRotate) | Out-Null
+    $gRemote.DropDownItems.Add($script:miGwRotate) | Out-Null
 
-    $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+    # ---- Notifications: the quiet-hours window + the one-shot mute ----
+    $gNotify = Add-MenuGroup 'Notifications' 'Quiet hours + the one-shot mute'
 
-    $miRb = New-Object System.Windows.Forms.ToolStripMenuItem('Open RUNBOOK.md')
-    $miRb.Add_Click({ Invoke-Item "$BasaltDir\RUNBOOK.md" })
-    $script:cms.Items.Add($miRb) | Out-Null
-    $miLog = New-Object System.Windows.Forms.ToolStripMenuItem("Open today's run-log")
-    $miLog.Add_Click({
-        $p = Join-Path $RunLogDir ("run-$(Get-Date -Format yyyyMMdd).log")
-        if (Test-Path $p) { Start-Process notepad.exe $p } else { Toast 'Basalt' 'No run-log for today yet.' 'Warning' }
+    # Quickwins W1 #11 (2026-12-28): quiet hours - the state item (label
+    # projected by Update-MenuLabels; the click opens the settings form:
+    # enable + two time selectors) + the one-shot mute (a dated marker the
+    # policy test honours; the marker lives OUTSIDE the repo, the
+    # GwOffMarker precedent).
+    $script:miQuiet = New-Object System.Windows.Forms.ToolStripMenuItem('Quiet hours: off')
+    $script:miQuiet.Add_Click({
+        try { Show-QuietHoursSettings }
+        catch { Toast 'Companion' "Could not open the quiet-hours settings: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($miLog) | Out-Null
-    $miEl = New-Object System.Windows.Forms.ToolStripMenuItem('Open engine log')
-    $miEl.Add_Click({
-        $p = if ($script:mode -eq 'strata') { $HoEngineLog } else { $script:engineLog }
-        if ($p -and (Test-Path $p)) { Start-Process notepad.exe $p }
-        else { Toast 'Companion' 'Engine log not found.' 'Warning' }
-    })
-    $script:cms.Items.Add($miEl) | Out-Null
-    $miCfg = New-Object System.Windows.Forms.ToolStripMenuItem('Open basalt_config.json')
-    $miCfg.Add_Click({ Start-Process notepad.exe "$BasaltDir\basalt_config.json" })
-    $script:cms.Items.Add($miCfg) | Out-Null
+    $gNotify.DropDownItems.Add($script:miQuiet) | Out-Null
 
-    $miAn = New-Object System.Windows.Forms.ToolStripMenuItem('Open analytics folder')
-    $miAn.Add_Click({
+    $script:miMute = New-Object System.Windows.Forms.ToolStripMenuItem('Mute for 1 hour')
+    $script:miMute.Add_Click({
         try {
-            if (-not (Test-Path $AnalyticsDir)) { New-Item -ItemType Directory -Path $AnalyticsDir -Force | Out-Null }
-            Invoke-Item $AnalyticsDir
-        } catch { Toast 'Companion' "Could not open the analytics folder: $($_.Exception.Message)" 'Error' }
+            if (Set-NotifyMute 60) {
+                $until = (Get-Date).AddMinutes(60)
+                Write-Event 'ui' 'notify.mute' @{ minutes = 60; until = $until.ToString('yyyy-MM-dd HH:mm:ss'); trigger = 'tray' } ''
+                Toast 'Companion' "Muted for 1 hour - local toasts + the gate-window auto-open wait until $($until.ToString('HH:mm')). ntfy keeps firing." 'Info'
+                try { Update-MenuLabels } catch {}
+            } else { Toast 'Companion' 'Could not write the mute marker.' 'Warning' }
+        } catch { Toast 'Companion' "Mute failed: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($miAn) | Out-Null
+    $gNotify.DropDownItems.Add($script:miMute) | Out-Null
+
+    # ---- Files & logs: everything to OPEN ----
+    $gFiles = Add-MenuGroup 'Files & logs' 'Event log, run/engine logs, config, analytics, runbook'
 
     # Quickwins W2 #16 (2026-12-28): the unified log & event viewer - ONE
     # read-only window over events.jsonl (filters + search + corr-episode
@@ -1594,18 +1597,48 @@ function Rebuild-Menu {
         try { Show-EventViewer }
         catch { Toast 'Companion' "Could not open the event viewer: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($miEvtLog) | Out-Null
+    $gFiles.DropDownItems.Add($miEvtLog) | Out-Null
 
-    # Quickwins W2 #24 (2026-12-28): the config history - every config write
-    # snapshots basalt_config.json first (config-history\); this window lists
-    # the snapshots, diffs them against the live config and restores a version
-    # through the normal validated path.
-    $miCfgHist = New-Object System.Windows.Forms.ToolStripMenuItem('Config history...')
-    $miCfgHist.Add_Click({
-        try { Show-ConfigHistoryWindow }
-        catch { Toast 'Companion' "Could not open the config history: $($_.Exception.Message)" 'Error' }
+    $miLog = New-Object System.Windows.Forms.ToolStripMenuItem("Open today's run-log")
+    $miLog.Add_Click({
+        $p = Join-Path $RunLogDir ("run-$(Get-Date -Format yyyyMMdd).log")
+        if (Test-Path $p) { Start-Process notepad.exe $p } else { Toast 'Basalt' 'No run-log for today yet.' 'Warning' }
     })
-    $script:cms.Items.Add($miCfgHist) | Out-Null
+    $gFiles.DropDownItems.Add($miLog) | Out-Null
+
+    $miEl = New-Object System.Windows.Forms.ToolStripMenuItem('Open engine log')
+    $miEl.Add_Click({
+        $p = if ($script:mode -eq 'strata') { $HoEngineLog } else { $script:engineLog }
+        if ($p -and (Test-Path $p)) { Start-Process notepad.exe $p }
+        else { Toast 'Companion' 'Engine log not found.' 'Warning' }
+    })
+    $gFiles.DropDownItems.Add($miEl) | Out-Null
+
+    $miCfg = New-Object System.Windows.Forms.ToolStripMenuItem('Open basalt_config.json')
+    $miCfg.Add_Click({ Start-Process notepad.exe "$BasaltDir\basalt_config.json" })
+    $gFiles.DropDownItems.Add($miCfg) | Out-Null
+
+    $miAn = New-Object System.Windows.Forms.ToolStripMenuItem('Open analytics folder')
+    $miAn.Add_Click({
+        try {
+            if (-not (Test-Path $AnalyticsDir)) { New-Item -ItemType Directory -Path $AnalyticsDir -Force | Out-Null }
+            Invoke-Item $AnalyticsDir
+        } catch { Toast 'Companion' "Could not open the analytics folder: $($_.Exception.Message)" 'Error' }
+    })
+    $gFiles.DropDownItems.Add($miAn) | Out-Null
+
+    $miRb = New-Object System.Windows.Forms.ToolStripMenuItem('Open RUNBOOK.md')
+    $miRb.Add_Click({ Invoke-Item "$BasaltDir\RUNBOOK.md" })
+    $gFiles.DropDownItems.Add($miRb) | Out-Null
+
+    # ---- Health & repair: diagnostics + updates + the project links ----
+    $gHealth = Add-MenuGroup 'Health & repair' 'Diagnostics, doctor, crash bundle, config history, updates, GitHub'
+
+    # Companion health (fidelity pass): read-only panel - uptime, pid, engine/model,
+    # last status error, watchdog task state and the key file paths.
+    $script:miHealth = New-Object System.Windows.Forms.ToolStripMenuItem('Companion health')
+    $script:miHealth.Add_Click({ Show-CompanionHealth })
+    $gHealth.DropDownItems.Add($script:miHealth) | Out-Null
 
     # M9 (wave 6): doctor.ps1 - the read-only self-diagnostic. -NoExit keeps the
     # report window open until the user closes it.
@@ -1614,7 +1647,7 @@ function Rebuild-Menu {
         try { Start-Process -FilePath $PwshExe -ArgumentList '-NoProfile', '-STA', '-NoExit', '-File', "$Dir\doctor.ps1" }
         catch { Toast 'Companion' "Could not start doctor: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($miDoc) | Out-Null
+    $gHealth.DropDownItems.Add($miDoc) | Out-Null
 
     # Quickwins W2 #9 (2026-12-28): the crash-snapshot bundle - the RUNBOOK's
     # "If it's slow again" ritual in one click: log tails + config copies + a
@@ -1625,13 +1658,35 @@ function Rebuild-Menu {
         try { New-CrashBundle 'tray' }
         catch { Toast 'Companion' "Could not start the crash bundle: $($_.Exception.Message)" 'Error' }
     })
-    $script:cms.Items.Add($miCrash) | Out-Null
+    $gHealth.DropDownItems.Add($miCrash) | Out-Null
 
-    # Companion health (fidelity pass): read-only panel - uptime, pid, engine/model,
-    # last status error, watchdog task state and the key file paths.
-    $script:miHealth = New-Object System.Windows.Forms.ToolStripMenuItem('Companion health')
-    $script:miHealth.Add_Click({ Show-CompanionHealth })
-    $script:cms.Items.Add($script:miHealth) | Out-Null
+    # Quickwins W2 #24 (2026-12-28): the config history - every config write
+    # snapshots basalt_config.json first (config-history\); this window lists
+    # the snapshots, diffs them against the live config and restores a version
+    # through the normal validated path.
+    $miCfgHist = New-Object System.Windows.Forms.ToolStripMenuItem('Config history...')
+    $miCfgHist.Add_Click({
+        try { Show-ConfigHistoryWindow }
+        catch { Toast 'Companion' "Could not open the config history: $($_.Exception.Message)" 'Error' }
+    })
+    $gHealth.DropDownItems.Add($miCfgHist) | Out-Null
+
+    $miUpd = New-Object System.Windows.Forms.ToolStripMenuItem('Check for updates now')
+    $miUpd.Add_Click({ Check-Updates })
+    $gHealth.DropDownItems.Add($miUpd) | Out-Null
+
+    # 2026-12-21: permanent GitHub entry. The dynamic "Release notes" item only
+    # exists while an update is pending, which left no way to reach Basalt's
+    # GitHub page when everything is up to date (the 2026-12-21 report).
+    $miGit = New-Object System.Windows.Forms.ToolStripMenuItem('Basalt on GitHub')
+    $miGit.Add_Click({ Start-Process 'https://github.com/jesdga95/basalt' })
+    $gHealth.DropDownItems.Add($miGit) | Out-Null
+
+    $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+
+    $script:miGaps = New-Object System.Windows.Forms.ToolStripMenuItem('gap warnings today: 0')
+    $script:miGaps.Enabled = $false
+    $script:cms.Items.Add($script:miGaps) | Out-Null
 
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
     $miExit = New-Object System.Windows.Forms.ToolStripMenuItem('Exit companion')
@@ -1762,7 +1817,22 @@ function Update-MenuLabels {
             }
         } catch { Log-Throttled 'ptt menu item' $_.Exception.Message }
     }
-    foreach ($it in @($script:miStart, $script:miRestart, $script:miStop)) { if ($it) { $it.Enabled = -not $script:op } }
+    # 2026-12-29: the suspend/resume item projects the suspend state (the
+    # label names the ACTION, the remote-access toggle pattern). Null-tolerant
+    # like every other projection: a harness tree without suspend.ps1 degrades
+    # to the built label via the catch, never throws the tick.
+    if ($script:miSuspend) {
+        try {
+            if (Test-SuspendActive) {
+                $script:miSuspend.Text = 'Resume - restore last state'
+                $script:miSuspend.ToolTipText = 'Restart what was running when you suspended (the recorded backend + voice). Click to resume.'
+            } else {
+                $script:miSuspend.Text = 'Suspend memory'
+                $script:miSuspend.ToolTipText = 'Stop the engine + the voice sidecar and reclaim their RAM/VRAM. The companion keeps running; resume restores the last state.'
+            }
+        } catch { Log-Throttled 'suspend menu item' $_.Exception.Message }
+    }
+    foreach ($it in @($script:miStart, $script:miRestart, $script:miStop, $script:miSuspend)) { if ($it) { $it.Enabled = -not $script:op } }
 }
 function Update-MenuDynamic {
     Update-MenuLabels

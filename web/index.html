@@ -154,6 +154,15 @@ canvas.cv{width:100%;height:72px;display:block;cursor:crosshair}
   </div>
 </header>
 
+<div class="panel rlp" id="suspendPanel">
+  <div class="rlh">
+    <span class="rlt">MEMORY</span>
+    <span class="gchip" id="susChip" title="">···</span>
+    <button id="susToggle" title="stop the engine + the voice sidecar and reclaim their RAM/VRAM - resume restores the last state">Suspend memory</button>
+  </div>
+  <div class="rlsub" id="susSub">waiting for the first state push&hellip;</div>
+</div>
+
 <div class="panel rlp" id="gwPanel">
   <div class="rlh">
     <span class="rlt">REMOTE ACCESS</span>
@@ -690,6 +699,54 @@ function renderGatewayExtras(S){
   }
 }
 
+/* ============ suspend / resume memory (2026-12-29) ============ */
+/* The host owns the op (modules\suspend.ps1): the button only mirrors the
+   state + sends toggleSuspend. suspend = {active, at, mode, engineWasUp,
+   voiceWasUp, overlayWasVisible, reclaimedGiB} - the host ALWAYS sends a
+   normalized hashtable, but the null guard keeps a pre-first-push render
+   honest ('···' pending, never throws). */
+function renderSuspend(S){
+  var sp=(S&&S.suspend)||null;
+  var chip=$('susChip'), sub=$('susSub'), btn=$('susToggle');
+  if(!chip||!sub||!btn) return;
+  if(!sp){
+    chip.textContent='···'; chip.style.background='#2a2e40'; chip.style.color='#98a0b4';
+    chip.title=''; sub.textContent='waiting for the first state push';
+    btn.textContent='Suspend memory';
+    btn.title='stop the engine + the voice sidecar and reclaim their RAM/VRAM - resume restores the last state';
+    return;
+  }
+  if(sp.active){
+    chip.textContent='SUSPENDED'; chip.style.background='#926a14'; chip.style.color='#fef3cd';
+    chip.title='engine + voice sidecar stopped on purpose - memory reclaimed';
+    var what=[];
+    if(sp.engineWasUp) what.push((sp.mode==='strata'?'Strata':'the engine')+' was running');
+    if(sp.voiceWasUp) what.push('the voice sidecar was running');
+    if(sp.overlayWasVisible) what.push('the overlay was visible');
+    var bits=[];
+    if(sp.at) bits.push('suspended '+sp.at);
+    bits.push(what.length?what.join('  -  '):'nothing was running at suspend');
+    if(sp.reclaimedGiB!=null) bits.push('~'+sp.reclaimedGiB+' GiB reclaimed');
+    bits.push('resume restores the last state');
+    sub.textContent=bits.join('  -  ');
+    btn.textContent='Resume - restore last state';
+    btn.title='restart what was running when you suspended';
+  } else {
+    chip.textContent='ACTIVE'; chip.style.background='#1c6c4e'; chip.style.color='#e0fbef';
+    chip.title='engine + voice memory is in use';
+    var mem=(S&&S.mem)||null;
+    var use=(mem&&mem.ramUsed!=null)?(' ('+mem.ramUsed+' GiB RAM in use now)'):'';
+    sub.textContent='Suspend stops the engine + the voice sidecar and reclaims their RAM/VRAM'+use+
+      '. The companion itself keeps running; resume restores the last state.';
+    btn.textContent='Suspend memory';
+    btn.title='stop the engine + the voice sidecar and reclaim their RAM/VRAM - resume restores the last state';
+  }
+}
+$('susToggle').addEventListener('click',function(){
+  cmd('toggleSuspend');
+  if(!WV||MOCK){ var b=$('susToggle'); b.classList.add('flash'); setTimeout(function(){b.classList.remove('flash');},280); }
+});
+
 /* ============ cloud vs local cost (2026-12-16) ============ */
 /* The host composes the comparison (modules\cost.ps1 pure functions + the worker's
    today-GPU-energy integration); this only renders + sends the two cmds back.
@@ -782,7 +839,7 @@ window.__S=null;
 window.__digest=null;
 function renderAll(){
   var S=window.__S;
-  renderHead(S); renderCounts(S); renderDaily(S); renderDigest(); renderGateway(S); renderGatewayExtras(S); renderCost(S);
+  renderHead(S); renderCounts(S); renderDaily(S); renderDigest(); renderGateway(S); renderGatewayExtras(S); renderSuspend(S); renderCost(S);
   charts.forEach(drawChart);
   drawTimeline();
 }
@@ -880,6 +937,7 @@ function mockState(){
     gatewayPeers:[{dnsName:'peer-01.example.ts.net.', online:true, lastSeen:null}],
     gatewayAlert:null,
     remoteWanted:true,
+    suspend:{active:false,at:null,mode:'basalt',engineWasUp:true,voiceWasUp:false,overlayWasVisible:false,reclaimedGiB:null},
     cost:cost,
     samples:samples, gapEvents:gap, ramEvents:ramEv, daily:daily};
 }

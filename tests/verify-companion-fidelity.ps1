@@ -94,7 +94,7 @@ catch { Write-Host "  note: SetHighDpiMode failed: $($_.Exception.Message)" }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 Write-Host "== 3. dot-source modules (entry order, timers skipped) =="
-foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'disk', 'events', 'cost', 'dashboard-geom', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'tray')) {
+foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'disk', 'events', 'cost', 'dashboard-geom', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'suspend', 'tray')) {
     try { . (Join-Path $RepoRoot "modules\$m.ps1"); Write-Host "  sourced: $m" }
     catch { Assert $false "dot-source $m`: $($_.Exception.Message)" }
 }
@@ -246,20 +246,17 @@ try {
     Assert ($logTxt -match 'TOAST \[Info\] Test :: fidelity check') 'CLog toast line written'
 } catch { Assert $false "Toast: $($_.Exception.Message)" }
 
-Write-Host "== 10. menu structure =="
+Write-Host "== 10. menu structure (2026-12-29 declutter: 3 actions + 6 groups) =="
 $items = @($script:cms.Items)
 $byText = @{}
 for ($i = 0; $i -lt $items.Count; $i++) { if ($items[$i] -is [System.Windows.Forms.ToolStripMenuItem]) { $byText[$items[$i].Text] = $i } }
-Assert ($byText.ContainsKey('Companion health')) 'Companion health menu item exists'
-if ($byText.ContainsKey('Open analytics folder') -and $byText.ContainsKey('Companion health') -and $byText.ContainsKey('Exit companion')) {
-    Assert (($byText['Open analytics folder'] -lt $byText['Companion health']) -and ($byText['Companion health'] -lt $byText['Exit companion'])) 'health item sits between analytics and exit'
-} else { Assert $false 'menu anchor items present' }
-# the rest of the contract: order of the pre-existing structure
-# NB: Update-MenuLabels rewrites 'KV cache' to 'KV cache: <kv> @ <ctx> (<backend>)' -
-# prefix-match that one; everything else keeps its exact text.
-$order = @('(status)', 'Open dashboard', 'Open website (web UI)', 'Start server', 'Restart server', 'Stop server', 'Models', 'KV cache', 'Check for updates now', 'Open RUNBOOK.md', "Open today's run-log", 'Open engine log', 'Open basalt_config.json', 'Open analytics folder', 'Run doctor (self-diagnostic)', 'Exit companion')
+# top level: the status header, the three primary actions, the six groups,
+# the gap status line, exit - and NOTHING else (the declutter contract: every
+# other item lives in a group's dropdown). Prefix-match the gap line (its
+# counts are dynamic); everything else keeps its exact text.
+$topOrder = @('(status)', 'Open dashboard', 'Voice companion', 'Memory and resource usage...', 'Server', 'Voice', 'Remote access', 'Notifications', 'Files & logs', 'Health & repair')
 $idx = -1; $ordered = $true
-foreach ($t in $order) {
+foreach ($t in $topOrder) {
     $pos = -1
     if ($byText.ContainsKey($t)) { $pos = $byText[$t] }
     else {
@@ -272,7 +269,53 @@ foreach ($t in $order) {
     if ($pos -lt $idx) { $ordered = $false; Write-Host "       out of order: $t" }
     $idx = $pos
 }
-Assert $ordered 'menu structure order preserved (header..exit)'
+Assert $ordered 'top-level structure order preserved (header..health group)'
+$gapIdx = -1
+for ($k = 0; $k -lt $items.Count; $k++) { if ($items[$k] -is [System.Windows.Forms.ToolStripMenuItem] -and $items[$k].Text -like 'gap warnings today*') { $gapIdx = $k } }
+Assert (($gapIdx -ge 0) -and ($byText.ContainsKey('Exit companion')) -and ($gapIdx -lt $byText['Exit companion'])) 'the gap status line + exit close the menu'
+# group membership (prefix-match where Update-MenuLabels rewrites the label)
+function Find-GroupItem([string]$groupText, [string]$prefix) {
+    $g = $script:cms.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq $groupText } | Select-Object -First 1
+    if (-not $g) { return $null }
+    foreach ($it in @($g.DropDownItems)) { if ($it -is [System.Windows.Forms.ToolStripMenuItem] -and $it.Text -like "$prefix*") { return $it } }
+    return $null
+}
+Assert ($null -ne (Find-GroupItem 'Server' 'Start server')) 'Server group: Start server'
+Assert ($null -ne (Find-GroupItem 'Server' 'Restart server')) 'Server group: Restart server'
+Assert ($null -ne (Find-GroupItem 'Server' 'Stop server')) 'Server group: Stop server'
+Assert ((($null -ne (Find-GroupItem 'Server' 'Suspend memory')) -or ($null -ne (Find-GroupItem 'Server' 'Resume - restore')))) 'Server group: the suspend/resume item (2026-12-29)'
+Assert ($null -ne (Find-GroupItem 'Server' 'Schedule start')) 'Server group: Schedule start'
+Assert ($null -ne (Find-GroupItem 'Server' 'Handoff')) 'Server group: Handoff'
+Assert ($null -ne (Find-GroupItem 'Server' 'Models')) 'Server group: Models'
+Assert ($null -ne (Find-GroupItem 'Server' 'KV cache')) 'Server group: KV cache'
+Assert ($null -ne (Find-GroupItem 'Server' 'Open classic dashboard')) 'Server group: Open classic dashboard'
+Assert ($null -ne (Find-GroupItem 'Server' 'Open website')) 'Server group: Open website (web UI)'
+Assert ($null -ne (Find-GroupItem 'Voice' 'Hide voice overlay')) 'Voice group: Hide voice overlay'
+Assert ($null -ne (Find-GroupItem 'Voice' 'Voice service:')) 'Voice group: the service status item'
+Assert ($null -ne (Find-GroupItem 'Voice' 'Voice: set push-to-talk key')) 'Voice group: the PTT key item'
+Assert ($null -ne (Find-GroupItem 'Voice' 'Voice quick prompts')) 'Voice group: quick prompts'
+Assert ($null -ne (Find-GroupItem 'Remote access' 'Gateway:')) 'Remote access group: the verdict item'
+Assert ($null -ne (Find-GroupItem 'Remote access' 'Restart gateway')) 'Remote access group: Restart gateway'
+Assert ($null -ne (Find-GroupItem 'Remote access' 'Remote access:')) 'Remote access group: the on/off toggle'
+Assert ($null -ne (Find-GroupItem 'Remote access' 'Rotate token')) 'Remote access group: Rotate token'
+Assert ($null -ne (Find-GroupItem 'Notifications' 'Quiet hours')) 'Notifications group: quiet hours'
+Assert ($null -ne (Find-GroupItem 'Notifications' 'Mute')) 'Notifications group: mute'
+Assert ($null -ne (Find-GroupItem 'Files & logs' 'View event log')) 'Files & logs group: View event log'
+Assert ($null -ne (Find-GroupItem 'Files & logs' "Open today's run-log")) 'Files & logs group: run-log'
+Assert ($null -ne (Find-GroupItem 'Files & logs' 'Open engine log')) 'Files & logs group: engine log'
+Assert ($null -ne (Find-GroupItem 'Files & logs' 'Open basalt_config.json')) 'Files & logs group: config'
+Assert ($null -ne (Find-GroupItem 'Files & logs' 'Open analytics folder')) 'Files & logs group: analytics folder'
+Assert ($null -ne (Find-GroupItem 'Files & logs' 'Open RUNBOOK.md')) 'Files & logs group: RUNBOOK'
+Assert ($null -ne (Find-GroupItem 'Health & repair' 'Companion health')) 'Health & repair group: Companion health'
+Assert ($null -ne (Find-GroupItem 'Health & repair' 'Run doctor')) 'Health & repair group: doctor'
+Assert ($null -ne (Find-GroupItem 'Health & repair' 'Create crash report bundle')) 'Health & repair group: crash bundle'
+Assert ($null -ne (Find-GroupItem 'Health & repair' 'Config history')) 'Health & repair group: config history'
+Assert ($null -ne (Find-GroupItem 'Health & repair' 'Check for updates')) 'Health & repair group: check updates'
+Assert ($null -ne (Find-GroupItem 'Health & repair' 'Basalt on GitHub')) 'Health & repair group: Basalt on GitHub'
+# the declutter itself: none of the moved items is left at top level
+$moved = @('Start server', 'Stop server', 'Companion health', 'Run doctor (self-diagnostic)', 'Basalt on GitHub', 'View event log...', 'Open analytics folder', 'Quiet hours: off', 'Restart gateway', 'Rotate token', 'Open classic dashboard', 'Open website (web UI)')
+$leaked = @($moved | Where-Object { $byText.ContainsKey($_) })
+Assert ($leaked.Count -eq 0) "no moved item is left at top level$(if ($leaked.Count) { ' -> ' + ($leaked -join ', ') })"
 
 Write-Host "== 11. health panel opens and closes =="
 try {

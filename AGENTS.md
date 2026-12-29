@@ -221,9 +221,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        STA thread) with a 30 s timeout -> classic; Push-Wv2State posts
                        full state JSON incl. the Wave A 'gateway' field + the Wave B
                        gatewayAccess/gatewayPeers/gatewayAlert fields (see
-                       web\CONTRACT.md); page->host cmd channel:
+                       web\CONTRACT.md + the 2026-12-29 'suspend' field);
+                       page->host cmd channel:
                        openWeb/openAnalytics/openEngineLog/openRunLog/refresh/
-                       restartGateway (+ the Wave B rotation/remote-toggle cmds)
+                       restartGateway (+ the Wave B rotation/remote-toggle cmds
+                       + toggleSuspend)
    voice-service.ps1    floating voice companion lifecycle (2026-12-15): spawn /
                         adopt / health-probe / respawn / stop the voice sidecar
                         (voice\server.py, port 8378) in the worker-host pattern -
@@ -262,6 +264,22 @@ modules\               dot-sourced into the entry script's scope, so the $script
                         timeout), publishes up/detail/engineModel/fails into the
                         shared dictionary; never spawns/kills (the UI module
                         owns the process handle)
+  suspend.ps1          the suspend/resume memory switch (2026-12-29):
+                       Start-Suspend records what is running (state.json's
+                       suspend block, schema v6: mode, engine/voice/overlay
+                       presence, the intentional-stop marker state, the reclaim
+                       accounting), sets the intentional-stop marker (the
+                       EXISTING alert-suppression seam), drains in-flight work
+                       up to 4 s, stops the voice sidecar + the engine
+                       (launcher first, then the tree - or the Strata roots) and
+                       reclaims their RAM/VRAM; Resume-Suspend restores the
+                       recorded last state through the normal start paths
+                       (Invoke-StartServer / the strata handoff; the recorded
+                       voice/overlay presence the way it was). The surfaces:
+                       the web dashboard's MEMORY panel (cmd toggleSuspend) +
+                       the tray Server-group item. The timers' stop-completion
+                       toast routes through Test-SuspendActive. Zero load-time
+                       side effects (the disk.ps1 pattern)
   web\                 index.html self-contained web dashboard (served via virtual
                        host app.basalt.local -> this folder; folder-scope only, no
                        host filesystem exposure); CONTRACT.md documents the host<->page
@@ -334,24 +352,26 @@ modules\               dot-sourced into the entry script's scope, so the $script
   tray.ps1             tray icon (multi-size ICO), toast (WinRT via a hidden 5.1
                        subprocess, FIRE-AND-FORGET since 2026-12-13 - no WaitForExit
                        on the UI thread; balloon fallback only if the spawn itself
-                       fails), context menu + Companion health item (shows worker +
-                       web-dashboard state) + the M9 'Run doctor' item (spawns
-                       doctor.ps1 -NoExit) + the Wave A 'Gateway: <verdict>' item
-                       and 'Restart gateway' action (Start-GatewayRestart: the
-                       runbook recipe in a hidden runner, fire-and-forget) + the
-                       Wave B 'Rotate token' (runs the repo's rotate-token.ps1 in a
-                       hidden runner -> gateway-rotate-result.json + token.rotated
-                       event) and 'Remote access on/off' actions (the S4 toggle:
-                       sets $Ctl['gatewayWanted'], stops/starts caddy) + the
-                       permanent 'Memory and resource usage...' item (2026-12-19:
-                       opens the gate window any time, the same window the gate
-                       announcement auto-opens) + the permanent 'Basalt on GitHub'
-                       item (2026-12-21: the fixed repo URL - the dynamic
-                       'Release notes' item only exists while an update is
-                       pending); Set-TrayText (here) and the poll tick's tray.Icon
-                       assignment (timers.ps1) assign ONLY on change - the
-                       per-tick churn closed the open context menu (2026-12-21
-                       fix); runs Rebuild-Menu at load, so it
+                       fails). Context menu (2026-12-29 declutter - the user
+                       report "very crowded and noisy"): THREE primary actions
+                       (Open dashboard / Voice companion / Memory and resource
+                       usage...) + SIX named groups - Server (start/restart/stop
+                       + the suspend/resume item + Schedule start + Handoff +
+                       Models + KV cache + the classic dashboard + the engine
+                       web UI), Voice (hide overlay / service state / PTT key /
+                       quick prompts), Remote access (verdict / restart /
+                       on-off / rotate token), Notifications (quiet hours /
+                       mute), Files & logs (event log / run-log / engine log /
+                       config / analytics / RUNBOOK), Health & repair
+                       (Companion health / doctor / crash bundle / config
+                       history / updates / GitHub) - then the gap status line
+                       + Exit. Every item keeps its handler + $script:mi*
+                       projection; only the placement changed. The fidelity
+                       harness (section 10) + test-suspend.ps1 (section E) pin
+                       the structure. Set-TrayText (here) and the poll tick's
+                       tray.Icon assignment (timers.ps1) assign ONLY on change -
+                       the per-tick churn closed the open context menu
+                       (2026-12-21 fix); runs Rebuild-Menu at load, so it
                        must follow models/kv/updates/handoff-ui/gate-window
   timers.ps1           the UI tick: a 2 s pollTimer drains the worker queue (newest
                        snapshot wins), applies it (Update-FromSnapshot), updates tray/
@@ -422,12 +442,14 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                        root into tests\): verify-companion-robustness / -fidelity /
                        -binder / -worker / -doctor / -gateway / -voice / -cost plus
                        test-gate-window / test-notify-policy / test-visibility /
-                       test-mcp-server / test-digest-page
-                       the verification harnesses (113 + 39 + 7 + 112 + 45 + 146 +
-                       127 + 65 checks = 654) + the gate probe (50) + the notify
-                       policy probe (106) + the visibility probe (100) + the mcp
-                       probe (126) + the digest page probe (21) + voice 174 =
-                       1104 across 13 harnesses;
+                       test-mcp-server / test-digest-page / test-suspend
+                       the verification harnesses (measured 2026-12-29:
+                       robustness 113 + fidelity 71 + binder 7 + worker 112 +
+                       doctor 45 + gateway 146 + cost 65 = 559) + the gate probe
+                       (50) + the notify policy probe (107) + the visibility
+                       probe (136) + the mcp probe (126) + the digest page probe
+                       (21) + voice 174 + the suspend probe (86) = 1259 across
+                       14 harnesses;
                        $PSScriptRoot-based paths with a fixed-path
                        fallback (run from any checkout or a loose copy - both
                        directions verified); fidelity renders PNGs into
@@ -452,16 +474,23 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                        bind parsing, IP-drift detection and token redaction; Wave B
                        added access-log parsing, peer-status parsing (+ the empty-peer
                        trap), alert gating and the S4 Ctl->verdict-'off' seam.
+                       The suspend probe (2026-12-29) pins the schema v6
+                       migration + the Get-SuspendInfo normalization + the
+                       Start/Resume op contracts against a stubbed kill/start
+                       surface + the menu declutter structure + the source
+                       contracts (headless, CI-eligible).
 .github\workflows\verify.yml
-                       CI gate (M2): all eight harnesses on every push/PR
-                       (windows-latest). DORMANT until the repo gets a GitHub
-                       remote; until then run them by hand (commands in the file)
+                       CI gate (M2): nine harnesses on every push/PR (the eight
+                       verify-* + test-suspend, 2026-12-29; windows-latest).
+                       DORMANT until the repo gets a GitHub remote; until then
+                       run them by hand (commands in the file)
 start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File
 state.json             committed state: schemaVersion, mode, modeSince, engine
                        installed/latest/notified, pack SHAs (local/published/
                        notified), strataProfile, basaltAliasHolder,
-                       lastActiveModel, alertNtfyTopic, dashboardGeom, costCompare
-                       (schema v3, 2026-12-16; plus .bad-*/daily-* runtime copies, gitignored)
+                       lastActiveModel, alertNtfyTopic, dashboardGeom,
+                       costCompare, notifications, voice, suspend
+                       (schema v6, 2026-12-29; plus .bad-*/daily-* runtime copies, gitignored)
 companion.log          companion's own log (append-only)
 handoff.log            handoff runner progress log
 handoff-result.json    handoff outcome — the truth (see pitfalls)
@@ -1339,6 +1368,23 @@ COMPLETE: all five waves plus the lead fixes (voice-probe UDF, wv2 UDF +
 ghost guards, config-history tie-break, midnight analytics scope). The daily
 digest verified in production at 00:30:07 on 2026-12-29. Deferred: MCP-3,
 the timers mtime watcher, and the wishlist's L/XL items.
+
+The 2026-12-29 suspend/resume memory switch + the tray menu declutter landed
+(user request): modules\suspend.ps1 (Start-Suspend/Resume-Suspend; state
+schema v6 records the running backend, the voice sidecar + overlay presence,
+the intentional-stop marker state + the reclaim accounting; resume restores
+the recorded last state through the normal start paths) + the web dashboard's
+MEMORY panel (cmd toggleSuspend; the chip mirrors ACTIVE/SUSPENDED) + the tray
+Server-group item (the label flips with the state). The alert-suppression seam
+is the EXISTING intentional-stop marker; the timers' stop-completion toast
+routes through Test-SuspendActive; the gateway S5 latch may fire one "backend
+down" episode during a long suspend - accepted (the backend genuinely is
+down). The flat ~24-item tray menu became 3 primary actions + 6 named groups
+(the user report "very crowded and noisy"); every item keeps its handler +
+projection - only the placement changed. New tests\test-suspend.ps1 (86
+checks, headless, in CI); the fidelity harness's section 10 + the gate-window
+GitHub pin follow the new structure; suite now 1259 across 14 harnesses, all
+green. The live companion restarted on the new tree.
 ## Related
 
 - Sister repo: `D:\_code\basalt-tailnet-gateway` — Caddy gateway binding the Tailscale

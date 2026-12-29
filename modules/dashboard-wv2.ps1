@@ -242,6 +242,17 @@ function Handle-Wv2Message($ev) {
                 Set-GatewayWanted (-not $cur) 'web'
             } catch { Toast 'Gateway' "Could not toggle remote access: $($_.Exception.Message)" 'Error' }
         }
+        # 2026-12-29: the page's MEMORY panel toggle - the SAME op as the tray
+        # Server-group item (Start-Suspend/Resume-Suspend in suspend.ps1):
+        # record + stop engine/voice + reclaim their RAM/VRAM, or restore the
+        # recorded last state. The op toasts its own outcome; the push below
+        # refreshes the panel's chip/label immediately.
+        'toggleSuspend' {
+            try {
+                if (Test-SuspendActive) { Resume-Suspend 'web' } else { Start-Suspend 'web' }
+                Push-Wv2State
+            } catch { Toast 'Companion' "Could not toggle suspend: $($_.Exception.Message)" 'Error' }
+        }
         # Cost comparison (2026-12-16): the page's model selector + the assumption
         # knobs. Both write state.json's costCompare block (the single source of
         # truth), log one cost.changed event, and push fresh state immediately.
@@ -494,6 +505,24 @@ function Get-Wv2State {
         }
     } catch { Log-Throttled 'wv2 daily cost' $_.Exception.Message }
 
+    # Suspend/resume (2026-12-29): the normalized suspend block (modules\
+    # suspend.ps1 Get-SuspendInfo - garbage degrades to the v6 defaults, the
+    # cost.ps1 pattern). ALWAYS a hashtable - the page renders the
+    # ACTIVE/SUSPENDED chip from it and never needs a null check.
+    $sus = @{ active = $false; at = $null; mode = ''; engineWasUp = $false; voiceWasUp = $false; overlayWasVisible = $false; reclaimedGiB = $null }
+    try {
+        $si = Get-SuspendInfo
+        $sus = @{
+            active            = [bool]$si.active
+            at                = $(if ($si.at) { [string]$si.at } else { $null })
+            mode              = [string]$si.mode
+            engineWasUp       = [bool]$si.engineWasUp
+            voiceWasUp        = [bool]$si.voiceWasUp
+            overlayWasVisible = [bool]$si.overlayWasVisible
+            reclaimedGiB      = $(if ($null -ne $si.reclaimedGiB) { [double]$si.reclaimedGiB } else { $null })
+        }
+    } catch { Log-Throttled 'wv2 suspend' $_.Exception.Message }
+
     $state = @{
         type = 'state'
         seq  = [int]($script:wv2PushSeq + 1)
@@ -523,6 +552,8 @@ function Get-Wv2State {
         gatewayPeers  = $gpeers
         gatewayAlert  = $(if ($script:gatewayAlert) { [string]$script:gatewayAlert } else { $null })
         remoteWanted  = $(if ($null -ne $script:GatewayWanted) { [bool]$script:GatewayWanted } else { $true })
+        # 2026-12-29: the suspend state (always a hashtable - see above).
+        suspend       = $sus
         samples   = @($samples)
         gapEvents = @($script:gapEpoch)
         ramEvents = @($script:ramEpoch)

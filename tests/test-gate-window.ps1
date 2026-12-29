@@ -235,7 +235,7 @@ New-Item -ItemType Directory -Path "$Dir\logs" -Force | Out-Null
 # the entry script's dot-source order (timers.ps1 excluded - it starts loops;
 # watchdog.ps1 is spawned, not dot-sourced)
 $loadErrors = @()
-foreach ($m in @('logging','state','analytics','process-tree','disk','events','gateway','cost','dashboard-geom','status','updates','worker-host','dashboard','dashboard-wv2','voice-service','voice-overlay','models','kv','handoff-ui','gate-window','tray')) {
+foreach ($m in @('logging','state','analytics','process-tree','disk','events','gateway','cost','dashboard-geom','status','updates','worker-host','dashboard','dashboard-wv2','voice-service','voice-overlay','suspend','models','kv','handoff-ui','gate-window','tray')) {
     try { . (Join-Path $ModDir "$m.ps1") } catch { $loadErrors += "$m : $($_.Exception.Message)" }
 }
 Check ($loadErrors.Count -eq 0) "the module chain dot-sources without errors$(if ($loadErrors.Count) { ' -> ' + ($loadErrors -join '; ') })"
@@ -308,9 +308,12 @@ Check ($flow.RowMap['111'].Label.Text -match 'alpha \(pid 111\) - 123 MiB') 'the
 Check (-not $flow.RowMap.ContainsKey('222')) 'the dead pid leaves the row map'
 Check ($flow.RowMap.ContainsKey('333')) 'the new pid joins the row map'
 
-# ---- 3c: the tray's permanent GitHub item (Rebuild-Menu ran at dot-source) ----
-$gitItems = @($script:cms.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Basalt on GitHub' })
-Check ($gitItems.Count -eq 1) 'the tray menu carries the permanent Basalt-on-GitHub item'
+# ---- 3c: the tray's permanent GitHub item (Rebuild-Menu ran at dot-source;
+# the 2026-12-29 declutter moved it into the 'Health & repair' group) ----
+$ghGrp = @($script:cms.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Health & repair' } | Select-Object -First 1)
+$gitItems = @()
+if ($ghGrp.Count -gt 0) { $gitItems = @($ghGrp[0].DropDownItems | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Basalt on GitHub' }) }
+Check ($gitItems.Count -eq 1) 'the tray menu carries the permanent Basalt-on-GitHub item (Health & repair group)'
 
 # ============================================================================
 Write-Host ''

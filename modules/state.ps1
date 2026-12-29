@@ -48,7 +48,11 @@ $Col = @{
 # basalt-companion-quickwins-2026-12-28.md) + the voice block (the push-to-talk
 # hotkey - Wave 4 consumes it; it rides the SAME migration so there is no v6
 # churn). The defaults mirror $script:NotifyDefaults in modules\notify.ps1.
-$script:StateSchemaVersion = 5
+# v6 (2026-12-29): the suspend block - the dashboard's suspend/resume memory
+# switch (modules\suspend.ps1): it records WHAT was running at suspend time
+# (the backend mode, the voice sidecar, the overlay) so "resume" restores the
+# last state exactly, + the reclaim accounting (reclaimedGiB).
+$script:StateSchemaVersion = 6
 
 function Set-StateField($st, [string]$name, $value) {
     # Assign-or-add (Add-Member -Force). Named Set-StateField to stay distinct from
@@ -140,6 +144,34 @@ function Migrate-State($st) {
             if (-not $hk.PSObject.Properties['vk'])        { Set-StateField $hk 'vk' 112 }
             if (-not $hk.PSObject.Properties['modifiers']) { Set-StateField $hk 'modifiers' 'Ctrl' }
         }
+    }
+    # v5 -> v6 (2026-12-29): the suspend block - the suspend/resume memory
+    # switch (modules\suspend.ps1). The was* flags are the restore recipe
+    # ("resume in the last state"); reclaimedGiB is the accounting the suspend
+    # op reports. Partial-block completion (the v3->v4 engine.lastRemindAt
+    # pattern): a block that exists but lost a nested key is completed.
+    if (-not $st.PSObject.Properties['suspend']) {
+        Set-StateField $st 'suspend' ([PSCustomObject]@{
+            active            = $false
+            at                = $null
+            mode              = ''
+            engineWasUp       = $false
+            voiceWasUp        = $false
+            overlayWasVisible = $false
+            intentionalWas    = $false
+            reclaimedGiB      = $null
+        })
+    }
+    if ($st.PSObject.Properties['suspend'] -and $st.suspend) {
+        $sp = $st.suspend
+        if (-not $sp.PSObject.Properties['active'])            { Set-StateField $sp 'active'            $false }
+        if (-not $sp.PSObject.Properties['at'])                { Set-StateField $sp 'at'                $null }
+        if (-not $sp.PSObject.Properties['mode'])              { Set-StateField $sp 'mode'              '' }
+        if (-not $sp.PSObject.Properties['engineWasUp'])       { Set-StateField $sp 'engineWasUp'       $false }
+        if (-not $sp.PSObject.Properties['voiceWasUp'])        { Set-StateField $sp 'voiceWasUp'        $false }
+        if (-not $sp.PSObject.Properties['overlayWasVisible']) { Set-StateField $sp 'overlayWasVisible' $false }
+        if (-not $sp.PSObject.Properties['intentionalWas'])    { Set-StateField $sp 'intentionalWas'    $false }
+        if (-not $sp.PSObject.Properties['reclaimedGiB'])      { Set-StateField $sp 'reclaimedGiB'      $null }
     }
     # v1 -> v2 (M4): the explicit schema marker. Missing or unparseable values migrate
     # up; future shape changes add a branch here + bump $script:StateSchemaVersion.
@@ -278,6 +310,37 @@ function Test-StateSchema($st) {
             }
         }
     }
+    # v6 (2026-12-29): the suspend block - lenient about absence (older files
+    # migrate), strict about the types modules\suspend.ps1 dereferences. The
+    # timestamp follows the stoppedAtUser lesson (2026-12-19): PS7's
+    # ConvertFrom-Json parses ISO-8601 into DateTime - accept string, DateTime
+    # or null; Get-SuspendInfo casts to [string] either way.
+    if ($st.PSObject.Properties['suspend']) {
+        if ($null -ne $st.suspend -and $st.suspend -isnot [System.Management.Automation.PSCustomObject]) {
+            $issues.Add('suspend must be a JSON object or null')
+        } elseif ($st.suspend) {
+            $sp = $st.suspend
+            if ($sp.PSObject.Properties['active'] -and $null -ne $sp.active -and $sp.active -isnot [bool]) {
+                $issues.Add('suspend.active must be a bool or null')
+            }
+            if ($sp.PSObject.Properties['at'] -and $null -ne $sp.at -and $sp.at -isnot [string] -and $sp.at -isnot [datetime]) {
+                $issues.Add('suspend.at must be a string, a DateTime or null')
+            }
+            if ($sp.PSObject.Properties['mode'] -and $null -ne $sp.mode -and $sp.mode -isnot [string]) {
+                $issues.Add('suspend.mode must be a string or null')
+            }
+            foreach ($bf in @('engineWasUp', 'voiceWasUp', 'overlayWasVisible', 'intentionalWas')) {
+                if ($sp.PSObject.Properties[$bf] -and $null -ne $sp.$bf -and $sp.$bf -isnot [bool]) {
+                    $issues.Add("suspend.$bf must be a bool or null")
+                }
+            }
+            if ($sp.PSObject.Properties['reclaimedGiB'] -and $null -ne $sp.reclaimedGiB) {
+                $okNum = $false
+                try { $null = [double]$sp.reclaimedGiB; $okNum = $true } catch { }
+                if (-not $okNum) { $issues.Add('suspend.reclaimedGiB must be a number or null') }
+            }
+        }
+    }
     return $issues
 }
 function Load-State {
@@ -337,6 +400,14 @@ function Load-State {
             scheduledStart   = $null
         }
         voice = [PSCustomObject]@{ hotkey = [PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' } }
+        # v6 (2026-12-29): the suspend block - the defaults mirror the
+        # Migrate-State branch above (the reseed is already current-schema,
+        # so it carries it too).
+        suspend = [PSCustomObject]@{
+            active = $false; at = $null; mode = ''
+            engineWasUp = $false; voiceWasUp = $false; overlayWasVisible = $false
+            intentionalWas = $false; reclaimedGiB = $null
+        }
     }
 }
 function Save-State {

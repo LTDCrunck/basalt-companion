@@ -10,6 +10,7 @@
 #   pwsh -NoProfile -STA -File tests\verify-companion-gateway.ps1
 #   pwsh -NoProfile -STA -File tests\verify-companion-voice.ps1
 #   pwsh -NoProfile -STA -File tests\verify-companion-cost.ps1
+#   pwsh -NoProfile -STA -File tests\test-suspend.ps1
 name: verify
 on:
   push:
@@ -57,3 +58,7 @@ jobs:
       - name: Cost harness (cloud-vs-local comparison goldens + schema v3 migration)
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-cost.ps1"
+
+      - name: Suspend harness (schema v6 migration + the suspend/resume op + the menu declutter)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\test-suspend.ps1"

@@ -126,7 +126,18 @@ $script:pollTimer.Add_Tick({
                         $script:op = $null
                     }
                 } elseif ($elapsed -gt 20) {
-                    Toast 'Basalt' 'Server stopped - the launcher ended too, so it stays down until you start it.' 'Info'
+                    # 2026-12-29: a suspend's own op='stop' tail confirms with
+                    # the suspend wording - the suspend block is still active
+                    # until the user resumes (no new state: the normalized
+                    # read decides; a harness tree without suspend.ps1
+                    # degrades to the plain stop wording via the catch).
+                    $susTxt = $false
+                    try { $susTxt = Test-SuspendActive } catch { }
+                    if ($susTxt) {
+                        Toast 'Companion' 'Suspended - the engine stays down until you resume (the dashboard or the tray menu restores the last state).' 'Info'
+                    } else {
+                        Toast 'Basalt' 'Server stopped - the launcher ended too, so it stays down until you start it.' 'Info'
+                    }
                     $script:op = $null
                 }
             }

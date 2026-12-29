@@ -81,6 +81,14 @@
 #                               health-gated navigate; Show-VoiceOverlay
 #   modules\voice-health.ps1    NOT dot-sourced - the sidecar health probe loop
 #                               (spawned by voice-service.ps1 like worker.ps1)
+#   modules\suspend.ps1         the suspend/resume memory switch (2026-12-29):
+#                               stops the engine + the voice sidecar and
+#                               reclaims their RAM/VRAM, recording what was
+#                               running (state.json's suspend block, schema v6);
+#                               resume restores the last state exactly. The
+#                               dashboard's MEMORY panel + the tray Server-group
+#                               item are its two surfaces. Zero load-time side
+#                               effects (the disk.ps1 pattern).
 #   modules\models.ps1          model-selector tables + Basalt/Strata selection logic
 #   modules\kv.ps1              KV presets, config writers, fine-tune window
 #   modules\handoff-ui.ps1      handoff result tail, Start-Handoff, base-config lookup
@@ -238,6 +246,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\dashboard-wv2.ps1"
 . "$PSScriptRoot\modules\voice-service.ps1"
 . "$PSScriptRoot\modules\voice-overlay.ps1"
+. "$PSScriptRoot\modules\suspend.ps1"
 . "$PSScriptRoot\modules\models.ps1"
 . "$PSScriptRoot\modules\kv.ps1"
 . "$PSScriptRoot\modules\handoff-ui.ps1"

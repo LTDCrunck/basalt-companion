@@ -20,9 +20,10 @@
 #      alert / gate-announce toasts + the gate-window auto-open, while the
 #      worker-side alert still fires (ntfy stub count) - the cross-layer
 #      pin: a remote alert is for the phone, not the room.
-#   E) state schema v4 -> v5 on fixture copies: migration adds the
-#      notifications + voice blocks with defaults, partial blocks complete,
-#      Test-StateSchema rejects wrong types, the reseed carries the blocks.
+#   E) state schema v4 -> v6 on fixture copies: migration adds the
+#      notifications + voice + suspend blocks with defaults, partial blocks
+#      complete, Test-StateSchema rejects wrong types, the reseed carries the
+#      blocks.
 #   F) source contracts: the tray quiet/mute/schedule items + stop-marker
 #      wiring, the timers mirror/scheduled-start/quiet gates, the worker-host
 #      $Cfg forwarding, the entry-script dot-source order.
@@ -398,7 +399,7 @@ Check ($script:ToastCalls -eq 1 -and ($script:ToastTitles -join ',') -eq 'Basalt
 
 # ============================================================================
 Write-Host ''
-Write-Host 'Section E: state schema v4 -> v5 (fixture copies)'
+Write-Host 'Section E: state schema v4 -> v6 (fixture copies)'
 # E1: a v4 file (no notifications/voice) migrates with defaults
 @{ mode = 'basalt'; modeSince = $null; schemaVersion = 4
    strataProfile = 'balanced-256k'; basaltAliasHolder = ''; lastActiveModel = ''; alertNtfyTopic = ''
@@ -407,11 +408,12 @@ Write-Host 'Section E: state schema v4 -> v5 (fixture copies)'
    engine = [PSCustomObject]@{ installed = $null; latest = $null; notified = $null; url = $null; lastRemindAt = $null } } |
     ConvertTo-Json -Depth 6 | Set-Content -Path $StateFile
 $stV4 = Load-State
-Check ($stV4.schemaVersion -eq 5) 'a v4 file migrates to schemaVersion 5'
+Check ($stV4.schemaVersion -eq 6) 'a v4 file migrates to schemaVersion 6'
 Check ($null -ne $stV4.notifications -and $stV4.notifications.gateMinHoldSec -eq 30 -and $stV4.notifications.gateCooldownMin -eq 10 -and $stV4.notifications.stopAwareAlerts -eq $true) 'the migration adds the notifications block with defaults'
 Check ($stV4.notifications.quietHours.enabled -eq $false -and $stV4.notifications.quietHours.start -eq '22:00' -and $stV4.notifications.quietHours.end -eq '08:00') 'the migration adds quietHours with defaults'
 Check ($null -eq $stV4.notifications.stoppedAtUser -and $null -eq $stV4.notifications.scheduledStart) 'stoppedAtUser/scheduledStart reseed as null'
 Check ($stV4.voice.hotkey.enabled -eq $true -and $stV4.voice.hotkey.vk -eq 112 -and $stV4.voice.hotkey.modifiers -eq 'Ctrl') 'the migration adds voice.hotkey (vk 112 = 0x70 = F1, Ctrl)'
+Check ($null -ne $stV4.suspend -and $stV4.suspend.active -eq $false -and $stV4.suspend.engineWasUp -eq $false -and $null -eq $stV4.suspend.reclaimedGiB) 'the migration adds the suspend block with defaults (v6, 2026-12-29)'
 Check ((@(Test-StateSchema $stV4)).Count -eq 0) 'the migrated v4 state passes schema validation'
 Check ($stV4.mode -eq 'basalt' -and $stV4.strataProfile -eq 'balanced-256k') 'the migration preserves existing values'
 # E2: a partial notifications block completes (the engine.lastRemindAt pattern)
@@ -439,10 +441,10 @@ Check ((@(Test-StateSchema $sBad6) | Where-Object { $_ -match 'scheduledStart\.d
 # a DateTime (the PS7 ConvertFrom-Json ISO-8601 lesson) is ACCEPTED
 $sOkDt = [PSCustomObject]@{ mode = 'basalt'; notifications = [PSCustomObject]@{ stoppedAtUser = [datetime]'2026-12-28 21:24:00'; scheduledStart = [PSCustomObject]@{ date = [datetime]'2026-12-29'; time = '07:00' } } }
 Check ((@(Test-StateSchema $sOkDt)).Count -eq 0) 'a DateTime in stoppedAtUser/scheduledStart.date passes (the lastRemindAt lesson)'
-# E4: the corrupt-file reseed carries the v5 blocks
+# E4: the corrupt-file reseed carries the current blocks
 '{"mode": 42}' | Set-Content -Path $StateFile -NoNewline
 $stReseed = Load-State
-Check ($stReseed.schemaVersion -eq 5 -and $null -ne $stReseed.notifications -and $null -ne $stReseed.voice) 'the reseed carries schemaVersion 5 + the notifications/voice blocks'
+Check ($stReseed.schemaVersion -eq 6 -and $null -ne $stReseed.notifications -and $null -ne $stReseed.voice -and $null -ne $stReseed.suspend) 'the reseed carries schemaVersion 6 + the notifications/voice/suspend blocks'
 Check ((Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue).Count -ge 1) 'the schema-invalid content was kept as a .bad copy'
 # E5: the policy bridge - Get-NotifyPolicy over the migrated state
 $polMig = Get-NotifyPolicy $stReseed

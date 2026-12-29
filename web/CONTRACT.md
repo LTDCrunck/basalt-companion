@@ -215,6 +215,7 @@ window.chrome.webview.postMessage({ type: 'cmd', cmd: 'openWeb' });
 | `refresh`      | host pushes a fresh state message immediately|
 | `restartGateway`| run the gateway restart recipe (Wave A G4): `caddy validate` -> kill caddy -> `wscript.exe gateway\autostart.vbs` -> the repo's `scripts\verify.ps1`, in a HIDDEN runner (the STA thread never blocks; validate+verify take a few seconds). One correlation GUID through events.jsonl (`gateway.restart` -> `gateway.restart.result`/`.stuck`); the host toasts the outcome. If validate fails the runner does NOT kill caddy. |
 | `toggleRemote` | Wave B S4: flip `$script:GatewayWanted` (the same tray toggle - `Set-GatewayWanted` in tray.ps1). OFF kills caddy (the probe then reports the first-class `off` verdict); ON starts caddy via `gateway\autostart.vbs` (the only supported start path - it injects `BASALT_GATEWAY_TOKEN`). The intent also rides the worker's Ctl dictionary + a marker file outside the repo, so it survives worker respawns and companion restarts. Event: `gateway.remote` (wanted + trigger). |
+| `toggleSuspend` | 2026-12-29: flip the suspend state (the same op as the tray Server-group item - `Start-Suspend`/`Resume-Suspend` in `modules\suspend.ps1`). Suspend records what is running (state.json `suspend`, schema v6: mode, engine/voice/overlay presence, the intentional-stop marker state), sets the intentional-stop marker (the alert suppression), stops the voice sidecar + the engine (launcher first, then the tree - or the Strata roots), reclaims their RAM/VRAM and reports the reclaim in a toast + the `server.suspend` event. Resume clears the block, restores the recorded backend through the normal start path and the recorded voice/overlay presence the way it was (`server.resume` event). The op blocks while another op runs (except the suspend's own `stop` tail). |
 | `setCloudModel` | 2026-12-16: `{ model: "<id>" }` - the cost panel's model selector. The id must exist in the `modules\cost.ps1` table (an unknown id is ignored); writes state.json `costCompare.selectedModel`, logs one `cost.changed` event, pushes fresh state. |
 | `setCost` | 2026-12-16: `{ kwhRateEur?, fxUsdEur?, dailyTokensM? }` (any subset) - the cost panel's assumption knobs. Each value is re-validated host-side (kwh 0.01-5, fx 0.01-3, tokens 0.01-5000; out of range = ignored), written to state.json `costCompare`, one `cost.changed` event per change batch, then a push. |
 
@@ -246,6 +247,17 @@ Font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI' fallback.
   peer line from `gatewayPeers` ("peers: peer-01 online" - dnsName shortened to its
   first label; `-`/`none`/`pending` per null/empty). While `gatewayAlert` is set the
   line turns amber (#fbbf42) and prefixes "ALERT: <message>   |   ".
+- Memory panel (2026-12-29, `#suspendPanel`): directly under the header, above
+  the remote access panel - "MEMORY" label + a chip (ACTIVE green #1c6c4e/#e0fbef
+  / SUSPENDED amber #926a14/#fef3cd) + ONE toggle button (cmd `toggleSuspend`;
+  the label names the ACTION: "Suspend memory" while active, "Resume - restore
+  last state" while suspended) + a sub-line. While active the sub-line shows
+  the current RAM usage; while suspended it shows the recorded content ("the
+  engine was running - the voice sidecar was running"), the suspend time, the
+  reclaimed GiB and "resume restores the last state". The `suspend` state field
+  is ALWAYS a normalized hashtable (state.json's suspend block via
+  `Get-SuspendInfo`, schema v6) - the page's null guard renders the pending
+  state and never throws.
 - Cloud-vs-local cost panel (2026-12-16, `#costPanel`): directly under the remote
   access panel - "CLOUD VS LOCAL - COST" label + the model `<select>` (options from
   `cost.models`, "Provider - Name ($in / $out per 1M)"; cmd `setCloudModel` on change)
