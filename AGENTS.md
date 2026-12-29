@@ -603,7 +603,16 @@ then also land in events.jsonl under that correlation; '' on manual runs).
   Trust `/v1/status` + the config files over it after manual edits.
 - M3: `alertNtfyTopic` (M4-migrated to '' on older files; '' = local-only
   alerts) is the ntfy escalation channel the worker POSTs to. Change it by
-  editing state.json while the companion is stopped, then start.
+  editing state.json while the companion is stopped, then start. The trust
+  model (audit P5, 2026-12-29 - documented in the README's "Alert channel
+  (ntfy) - trust model" section): the topic NAME is the credential (a public
+  ntfy.sh topic is unauthenticated - anyone knowing it can read/publish), and
+  state.json is committed, so a set topic travels with the repo; the payloads
+  are operational telemetry only (health level + computer name + the healthWhy
+  string / the digest one-liner). The relay base URL is hardcoded in the two
+  senders (`Send-AlertNtfy` + `Send-DigestNtfy` in worker.ps1) - self-hosting
+  means repointing those two lines. Quiet hours / mute gate the toasts, NOT
+  the ntfy channel.
 - Update check every 6 h + 20 s after start: engine via GitHub releases
   (`jesdga95/basalt`), packs via Hugging Face revisions
   (`jesdga/Qwen4-35B-A3B-Basalt`, `jesdga/Qwen3.8-Flash-Next-Basalt`) compared to

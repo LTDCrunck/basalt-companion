@@ -105,6 +105,32 @@ file: `BASALT_COMPANION_CONFIG` (an alternate config file), `BASALT_DIR`, `BASAL
 a `companion.log` warning, never a hard failure. The `.vbs`/`.cmd` launchers self-locate from their own
 folder - no absolute path is baked into any script any more.
 
+## Alert channel (ntfy) - trust model
+
+When `alertNtfyTopic` in `state.json` is set (empty = local-only: toasts + `events.jsonl`),
+sustained health alerts (M3), the gateway alert latch (S5) and the daily digest are ALSO
+pushed to ntfy. Three things to know before you set a topic (audit P5, 2026-12-29):
+
+- **The topic name IS the credential.** On the public `ntfy.sh` relay a topic is not
+  authenticated: anyone who knows the topic name can subscribe to everything published on
+  it - and publish to it. Treat `alertNtfyTopic` as a bearer secret: use a long random
+  value, and remember `state.json` is a COMMITTED file - pushing this repo publishes the
+  topic too. Rotate it by editing `state.json` while the companion is stopped, then
+  starting it again.
+- **What leaves the machine.** Each push is one small HTTPS POST to `https://ntfy.sh/<topic>`:
+  a health alert ("Sustained <level> on <computer>: <why>"), a gateway alert ("Remote access
+  <verdict> on <computer> (sustained N min): <detail>") or the digest one-liner ("Yesterday:
+  saved EUR X, N gaps, ..."). The reason strings are operational telemetry (recent engine
+  gaps, RAM pressure, GPU temperature, resource-gate holds, gateway verdict details) - no
+  secrets, no file contents, no conversation text. The relay stores messages
+  per its own policy (ntfy.sh keeps them briefly - see the ntfy.sh docs for the current
+  limits). Quiet hours and the mute marker gate the desktop toasts, NOT this channel: a
+  push fires whenever an episode fires.
+- **Self-hosting.** ntfy is open source. To keep the payloads on your own tailnet, run your
+  own ntfy server and repoint the two senders: `Send-AlertNtfy` and `Send-DigestNtfy` in
+  `modules\worker.ps1` each build `https://ntfy.sh/` + the topic on one line - change the
+  base there (nothing else touches the channel), or leave it and accept the public relay.
+
 ## Quick start
 
 ```powershell
