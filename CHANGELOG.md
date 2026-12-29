@@ -13,7 +13,9 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 ## [Unreleased]
 
 ### Added
-- Audit program P1-P8 (2026-12-29, in progress): P1 one machine-path config
+- Audit program P1-P8 (2026-12-29, complete - ten commits; the full suite of
+  1317 checks across the 14 harnesses stayed green on the final tree): P1 one
+  machine-path config
   source (`companion.config.json` + `modules\paths.ps1` + `BASALT_*` env
   overrides; the launchers self-locate); P2 vendored TTS fallback
   (`voice\setup.exe` + SHA256 pin) that fails loudly; P3 the Python dependency
