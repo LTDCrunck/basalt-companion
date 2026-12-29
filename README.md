@@ -1,4 +1,14 @@
+<p align="center">
+  <img src="assets/hero.png" alt="Basalt Companion — tray companion, live dashboard, voice assistant and MCP server for your local LLM server" width="100%">
+</p>
+
 # Basalt Companion
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+  <a href="https://github.com/LTDCrunck/basalt-companion/actions/workflows/verify.yml"><img src="https://github.com/LTDCrunck/basalt-companion/actions/workflows/verify.yml/badge.svg" alt="verify CI"></a>
+  <a href="https://github.com/LTDCrunck/basalt-companion/wiki"><img src="https://img.shields.io/badge/docs-full_wiki-blue.svg" alt="Full feature wiki"></a>
+</p>
 
 A single-machine **tray companion, live dashboard, voice assistant and MCP server** for a
 local LLM server (the Basalt engine, with an optional Strata handoff backend) on Windows.
@@ -32,6 +42,23 @@ MCP clients as typed tools.
 - **Self-diagnosis and resilience** — `doctor.ps1` (read-only, exit code = health),
   a watchdog (self-spawn + scheduled task), atomic state writes with schema migration,
   a structured event log (`events.jsonl`) with correlation GUIDs.
+
+## Screenshots
+
+The live web dashboard (mock feed shown here — every panel, chart, the health chip with its
+reason line, the remote-access verdict and the daily cost row):
+
+![Basalt Companion web dashboard](assets/screenshots/dashboard-mock.png)
+
+The floating voice companion — expanded overlay and minified circle mode (the capsule keeps the
+conversation alive):
+
+<img src="assets/screenshots/voice-overlay.png" alt="Voice overlay, expanded" height="300">
+<img src="assets/screenshots/voice-circle.png" alt="Minified circle mode" height="300">
+
+The globe pulses in sync with the assistant's voice while it speaks (animated):
+
+<img src="assets/screenshots/voice-globe.gif" alt="The globe pulses while the assistant speaks">
 
 ## Quick start
 
