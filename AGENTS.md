@@ -558,13 +558,17 @@ then also land in events.jsonl under that correlation; '' on manual runs).
   a re-selection inside the window is ignored with a throttled `model-debounce` log
   line (no toast, no write; the poll-tick reorder is deferred, never lost). Start /
   Restart / Stop, handoff and KV paths are deliberately unguarded.
-  Live `basalt_config.json` entries (2026-12-24): `Qwen4-35B-A3B-NVFP4` (official),
-  `Qwen4-35B-A3B-abliterated-NVFP4` (ALIAS HOLDER for `Qwen4-35B-A3B`, own
-  conversation-cache-dir), `Qwen3.8-FN-UD-IQ3_XXS` (no alias), `Qwen4-35B-A3B STQ`
-  (E:\models\ pack, 256K cap, NOT default). Qwen4 entries `max-context 524288`,
-  `kv nvfp4`, `max-running 2`; FN + STQ `262144`, `kv int8`.
-  `engine.vram-reserve-mib 512`. `Inkling 2 Mini` exists but is deliberately not
-  exposed remotely (tailnet-gateway ADR-6).
+  Live `basalt_config.json` entries (2026-12-29): `Qwen4-35B-A3B-abliterated-NVFP4`
+  (ALIAS HOLDER for `Qwen4-35B-A3B`, models[0], own conversation-cache-dir),
+  `Qwen4-35B-A3B-orcarouter-abl-STQ-2.25bpw` (alias "Qwen4-35B-A3B STQ" - the
+  2026-12-28 replacement for the retired 275-pack, 256K cap, NOT default),
+  `NemoChonk-Nano-95B-A7B-Uncensored-MXFP4-MTP` (alias "Mistral-5-Nano Uncensored",
+  `kv fp8`, max-running 1), `Qwen3.8-FN-UD-IQ3_XXS` (no alias), `Qwen4-35B-A3B-NVFP4`
+  (official). Qwen4 entries `max-context 524288`, `kv nvfp4`, `max-running 4`;
+  FN/STQ `262144` `kv int8`; Nano `262144` `kv fp8`.
+  `engine.vram-reserve-mib 512`; the live config carries NO expert-profile-save key.
+  `Inkling 2 Mini` exists but is deliberately not exposed remotely (tailnet-gateway
+  ADR-6).
 
 ## KV presets
 
@@ -875,24 +879,24 @@ landed:
   `EnsureCoreWebView2Async` with 0x8007139F - the dashboard now owns
   `webview2-dash`, the voice overlay keeps `webview2`.
 
-## Current status (2026-12-24)
+## Current status (2026-12-29)
 
-Engine **0.11.0 installed and running** (applied 2026-12-24 04:21-04:22 via
-`update-0.11.0\do-swap-0.11.0.ps1`; the direct 0.8.0->0.10.0 jump landed 2026-12-19;
-pre-update trees kept as `*.bak-0.10.0` / `*.bak-0.11.0`; version zips + signed
-manifests in `C:\Basalt`; full records in the RUNBOOK's upgrade sections + the plan
-`C:\Users\<user>\.opencode\plan\basalt-0.11-feature-alignment.md`). Mode `basalt`;
-alias holder = the abliterated pack (models[0]); the STQ lane (alias "Qwen4-35B-A3B STQ",
-pack at E:\models\, 256K cap) is NOT default. Live config 2026-12-24: Qwen4 entries
-max-context 524288 / kv nvfp4 / max-running 2; FN + STQ 262144 / kv int8;
-engine.vram-reserve-mib 512; expert-profile-save -> qwen4exp-48x512-workload.prof.
-The 2026-12-24 alignment wave (live kv.supported validation + backend-aware KV
-validators incl. the G1 nvfp4 fix, doctor/reseed/handoff iq3_s staleness fixes, thermal
-status source, AGENTS.md refresh) landed the same day: harness suite green on 0.11.0
-(worker 67, gateway 146, robustness 93, doctor 33, fidelity 39, binder 7, cost 65, gate
-probe 50; voice 125/127 - the 2 known flaky window-probe drag fails, engine-side green)
-and the test-handoff re-run green the same morning (both directions, no rollback;
-warm Strata handoff ~100 s end-to-end; basalt reloaded on 0.11.0).
+Engine **0.12.0 installed and running** (applied 2026-12-29 03:05-03:06 via
+`update-0.12.0\do-swap-0.12.0.ps1`; the 0.11.0 swap landed 2026-12-24; pre-update trees
+kept as `*.bak-0.10.0` / `*.bak-0.11.0` / `*.bak-0.12.0` - the 0.7.x generation was
+deleted 2026-12-29; version zips + signed manifests in `C:\Basalt`; full records in the
+RUNBOOK's upgrade sections + the plan
+`C:\Users\<user>\.opencode\plan\basalt-0.12-feature-alignment.md`). Mode `basalt`;
+alias holder = the abliterated pack (models[0]); the STQ lane (alias "Qwen4-35B-A3B STQ"
+= the orcarouter 2.25bpw pack at C:\Basalt\models\, 256K cap) is NOT default; the
+NemoChonk Nano 95B ("Mistral-5-Nano Uncensored", kv fp8) entry exists. Live config
+2026-12-29: Qwen4 entries max-context 524288 / kv nvfp4 / max-running 4; FN/STQ 262144
+/ int8; Nano 262144 / fp8 / max-running 1; engine.vram-reserve-mib 512; the config
+carries NO expert-profile-save key. The 2026-12-29 deployment wave verified green the
+same morning (the #4961 multi-model cycle test, the done-line contract unchanged, the
+13-harness suite 13/13 = 1140 checks, two-way handoff, gateway gauntlet; doctor
+DEGRADED rc=1 on one stale-caddy-log warning only). 0.12.0 features DEFERRED per user
+decision (adapters / Hy4.1-flash / kv-resident host / pool-workers pin - plan phase 5).
 Companion runs from git and autostarts (Run key). The 2026-12-09 kanban chain
 landed as `063f994` + `d0c096d` (module split), `bc05851` (analytics CSVs), `9c6f092`
 (model-switch debounce); the 2026-12-13 hardening + fidelity pass landed as `bbe5682` and
