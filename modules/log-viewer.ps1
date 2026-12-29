@@ -243,9 +243,16 @@ function Get-EventLogTail([string]$path, [int]$maxLines) {
             })
         } catch { continue }   # a corrupt line never kills the viewer
     }
-    # newest-first, capped at $maxLines PARSED rows
+    # newest-first, DEDUPED and capped at $maxLines rows. The live file carries
+    # a few double-appended lines (same ts|seq|source twice - two writers in the
+    # same second), and duplicate keys made the reorder index math run ahead of
+    # the list ('Insert index (n) must be <= n-1', the 2026-12-29 live error).
+    # Scanning newest-first keeps the NEWEST copy of a duplicated key.
+    $seen = New-Object System.Collections.Generic.HashSet[string]
     $out = New-Object System.Collections.Generic.List[object]
     for ($i = $rows.Count - 1; $i -ge 0; $i--) {
+        $k = [string]$rows[$i].key
+        if (-not $seen.Add($k)) { continue }
         $out.Add($rows[$i])
         if ($out.Count -ge $maxLines) { break }
     }
@@ -269,7 +276,7 @@ function Get-EventTailCached([string]$path, [int]$maxLines) {
     } catch { }
     $c = $script:EvTailCache
     if ($c -and ($c.path -eq $path) -and ($c.len -eq $len) -and ($c.mtime -eq $mt) -and ($c.max -eq $maxLines)) {
-        return $c.rows
+        return $c.rows.ToArray()
     }
     if ($c -and ($c.path -eq $path) -and ($c.max -eq $maxLines) -and ($len -gt $c.len) -and ($c.len -gt 0)) {
         try {
@@ -294,8 +301,15 @@ function Get-EventTailCached([string]$path, [int]$maxLines) {
             $lastNl = $seg.LastIndexOf("`n")
             $keepBytes = if ($lastNl -ge 0) { $lastNl + 1 } else { 0 }
             $segKeep = $seg.Substring(0, $keepBytes)
-            $newRows = New-Object System.Collections.Generic.List[object]
-            foreach ($ln in ($segKeep -split "`n")) {
+            # O(new rows), not O(all rows): the cache keeps a LIVE newest-first
+            # list + the key set, so an append prepends its parsed rows and
+            # trims the tail - no combined rebuild, no full dedupe pass, no
+            # Select-Object (those cost ~130 ms on 2000 rows per tick).
+            $rowsList = $c.rows
+            $keyset = $c.keyset
+            $newLines = $segKeep -split "`n"
+            for ($i = $newLines.Count - 1; $i -ge 0; $i--) {
+                $ln = $newLines[$i]
                 if (-not $ln.Trim()) { continue }
                 try {
                     $obj = $ln | ConvertFrom-Json -ErrorAction Stop
@@ -304,21 +318,25 @@ function Get-EventTailCached([string]$path, [int]$maxLines) {
                     $detailObj = $null; try { if ($obj.PSObject.Properties['detail']) { $detailObj = $obj.detail } } catch { }
                     $ts = [string]$obj.ts; $seq = [string]$obj.seq
                     $src = [string]$obj.source; $ev = [string]$obj.event
-                    $newRows.Add([PSCustomObject]@{
+                    $key = "$ts|$seq|$src"
+                    if (-not $keyset.Add($key)) { continue }   # double-appended line
+                    $rowsList.Insert(0, [PSCustomObject]@{
                         ts = $ts; seq = $seq; pid = [string]$obj.pid; source = $src; event = $ev
-                        corr = $corr; detailObj = $detailObj; raw = $ln; key = "$ts|$seq|$src"
+                        corr = $corr; detailObj = $detailObj; raw = $ln; key = $key
                     })
+                    $added++
                 } catch { }
             }
-            $combined = New-Object System.Collections.Generic.List[object]
-            for ($i = $newRows.Count - 1; $i -ge 0; $i--) { $combined.Add($newRows[$i]) }   # newest first
-            foreach ($r in @($c.rows)) { $combined.Add($r) }
-            $rows = @($combined | Select-Object -First $maxLines)
+            while ($rowsList.Count -gt $maxLines) {
+                $tail = $rowsList[$rowsList.Count - 1]
+                $rowsList.RemoveAt($rowsList.Count - 1)
+                [void]$keyset.Remove([string]$tail.key)
+            }
             $script:EvTailCache = @{
                 path = $path; len = ($c.len + $keepBytes); mtime = $mt
-                max = $maxLines; rows = $rows
+                max = $maxLines; rows = $rowsList; keyset = $keyset
             }
-            return $rows
+            return $rowsList.ToArray()
         } catch { }   # any incremental surprise degrades to the full re-read
     }
     $rows = @(Get-EventLogTail $path $maxLines)
@@ -337,7 +355,15 @@ function Get-EventTailCached([string]$path, [int]$maxLines) {
             } finally { $fs2.Dispose() }
         }
     } catch { $cacheLen = $len }
-    $script:EvTailCache = @{ path = $path; len = $cacheLen; mtime = $mt; max = $maxLines; rows = $rows }
+    # The cache holds a LIVE newest-first list + the key set so appends are
+    # O(new rows) (see the incremental branch above).
+    $rowsList = New-Object System.Collections.Generic.List[object]
+    $keyset = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($r in $rows) { $rowsList.Add($r); [void]$keyset.Add([string]$r.key) }
+    $script:EvTailCache = @{
+        path = $path; len = $cacheLen; mtime = $mt; max = $maxLines
+        rows = $rowsList; keyset = $keyset
+    }
     return $rows
 }
 
@@ -519,7 +545,10 @@ function Fill-EventRowList($lv, $rows) {
                 }
                 if ($it.Index -ne $idx) {
                     $lv.Items.RemoveAt($it.Index)
-                    $lv.Items.Insert($idx, $it)
+                    # belt-and-braces: after the remove the list can be one
+                    # shorter than $idx (any duplicate key left in the feed) -
+                    # append instead of inserting out of range
+                    if ($idx -le $lv.Items.Count) { $lv.Items.Insert($idx, $it) } else { [void]$lv.Items.Add($it) }
                 }
                 $idx++
             }
@@ -639,8 +668,17 @@ function Update-EventViewerLive($f) {
             if (-not (Test-EventRowSince $r $now $sinceHours)) { continue }
             $kept.Add($r)
         }
-        # sort (default: time descending = the newest-first read order)
-        $keptArr = @(Sort-EventRows $kept.ToArray() ([string]$f.EvSortCol) ([bool]$f.EvSortDesc))
+        # sort: the default view (time descending) IS the read order already -
+        # Get-EventLogTail and the incremental path return newest-first - so the
+        # ~90 ms Sort-Object pass is skipped for it (2026-12-29 perf probe)
+        if ([string]$f.EvSortCol -eq 'time' -and [bool]$f.EvSortDesc) {
+            # NB: .ToArray(), NOT @($kept) - a bare List<T> through @() is the
+            # documented binder trap (AGENTS.md Pitfalls: 'Argument types do
+            # not match' on pwsh 7.6/.NET 10)
+            $keptArr = $kept.ToArray()
+        } else {
+            $keptArr = @(Sort-EventRows $kept.ToArray() ([string]$f.EvSortCol) ([bool]$f.EvSortDesc))
+        }
         # preserve scroll + selection across the in-place refresh: re-select
         # FIRST, then restore the saved scroll position last (Select-EventRow
         # no longer forces a scroll, so the view never jumps under the user)

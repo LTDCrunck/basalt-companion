@@ -175,6 +175,7 @@ $evDir = Join-Path $Dir 'events.jsonl'
     '{"ts":"2026-12-28 10:02:00","seq":4,"pid":300,"source":"worker","event":"gate.hold","corr":"","detail":{"resource":"ram"}}',
     '{"ts":"2026-12-28 10:03:00","seq":5,"pid":300,"source":"worker","event":"alert.fire","corr":"","detail":{"domain":"backend"}}',
     '{"ts":"2026-12-28 10:04:00","seq":6,"pid":200,"source":"ui","event":"voice.up","corr":"","detail":{}}',
+    '{"ts":"2026-12-28 10:04:00","seq":6,"pid":200,"source":"ui","event":"voice.up","corr":"","detail":{}}',
     '{"ts":"2026-12-28 10:05:00","seq":7,"pid":300,"source":"worker","event":"gateway.down","corr":"","detail":{"verdict":"down"}}',
     '{"ts":"2026-12-28 10:06:00","seq":8,"pid":300,"source":"worker","event":"tailnet.ip-changed","corr":"","detail":{"ip":"100.69.92.43"}}',
     '{"ts":"2026-12-28 10:07:00","seq":9,',          # the corrupt line (a rotation mid-write)
@@ -185,6 +186,7 @@ $evDir = Join-Path $Dir 'events.jsonl'
 
 $rows = @(Get-EventLogTail $evDir 2000)
 Check ($rows.Count -eq 13) "the tail spans both rotations and skips the corrupt line (13 rows, got $($rows.Count))"
+Check (@($rows | Group-Object key | Where-Object { $_.Count -gt 1 }).Count -eq 0) 'duplicate keys collapse (the live file carries double-appended lines)'
 Check ([string]$rows[0].event -eq 'digest.daily') 'the tail is NEWEST-FIRST'
 Check ([string]$rows[0].raw -match 'digest\.daily') 'the newest row keeps its raw line'
 Check (@($rows | Where-Object { [string]$_.event -eq 'worker.start' }).Count -eq 1) 'the rotated file contributes its rows (oldest)'
