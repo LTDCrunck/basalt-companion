@@ -527,10 +527,21 @@ function New-GwAccessLine([double]$epoch, [string]$ip, [int]$status) {
 }
 $now = Get-Date
 $epochNow = [DateTimeOffset]::new($now).ToUnixTimeSeconds()
+# Midnight-safe "recent" epochs: within the first minutes of a local day,
+# ($epochNow - N) lands on YESTERDAY and the day filter would tag every
+# recent fixture line 'old' - a UTC runner hits this window (the first
+# CI run landed at 00:00:33Z), a UTC+1/2 dev box rarely does. Clamp recent
+# fixture lines into TODAY at local midnight (never future relative to $now).
+$epochToday = [DateTimeOffset]::new($now.Date).ToUnixTimeSeconds()
+function Get-RecentEpoch([double]$secondsAgo) {
+    $e = $epochNow - $secondsAgo
+    if ($e -lt $epochToday) { return $epochToday }
+    return $e
+}
 # ---- F0: Parse-GatewayAccessLine on fixture shapes ----
 $p = Parse-GatewayAccessLine (New-GwAccessLine ($epochNow - 300.6754274) '100.66.247.86' 200)
 Check ($null -ne $p -and [math]::Abs($p.epoch - ($epochNow - 300.6754274)) -lt 0.001 -and $p.remoteIp -eq '100.66.247.86' -and $p.status -eq 200) 'parse: remote 200 line (epoch FLOAT ts + remote_ip + status)'
-$p = Parse-GatewayAccessLine ('{"level":"info","ts":' + ($epochNow - 60) + ',"request":{"remote_ip":"100.69.92.43"},"status":401}')
+$p = Parse-GatewayAccessLine ('{"level":"info","ts":' + (Get-RecentEpoch 60) + ',"request":{"remote_ip":"100.69.92.43"},"status":401}')
 Check ($null -ne $p -and $p.remoteIp -eq '100.69.92.43' -and $p.status -eq 401) 'parse: own-IP 401 line (INTEGER epoch)'
 Check ($null -eq (Parse-GatewayAccessLine 'not json at all')) 'parse: junk line -> $null (no throw)'
 Check ($null -eq (Parse-GatewayAccessLine '{"msg":"handled request","status":200}')) 'parse: line without ts/remote_ip -> $null'
@@ -540,22 +551,22 @@ Check ($null -ne $pNoStatus -and $null -eq $pNoStatus.status -and $pNoStatus.rem
 # ---- F1: the counter funnel - remote/own/loopback/401/old classification ----
 Reset-GatewayAccessFixtures
 $own = '100.69.92.43'
-$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 300) '100.66.247.86' 200) $now $own
+$tag = Add-GatewayAccessLine (New-GwAccessLine (Get-RecentEpoch 300) '100.66.247.86' 200) $now $own
 Check ($tag -eq 'remote' -and $script:gwAccessStats.remoteToday -eq 1 -and $script:gwAccessStats.gatewayToday -eq 1 -and $script:gwAccessStats.proxiedToday -eq 1) 'funnel: a remote 200 counts remote+gateway+proxied once'
 Check ($null -ne $script:gwAccessStats.lastRemoteAt -and [math]::Abs((($now - $script:gwAccessStats.lastRemoteAt).TotalMinutes)) -lt 6) 'funnel: lastRemoteAt tracks the newest remote request'
-$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 200) $own 200) $now $own
+$tag = Add-GatewayAccessLine (New-GwAccessLine (Get-RecentEpoch 200) $own 200) $now $own
 Check ($tag -eq 'own' -and $script:gwAccessStats.remoteToday -eq 1 -and $script:gwAccessStats.gatewayToday -eq 2 -and $script:gwAccessStats.proxiedToday -eq 2) 'funnel: the OWN-IP probe 200 is gateway traffic but NOT remote (the tailscale-only-bind refinement)'
-$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 100) '100.66.247.86' 401) $now $own
+$tag = Add-GatewayAccessLine (New-GwAccessLine (Get-RecentEpoch 100) '100.66.247.86' 401) $now $own
 Check ($tag -eq 'remote' -and $script:gwAccessStats.remoteToday -eq 2 -and $script:gwAccessStats.unauth401 -eq 1 -and $script:gwAccessStats.proxiedToday -eq 2) 'funnel: a remote 401 counts remote AND unauth401, NOT proxied (Caddy-level reject)'
-$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 50) $own 401) $now $own
+$tag = Add-GatewayAccessLine (New-GwAccessLine (Get-RecentEpoch 50) $own 401) $now $own
 Check ($tag -eq 'own' -and $script:gwAccessStats.unauth401 -eq 2) 'funnel: the own-IP 401 probe counts unauth401 (the probe signal)'
-$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 40) '127.0.0.1' 200) $now $own
+$tag = Add-GatewayAccessLine (New-GwAccessLine (Get-RecentEpoch 40) '127.0.0.1' 200) $now $own
 Check ($tag -eq 'loopback' -and $script:gwAccessStats.remoteToday -eq 2 -and $script:gwAccessStats.gatewayToday -eq 5 -and $script:gwAccessStats.proxiedToday -eq 3) 'funnel: loopback is gateway traffic, never remote'
 $tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 90000) '100.66.247.86' 200) $now $own
 Check ($tag -eq 'old' -and $script:gwAccessStats.remoteToday -eq 2 -and $script:gwAccessStats.gatewayToday -eq 5) 'funnel: a YESTERDAY line is skipped entirely (the day filter)'
 $tag = Add-GatewayAccessLine 'junk' $now $own
 Check ($null -eq $tag -and $script:gwAccessStats.gatewayToday -eq 5) 'funnel: a junk line changes nothing'
-$tag = Add-GatewayAccessLine (New-GwAccessLine ($epochNow - 10) '100.66.247.86' 200) $now ''
+$tag = Add-GatewayAccessLine (New-GwAccessLine (Get-RecentEpoch 10) '100.66.247.86' 200) $now ''
 Check ($tag -eq 'remote' -and $script:gwAccessStats.remoteToday -eq 3) 'funnel: ownIp $null (pre-first-probe) does not crash - the own-IP line would count remote (best effort)'
 # ---- F2: Read-GatewayAccessLog end to end (the real tail + offsets + day reset) ----
 Reset-GatewayAccessFixtures
@@ -563,18 +574,18 @@ $script:gatewayState = @{ liveIp = $own }   # the own-IP classification source (
 $script:statusOk = $true
 $script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 1000; in_flight = 0 } }
 Set-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value @(
-    (New-GwAccessLine ($epochNow - 300) '100.66.247.86' 200),
-    (New-GwAccessLine ($epochNow - 290) $own 401),
+    (New-GwAccessLine (Get-RecentEpoch 300) '100.66.247.86' 200),
+    (New-GwAccessLine (Get-RecentEpoch 290) $own 401),
     (New-GwAccessLine ($epochNow - 90000) '100.66.247.86' 200)
 )
 Read-GatewayAccessLog
 Check ($script:gwAccessTailed) 'tail: the first cycle marks the access window open (the contract $null window closes)'
 Check ($script:gwAccessStats.remoteToday -eq 1 -and $script:gwAccessStats.gatewayToday -eq 2 -and $script:gwAccessStats.unauth401 -eq 1 -and $script:gwAccessStats.proxiedToday -eq 1) 'tail: the whole-file first read classifies correctly (old line skipped, own 401 counted)'
 $ga = Get-GatewayAccessSnapshot
-Check ($ga.lastRemoteAgo -match '^\d+m ago$') 'tail: lastRemoteAgo is a human "Xm ago" string'
+Check ($ga.lastRemoteAgo -match '^\d+(\.\d+)?[smh] ago$') 'tail: lastRemoteAgo is a human relative-time string ("Xs/Xm/Xh ago")'
 Read-GatewayAccessLog   # no new lines - the offset must not re-count anything
 Check ($script:gwAccessStats.remoteToday -eq 1 -and $script:gwAccessStats.gatewayToday -eq 2) 'tail: a no-change cycle re-counts nothing (the Read-NewLines offset discipline)'
-Add-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value (New-GwAccessLine ($epochNow - 10) '100.66.247.86' 200)
+Add-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value (New-GwAccessLine (Get-RecentEpoch 10) '100.66.247.86' 200)
 Read-GatewayAccessLog
 Check ($script:gwAccessStats.remoteToday -eq 2) 'tail: an appended line is picked up incrementally'
 # the day-boundary reset
@@ -587,17 +598,17 @@ $script:gatewayState = @{ liveIp = $own }
 $script:statusOk = $true
 $script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 1000; in_flight = 0 } }
 Set-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value @(
-    (New-GwAccessLine ($epochNow - 300) '100.66.247.86' 200),
-    (New-GwAccessLine ($epochNow - 200) $own 200)
+    (New-GwAccessLine (Get-RecentEpoch 300) '100.66.247.86' 200),
+    (New-GwAccessLine (Get-RecentEpoch 200) $own 200)
 )
 Read-GatewayAccessLog
 $ga = Get-GatewayAccessSnapshot
 Check ($ga.localToday -eq 0) 'localToday: baseline consumed on first observation -> 0 (best effort: pre-start requests are unknown)'
 $script:status.activity.requests = 1020   # the engine served 20 more requests
 Add-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value @(
-    (New-GwAccessLine ($epochNow - 60) '100.66.247.86' 200),
-    (New-GwAccessLine ($epochNow - 50) $own 200),
-    (New-GwAccessLine ($epochNow - 40) $own 401)
+    (New-GwAccessLine (Get-RecentEpoch 60) '100.66.247.86' 200),
+    (New-GwAccessLine (Get-RecentEpoch 50) $own 200),
+    (New-GwAccessLine (Get-RecentEpoch 40) $own 401)
 )
 Read-GatewayAccessLog
 $ga = Get-GatewayAccessSnapshot
@@ -802,8 +813,8 @@ $script:gatewayState = @{ liveIp = $own }
 $script:statusOk = $true
 $script:status = [PSCustomObject]@{ activity = [PSCustomObject]@{ requests = 100; in_flight = 0 } }
 Set-Content -Path "$TestRoot\gw\access.log" -Encoding UTF8 -Value @(
-    (New-GwAccessLine ($epochNow - 60) '100.66.247.86' 200),   # a recent remote completion
-    (New-GwAccessLine ($epochNow - 30) $own 200)                # an own-IP proxied request
+    (New-GwAccessLine (Get-RecentEpoch 60) '100.66.247.86' 200),   # a recent remote completion
+    (New-GwAccessLine (Get-RecentEpoch 30) $own 200)                # an own-IP proxied request
 )
 Read-GatewayAccessLog   # cycle 1: baseline=100, counters set, no delta yet (gwLocalRecent $null)
 # ---- I1: nothing in flight -> 0 ----
