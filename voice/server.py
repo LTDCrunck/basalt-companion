@@ -100,6 +100,30 @@ WEB_DIR = os.path.join(COMPANION, "web", "voice")
 STATE_FILE = os.path.join(COMPANION, "state.json")
 MODELS_DIR = os.path.join(COMPANION, "models", "stt")
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8378
+
+
+def _argv_token():
+    # Audit P4c: --token=<tok> (the companion spawns the sidecar with it).
+    for a in sys.argv[1:]:
+        if a.startswith("--token="):
+            return a[len("--token="):] or None
+    return None
+
+
+# Audit P4c (2026-12-29): the per-startup token header. When set, every
+# endpoint EXCEPT GET /, GET /index.html and GET /health requires the
+# X-Basalt-Voice-Token header (the overlay page receives the token through
+# the sidecar's own HTML injection; selftest/manual clients read
+# voice\.voice-token). When unset (harness-spawned sidecars) token mode is
+# OFF and every request is accepted - backward compatible by design.
+# Threat model (voice\README.md): a loopback guard against stray/cross-origin
+# requests (a custom header forces a CORS preflight this server never
+# answers), NOT a secret from local users.
+VOICE_TOKEN = os.environ.get("BASALT_VOICE_TOKEN") or _argv_token() or None
+# The token-free GET surface: the page itself (its injection carries the
+# token to the page) + /health (the host's health pipeline and the adopt
+# probe must work without knowing the token).
+TOKEN_FREE_GET = ("/", "/index.html", "/health")
 ENGINE = "http://127.0.0.1:8081"
 
 NEMO_MODEL_DIR = os.path.join(
@@ -171,7 +195,9 @@ SYSTEM_PROMPT = (
     "about what is on the screen, resolving references naturally without "
     "asking the user to click anything first. list_windows resolves vague "
     "window references. activate_window and open_app act on explicit voice "
-    "requests immediately (no confirmation friction); prefer activating a "
+    "requests - when the user has confirm mode on, the overlay asks them to "
+    "approve the action first; a denied or unanswered request means the "
+    "action did NOT run (say so and offer to retry). Prefer activating a "
     "running app over launching a second copy. search_sessions, "
     "list_recent_sessions and read_session cover the user's OpenChamber chat "
     "history. Answer from tool results; when a screenshot is attached, "
@@ -188,6 +214,133 @@ def slog(level: str, source: str, msg: str):
     LOG_SEQ[0] += 1
     LOG.append({"seq": LOG_SEQ[0], "ts": time.strftime("%H:%M:%S"),
                 "level": level, "source": source, "msg": str(msg)[:600]})
+
+
+# ---------- audit trail: the companion's events.jsonl (audit P4b) ----------
+# Every executed tool call is appended to the SAME events.jsonl the companion
+# writes (modules\events.ps1 contract: {ts,seq,pid,source,event,corr,detail},
+# UTF-8 no BOM, >5 MB rotation every 20 writes into the .1/.2/.3 chain). The
+# sidecar becomes the THIRD writer - the two-writer append pattern that file
+# already proves safe. Best-effort: a broken audit trail never breaks a turn.
+EVENTS_FILE = os.path.join(COMPANION, "events.jsonl")
+_EV_LOCK = threading.Lock()
+_EV_STATE = {"seq": 0, "count": 0}
+
+
+def write_voice_event(event: str, detail: dict):
+    """Append one voice-side event line to events.jsonl (never throws)."""
+    try:
+        with _EV_LOCK:
+            _EV_STATE["count"] += 1
+            if _EV_STATE["count"] % 20 == 0:
+                try:
+                    if os.path.isfile(EVENTS_FILE) and \
+                            os.path.getsize(EVENTS_FILE) > 5 * 1024 * 1024:
+                        e1 = EVENTS_FILE + ".1"
+                        e2 = EVENTS_FILE + ".2"
+                        e3 = EVENTS_FILE + ".3"
+                        if os.path.isfile(e3):
+                            os.remove(e3)
+                        if os.path.isfile(e2):
+                            os.replace(e2, e3)
+                        if os.path.isfile(e1):
+                            os.replace(e1, e2)
+                        os.replace(EVENTS_FILE, e1)
+                except Exception:
+                    pass
+            _EV_STATE["seq"] += 1
+            obj = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "seq": _EV_STATE["seq"], "pid": os.getpid(),
+                   "source": "voice", "event": event, "corr": "",
+                   "detail": detail}
+            with open(EVENTS_FILE, "a", encoding="utf-8", newline="") as f:
+                f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _audit_tool(name, detail, args, result, confirm_state, ms):
+    """One voice.tool audit line per executed (or confirm-blocked) call."""
+    try:
+        d = {"name": str(name)[:60], "detail": str(detail or "")[:120],
+             "ok": (bool(result.get("ok")) if isinstance(result, dict) else None),
+             "ms": int(ms)}
+        if confirm_state:
+            d["confirm"] = confirm_state
+        try:
+            d["args"] = json.dumps(args, ensure_ascii=False)[:300]
+        except Exception:
+            d["args"] = None
+        write_voice_event("voice.tool", d)
+    except Exception:
+        pass
+
+
+# ---------- confirm-before-act (audit P4a) ----------
+# state.json's voice.confirmActions (schema v7) gates a confirmation step for
+# the ACTING tools (open_app / activate_window): the sidecar emits a
+# {type:"confirm"} SSE event, the overlay page renders Approve/Deny, and the
+# decision comes back as POST /tool-confirm. OFF by default - the owner opts
+# in (the tray Voice group toggles the knob; the sidecar reads state.json
+# live with a 60 s cache, the engine_model pattern).
+CONFIRM_TOOLS = ("open_app", "activate_window")
+CONFIRM_TIMEOUT_S = 120.0          # no answer in time = the action is SKIPPED
+CONFIRMS_LOCK = threading.Lock()
+CONFIRMS = {}                      # cid -> {"event", "approve", "name", "detail"}
+CONFIRM_KNOB_CACHE = {"at": 0.0, "on": False}
+
+
+def confirm_actions_enabled() -> bool:
+    """state.json voice.confirmActions, cached 60 s. Absent/invalid = False."""
+    now = time.monotonic()
+    if now - CONFIRM_KNOB_CACHE["at"] < 60.0:
+        return CONFIRM_KNOB_CACHE["on"]
+    on = False
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            st = json.load(f)
+        v = (st.get("voice") or {}).get("confirmActions")
+        on = v if isinstance(v, bool) else False
+    except Exception:
+        on = False
+    CONFIRM_KNOB_CACHE["at"] = now
+    CONFIRM_KNOB_CACHE["on"] = on
+    return on
+
+
+def _request_confirm(cid: str, name: str, detail: str, send) -> str:
+    """Emit the confirm card and wait for the page decision.
+
+    Returns "approved" | "denied" | "timeout" | "disconnected".
+    """
+    ev = threading.Event()
+    entry = {"event": ev, "approve": None, "name": name, "detail": detail}
+    with CONFIRMS_LOCK:
+        CONFIRMS[cid] = entry
+    try:
+        send({"type": "confirm", "id": cid, "name": name, "detail": detail})
+    except (BrokenPipeError, ConnectionResetError):
+        with CONFIRMS_LOCK:
+            CONFIRMS.pop(cid, None)
+        return "disconnected"
+    answered = ev.wait(CONFIRM_TIMEOUT_S)
+    with CONFIRMS_LOCK:
+        CONFIRMS.pop(cid, None)
+        approve = entry["approve"]
+    if not answered or approve is None:
+        return "timeout"
+    return "approved" if approve else "denied"
+
+
+def resolve_confirm(cid: str, approve: bool) -> bool:
+    """Answer a pending confirm (POST /tool-confirm). False = unknown id."""
+    with CONFIRMS_LOCK:
+        e = CONFIRMS.get(cid)
+        if not e:
+            return False
+        e["approve"] = bool(approve)
+        e["event"].set()
+    return True
 
 
 # ---------- resident TTS workers (kokoro-sapi `setup tts --serve`) ----------
@@ -1072,11 +1225,41 @@ def llm_stream(text: str, lang: str, history, send) -> None:
                 return
             t1 = time.monotonic()
             round_ctx["tc_id"] = tc["id"]
-            try:
-                result = _exec_tool(name, args, round_ctx)
-            except Exception as exc:
-                result = {"ok": False,
-                          "error": f"{type(exc).__name__}: {exc}"}
+            # Audit P4a: the ACTING tools ask the user first when the confirm
+            # knob is on (off by default). A denied/timed-out action is SKIPPED
+            # and reported back as a tool result - the engine then answers with
+            # what it has.
+            confirm_state = ""
+            if name in CONFIRM_TOOLS and confirm_actions_enabled():
+                confirm_state = _request_confirm(tc["id"], name, detail, send)
+                try:
+                    send({"type": "confirm-resolved", "id": tc["id"],
+                          "approved": confirm_state == "approved",
+                          "state": confirm_state})
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                slog("INFO", "llm",
+                      f"confirm {name}({detail[:60]}) -> {confirm_state}")
+            if confirm_state in ("denied", "timeout", "disconnected"):
+                result = {"ok": False, "confirm": confirm_state,
+                          "error": ("the user %s this %s - the action was "
+                                    "NOT executed" % (
+                                        {"denied": "denied",
+                                         "timeout": "did not answer in time (timeout)",
+                                         "disconnected": "disconnected"}[confirm_state],
+                                        name.replace("_", " ")))}
+            else:
+                try:
+                    result = _exec_tool(name, args, round_ctx)
+                except Exception as exc:
+                    result = {"ok": False,
+                              "error": f"{type(exc).__name__}: {exc}"}
+                if confirm_state == "approved" and isinstance(result, dict):
+                    result["confirm"] = "approved"
+            # Audit P4b: every executed (or confirm-blocked) tool call lands
+            # in events.jsonl as ONE voice.tool line (best-effort).
+            _audit_tool(name, detail, args, result, confirm_state,
+                        int((time.monotonic() - t1) * 1000))
             try:
                 payload = json.dumps(result, ensure_ascii=False)
             except Exception:
@@ -1298,6 +1481,14 @@ class Handler(http.server.ThreadingHTTPServer and http.server.SimpleHTTPRequestH
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        # Audit P4c: with a per-startup token configured, every endpoint
+        # except TOKEN_FREE_GET requires the header (a cross-origin page
+        # cannot set it without a preflight this server never answers).
+        if VOICE_TOKEN and path not in TOKEN_FREE_GET and \
+                (self.headers.get("X-Basalt-Voice-Token") or "") != VOICE_TOKEN:
+            self._json(401, {"ok": False,
+                             "error": "voice token required (X-Basalt-Voice-Token header)"})
+            return
         if path == "/health":
             self._json(200, {
                 "ok": True,
@@ -1318,6 +1509,10 @@ class Handler(http.server.ThreadingHTTPServer and http.server.SimpleHTTPRequestH
                 "screenContext": True,
                 "vision": _vision_health(),
                 "sessions": sessions.db_status(),
+                # Audit P4: the confirm knob (state.json voice.confirmActions,
+                # 60 s cache) + whether a per-startup token is required.
+                "confirmActions": confirm_actions_enabled(),
+                "tokenRequired": bool(VOICE_TOKEN),
             })
             return
         if path == "/voices":
@@ -1377,6 +1572,29 @@ class Handler(http.server.ThreadingHTTPServer and http.server.SimpleHTTPRequestH
             return
         if path in ("/", "/index.html"):
             full = os.path.join(WEB_DIR, "index.html")
+            if VOICE_TOKEN:
+                # Audit P4c: inject the per-startup token so the page can
+                # attach it to every fetch (the page stays self-contained;
+                # no extra round-trip, no query-string leak in logs).
+                try:
+                    with open(full, "r", encoding="utf-8") as f:
+                        html = f.read()
+                    tag = ('<script>window.__BASALT_VOICE_TOKEN__='
+                           + json.dumps(VOICE_TOKEN) + ';</script>')
+                    if "<head>" in html:
+                        html = html.replace("<head>", "<head>" + tag, 1)
+                    else:
+                        html = tag + html
+                    data = html.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                except Exception:
+                    pass    # degrade to the plain static serving below
         else:
             full = os.path.normpath(os.path.join(WEB_DIR, path.lstrip("/")))
             if not full.startswith(WEB_DIR):
@@ -1408,6 +1626,12 @@ class Handler(http.server.ThreadingHTTPServer and http.server.SimpleHTTPRequestH
 
     def do_POST(self):
         base = self.path.split("?", 1)[0]
+        # Audit P4c: the POST surface is the mutating one - the token gate
+        # applies to ALL of it when a per-startup token is configured.
+        if VOICE_TOKEN and (self.headers.get("X-Basalt-Voice-Token") or "") != VOICE_TOKEN:
+            self._json(401, {"ok": False,
+                             "error": "voice token required (X-Basalt-Voice-Token header)"})
+            return
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
         if base == "/tts":
@@ -1472,6 +1696,27 @@ class Handler(http.server.ThreadingHTTPServer and http.server.SimpleHTTPRequestH
             except Exception as exc:
                 slog("ERROR", "stt", f"{type(exc).__name__}: {exc}")
                 self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+        if base == "/tool-confirm":
+            # Audit P4a: the overlay answers a pending {type:"confirm"} card
+            # here ({id, approve}). An unknown/expired id is a 404 - the
+            # waiting sidecar leg has already moved on.
+            try:
+                body = json.loads(raw or b"{}")
+                cid = str(body.get("id") or "")
+                approve = bool(body.get("approve"))
+            except Exception:
+                self._json(400, {"ok": False, "error": "bad json"})
+                return
+            if not cid:
+                self._json(400, {"ok": False, "error": "id required"})
+                return
+            known = resolve_confirm(cid, approve)
+            if known:
+                self._json(200, {"ok": True, "id": cid, "approve": approve})
+            else:
+                self._json(404, {"ok": False, "id": cid,
+                                 "error": "no pending confirm with that id (expired or already answered)"})
             return
         if base == "/client-log":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

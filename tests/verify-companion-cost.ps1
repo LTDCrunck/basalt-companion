@@ -216,7 +216,8 @@ $stV2 = Load-State
 # 2026-12-28 (quickwins W1): v4 -> v5 (the notifications + voice blocks) - the
 # pin follows again (same class as the robustness harness's schema pins).
 # 2026-12-29: v5 -> v6 (the suspend block) - it follows once more.
-Check ($stV2.schemaVersion -eq 6) 'v2 file migrates to schemaVersion 6'
+# 2026-12-29 (audit P4): v6 -> v7 (voice.confirmActions) - it follows once more.
+Check ($stV2.schemaVersion -eq 7) 'v2 file migrates to schemaVersion 7'
 Check ($null -ne $stV2.PSObject.Properties['costCompare'] -and $stV2.costCompare -is [PSCustomObject]) 'migration adds the costCompare block'
 Check ([string]$stV2.costCompare.selectedModel -eq '' -and (Near ([double]$stV2.costCompare.kwhRateEur) 0.34 1e-9)) 'the migrated block carries the defaults (empty selectedModel = table default)'
 Check ((Test-StateSchema $stV2).Count -eq 0) 'the migrated state passes schema validation'

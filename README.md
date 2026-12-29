@@ -73,8 +73,8 @@ measured on the box this was built for (64 GB RAM / RTX 5070 Ti).
 | What | Notes |
 |---|---|
 | Windows 10/11 x64 | the tray app and the harnesses are WinForms/WinRT |
-| PowerShell 7 at `C:\Program Files\PowerShell\7\pwsh.exe` | the entry script, the watchdog and doctor hardcode this path |
-| Basalt engine tree at `C:\Basalt` | serve binaries (~2 GiB), `run-basalt.ps1`, `basalt_config.json`, `data\profiles\*.prof` (0.8.0+ fatal without them), `logs\` - the engine's own README installs this |
+| PowerShell 7 at `C:\Program Files\PowerShell\7\pwsh.exe` | the default, resolved from `companion.config.json` (or `$env:BASALT_PWSH_EXE`) - see "Path configuration" below |
+| Basalt engine tree at `C:\Basalt` | serve binaries (~2 GiB), `run-basalt.ps1`, `basalt_config.json`, `data\profiles\*.prof` (0.8.0+ fatal without them), `logs\` - the engine's own README installs this; the path resolves from `companion.config.json` (or `$env:BASALT_DIR`) |
 | At least one model pack in `C:\Basalt\models` | measured: Qwen4-35B NVFP4 32 GiB, Qwen4 STQ 2.25bpw 24 GiB, Nano-95B MXFP4 55 GiB, FN-UD IQ3_XXS 82 GiB |
 | RAM + GPU sized per pack | the launcher waits for >=35 GiB FREE RAM before loading the Qwen4 packs (it page-locks ~29 GiB of experts); VRAM per pack - the default pack runs on a 16 GB card |
 | Disk headroom | the companion prompts below 10 GiB free; budget pack + engine + voice on top of that |
@@ -86,13 +86,24 @@ measured on the box this was built for (64 GB RAM / RTX 5070 Ti).
 | Edge WebView2 runtime | the web dashboard falls back to the classic GDI+ window; the voice overlay refuses to start |
 | Tailscale + the gateway repo (Caddy, token) | remote access is simply unavailable: the gateway verdict reads DOWN with a "tailscale down" detail; every local feature keeps working; the doctor calls gateway-down DEGRADED, never DOWN |
 | Strata backend (`%LOCALAPPDATA%\Strata` + the CLI) | a handoff ends cleanly (`ok=false`, "strata CLI not found") and the machine stays on Basalt |
-| Voice stack (python on PATH with `numpy` + `sherpa-onnx`, `voice\server.py`, STT models ~1.3 GiB, kokoro TTS assets ~2.3 GiB) | the sidecar never starts; the voice items read off/down and the overlay shows a connection error; the rest of the companion is unaffected |
+| Voice stack (python 3.12 on PATH + `voice\requirements.txt` pins, `voice\server.py`, STT models ~1.3 GiB, kokoro TTS assets ~2.3 GiB - `voice\README.md` documents every asset) | the sidecar never starts; the voice items read off/down and the overlay shows a connection error; the rest of the companion is unaffected |
 | ntfy topic | alerts stay local (toast + events.jsonl) |
 | GitHub / Hugging Face reachability | update checks degrade silently |
 | Autostart + watchdog registration | the companion runs until you close it |
 
 Full walkthrough, hardware notes and the voice-stack details:
 [Getting Started](https://github.com/LTDCrunck/basalt-companion/wiki/Getting-Started).
+
+## Path configuration
+
+The machine-specific absolute paths (the Basalt tree, the gateway repo, the pwsh7 exe) centralize in ONE
+config source (audit P1, 2026-12-29): **`companion.config.json`** at the repo root (committed with this
+machine's values). Empty values auto-derive from the repo location - `modules\paths.ps1` resolves everything
+and the repo root is the parent of `modules\`, so the tree is location-independent. Env overrides win over the
+file: `BASALT_COMPANION_CONFIG` (an alternate config file), `BASALT_DIR`, `BASALT_GATEWAY_REPO`,
+`BASALT_PWSH_EXE`. On another machine: edit that one file. A missing/invalid file degrades to the defaults +
+a `companion.log` warning, never a hard failure. The `.vbs`/`.cmd` launchers self-locate from their own
+folder - no absolute path is baked into any script any more.
 
 ## Quick start
 
@@ -120,10 +131,13 @@ the internal architecture and the house traps for anyone extending it; `C:\Basal
 
 ```
 basalt-companion.ps1   entry point (STA relaunch, mutex, dot-source order, safety nets)
+companion.config.json  the ONE machine-path config source (audit P1) - on another machine
+                       this is the only file to edit; env overrides: BASALT_* (see below)
 modules\               dot-sourced modules (state, worker, tray, dashboard, voice, gates,
-                       notification policy, MCP ops layer, …) — see AGENTS.md for the map
+                       notification policy, MCP ops layer, paths, …) — see AGENTS.md for the map
 web\                   self-contained web dashboard (index.html) + voice overlay page
-voice\                 Python sidecar (STT/TTS/LLM proxy/vision/session memory)
+voice\                 Python sidecar (STT/TTS/LLM proxy/vision/session memory) - its
+                       assets, pins and guardrails are documented in voice\README.md
 lib\webview2\          vendored Microsoft.Web.WebView2 SDK (MIT)
 handoff.ps1            the backend handoff runner
 doctor.ps1             read-only self-diagnostic (exit code = health)

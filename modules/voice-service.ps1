@@ -93,11 +93,24 @@ function Start-VoiceService([string]$trigger) {
         return
     }
     try {
+        # Audit P4c (2026-12-29): a per-startup token for the sidecar - the
+        # loopback guard against stray/cross-origin requests (NOT a secret
+        # from local users; the threat model is documented in
+        # voice\README.md). It rides the sidecar's command line (--token=)
+        # and is mirrored to voice\.voice-token so selftest.py / manual
+        # clients can authenticate; the overlay page receives it through the
+        # sidecar's HTML injection. An ADOPTED sidecar keeps the token of
+        # whoever spawned it - the next spawn overwrites the file.
+        $voiceToken = [guid]::NewGuid().ToString('N')
+        try {
+            Set-Content -Path (Join-Path (Split-Path $logPath -Parent) '.voice-token') `
+                -Value $voiceToken -Encoding ascii -NoNewline -ErrorAction Stop
+        } catch { Log-Throttled 'voice token file' $_.Exception.Message }
         # cmd /c + append redirection keeps ONE log across restarts; the captured
         # pid is cmd's, but taskkill /F /T kills the whole tree (python + TTS
         # workers) on stop/respawn.
         $p = Start-Process -FilePath 'cmd.exe' `
-            -ArgumentList '/c', 'python', "`"$py`"", "$port", '>>', "`"$logPath`"", '2>&1' `
+            -ArgumentList '/c', 'python', "`"$py`"", "$port", "--token=$voiceToken", '>>', "`"$logPath`"", '2>&1' `
             -WindowStyle Hidden -PassThru
         $d['proc'] = $p
         try { $d['pid'] = [int]$p.Id } catch {}

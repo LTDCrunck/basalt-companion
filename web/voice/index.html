@@ -280,7 +280,18 @@
    ov2: page-driven drag (moveBy), circle/minified mode, tool-status chip.
    ov3: vision tools (look_at_screen/list_windows/activate_window/open_app) +
    the {type:"screenshot"} thumbnails (turn-local, click-expand, stacked). */
-const PAGE_VERSION = "ov3";
+const PAGE_VERSION = "ov4";
+
+// Audit P4c (2026-12-29): the per-startup voice token. The sidecar injects
+// it into the served HTML (window.__BASALT_VOICE_TOKEN__); when token mode
+// is off (a harness-spawned sidecar) it stays "" and the header is inert.
+// Every fetch below carries it via authHeaders().
+const VOICE_TOKEN = window.__BASALT_VOICE_TOKEN__ || "";
+function authHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  h["X-Basalt-Voice-Token"] = VOICE_TOKEN;
+  return h;
+}
 const $ = (id) => document.getElementById(id);
 const statusEl = $("statusLine"), chatEl = $("chat");
 const micBtn = $("micBtn");
@@ -293,7 +304,7 @@ window.addEventListener("error", (e) => {
   try {
     fetch("/client-log?msg=" + encodeURIComponent("PAGE ERROR: " + (e.message || "?")
       + " @" + (e.filename || "?") + ":" + (e.lineno || "?") + ":" + (e.colno || "?")),
-      { method: "POST" }).catch(() => {});
+      authHeaders({ method: "POST" })).catch(() => {});
   } catch (_) {}
 });
 
@@ -301,7 +312,7 @@ function sendCmd(cmd, data) {
   if (HOST) { try { HOST.postMessage(Object.assign({ type: "cmd", cmd: cmd }, data || {})); } catch (_) {} }
 }
 function pageLog(msg) {
-  fetch("/client-log?msg=" + encodeURIComponent(msg), { method: "POST" }).catch(() => {});
+  fetch("/client-log?msg=" + encodeURIComponent(msg), authHeaders({ method: "POST" })).catch(() => {});
 }
 function setStatus(text, cls) {
   statusEl.textContent = text;
@@ -375,7 +386,7 @@ function currentVoice() {
 
 async function loadVoices() {
   try {
-    const res = await fetch("/voices");
+    const res = await fetch("/voices", { headers: authHeaders() });
     const j = await res.json();
     voicesByLang = { en: j.en || [], nl: j.nl || [] };
     voiceDefaults = { en: j.defaultEn || (j.en || [])[0] || "", nl: j.defaultNl || (j.nl || [])[0] || "" };
@@ -654,7 +665,7 @@ try {
 let engineModel = null;
 async function pollHealth() {
   try {
-    const res = await fetch("/health");
+    const res = await fetch("/health", { headers: authHeaders() });
     const h = await res.json();
     $("dot").className = h.engine && h.engine.ok ? "ok" : "warn";
     engineModel = h.llmModel || null;
@@ -719,7 +730,7 @@ function splitSentences(text) {
 
 async function fetchTts(text, voice) {
   const res = await fetch("/tts", {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ text, voice }),
   });
   if (!res.ok) {
@@ -1281,7 +1292,7 @@ function encodeFloat32(floats) {
 async function postStreamRaw(sid, floats, finish) {
   const res = await fetch(
     `/stt-stream?sid=${encodeURIComponent(sid)}&lang=${sttLang}&finish=${finish ? 1 : 0}`,
-    { method: "POST", headers: { "Content-Type": "application/octet-stream" },
+    { method: "POST", headers: authHeaders({ "Content-Type": "application/octet-stream" }),
       body: floats.length ? encodeFloat32(floats) : new ArrayBuffer(0) });
   const j = await res.json();
   if (!res.ok) throw new Error(j.error || "stt-stream HTTP " + res.status);
@@ -1326,7 +1337,7 @@ async function offlineStt(merged) {
   setStatus("transcribing...", "live");
   try {
     const res = await fetch(`/stt?lang=${sttLang}`, {
-      method: "POST", headers: { "Content-Type": "audio/wav" }, body: encodeWav16k(merged),
+      method: "POST", headers: authHeaders({ "Content-Type": "audio/wav" }), body: encodeWav16k(merged),
     });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || "stt HTTP " + res.status);
@@ -1844,6 +1855,88 @@ function hideToolChip() {
 }
 
 // =====================================================================
+//  Confirm-before-act cards (audit P4a, 2026-12-29)
+//  state.json voice.confirmActions ON (the tray Voice group toggles it):
+//  the sidecar emits {"type":"confirm","id","name","detail"} for the ACTING
+//  tools (open_app / activate_window) instead of executing them outright.
+//  The card below carries the decision back as POST /tool-confirm
+//  {id, approve}; the {"type":"confirm-resolved"} event stamps the outcome.
+//  A stream that ends with the card unanswered marks it expired (the
+//  sidecar's own 120 s timeout skips the action either way - the decision
+//  is only about NOT letting a misheard command act without a yes).
+// =====================================================================
+const confirmCards = new Map();   // id -> {el, ok, no, done}
+function onConfirmEvent(ev) {
+  try {
+    const div = document.createElement("div");
+    div.className = "msg assistant confirm-card";
+    div.dataset.cid = String(ev.id || "");
+    const who = document.createElement("div");
+    who.className = "who";
+    who.textContent = "Basalt";
+    const text = document.createElement("div");
+    text.className = "confirm-text";
+    const pretty = (ev.name === "activate_window") ? "Bring to front" : "Open";
+    text.textContent = pretty + ": " + (ev.detail || ev.name || "an app") + " - run it?";
+    const row = document.createElement("div");
+    row.style.cssText = "margin-top:6px;";
+    const bOk = document.createElement("button");
+    bOk.textContent = "Approve";
+    bOk.style.cssText = "margin-right:8px;padding:4px 14px;border-radius:8px;border:1px solid #2e7d32;background:#1b3a1b;color:#c8e6c9;cursor:pointer;font-size:12px;";
+    const bNo = document.createElement("button");
+    bNo.textContent = "Deny";
+    bNo.style.cssText = "padding:4px 14px;border-radius:8px;border:1px solid #7d3a3a;background:#3a1b1b;color:#e6c9c9;cursor:pointer;font-size:12px;";
+    row.appendChild(bOk); row.appendChild(bNo);
+    div.appendChild(who); div.appendChild(text); div.appendChild(row);
+    chatEl.appendChild(div);
+    trimChat();
+    chatEl.scrollTop = chatEl.scrollHeight;
+    scheduleDragMask();
+    const card = { el: div, ok: bOk, no: bNo, done: false };
+    confirmCards.set(String(ev.id || ""), card);
+    const answer = (approve) => {
+      if (card.done) return;
+      card.done = true;                 // one answer per card (the click stamps it)
+      bOk.disabled = true; bNo.disabled = true;
+      stampConfirmText(card, approve ? "approved" : "denied");
+      fetch("/tool-confirm", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ id: ev.id, approve: approve }),
+      }).catch(() => {});
+    };
+    bOk.addEventListener("click", () => answer(true));
+    bNo.addEventListener("click", () => answer(false));
+    window.__ovLastConfirm = String(ev.id || "");
+  } catch (_) { /* a card failure never breaks the turn */ }
+}
+function stampConfirmText(card, state) {
+  try {
+    const t = card.el.querySelector(".confirm-text");
+    if (t) t.textContent = t.textContent.replace(" - run it?", " - " + state + ".");
+  } catch (_) {}
+}
+function onConfirmResolved(ev) {
+  try {
+    const card = confirmCards.get(String(ev.id || ""));
+    if (!card || card.done) return;
+    card.done = true;
+    card.ok.disabled = true; card.no.disabled = true;
+    const st = String(ev.state || (ev.approved ? "approved" : "denied"));
+    stampConfirmText(card, st);
+  } catch (_) {}
+}
+function expirePendingConfirms() {
+  for (const card of confirmCards.values()) {
+    if (!card.done) {
+      card.done = true;
+      card.ok.disabled = true; card.no.disabled = true;
+      stampConfirmText(card, "expired (the turn ended)");
+    }
+  }
+}
+
+// =====================================================================
 //  Screenshot thumbnails (ov3): the /llm-stream {type:"screenshot"} events.
 //  The backend emits {"type":"screenshot","label":<string>,"pngBase64":<string>}
 //  at capture time during a look_at_screen tool round - zero or more per
@@ -2045,6 +2138,41 @@ window.__ovToolChipTestRun = () => {
   window.__ovToolChipTest()
     .then((r) => { window.__ovToolChipTestResult = r; })
     .catch((e) => { window.__ovToolChipTestResult = { error: String((e && e.message) || e) }; });
+  return "started";
+};
+// Audit P4a: the same poll-pattern hook for the confirm-before-act cards -
+// a {type:"confirm"} event renders the Approve/Deny card, the approve click
+// stamps it + posts the decision, {type:"confirm-resolved"} stamps an
+// unanswered card, and the end-of-turn sweep expires whatever is pending.
+window.__ovConfirmTest = async () => {
+  const out = { ok: false, steps: [] };
+  try {
+    confirmCards.clear();
+    onConfirmEvent({ id: "test-c1", name: "open_app", detail: "notepad" });
+    const c1 = confirmCards.get("test-c1");
+    out.steps.push("card rendered: " + (!!c1 && !!c1.el.parentElement));
+    if (c1) { c1.ok.click(); out.steps.push("approve stamped: " + (c1.done === true)); }
+    confirmCards.clear();
+    onConfirmEvent({ id: "test-c2", name: "activate_window", detail: "the browser" });
+    onConfirmResolved({ id: "test-c2", approved: false, state: "denied" });
+    const c2 = confirmCards.get("test-c2");
+    out.steps.push("resolved stamped: " + (!!c2 && c2.done === true));
+    confirmCards.clear();
+    onConfirmEvent({ id: "test-c3", name: "open_app", detail: "steam" });
+    expirePendingConfirms();
+    const c3 = confirmCards.get("test-c3");
+    out.steps.push("expired stamped: " + (!!c3 && c3.done === true));
+    for (const c of confirmCards.values()) { try { c.el.remove(); } catch (_) {} }
+    confirmCards.clear();
+    out.ok = out.steps.every((s) => s.endsWith(": true"));
+  } catch (e) { out.error = String((e && e.message) || e); }
+  return out;
+};
+window.__ovConfirmTestRun = () => {
+  window.__ovConfirmTestResult = null;
+  window.__ovConfirmTest()
+    .then((r) => { window.__ovConfirmTestResult = r; })
+    .catch((e) => { window.__ovConfirmTestResult = { error: String((e && e.message) || e) }; });
   return "started";
 };
 window.__ovToolChipE2EBackup = () => {
@@ -2340,6 +2468,10 @@ async function consumeAgentStream(res, gen) {
           $("engineLine").textContent = engineModel || "-";
         } else if (ev.type === "tool") {
           showToolChip(ev.name, ev.detail);
+        } else if (ev.type === "confirm") {
+          onConfirmEvent(ev);            // audit P4a: the Approve/Deny card
+        } else if (ev.type === "confirm-resolved") {
+          onConfirmResolved(ev);         // audit P4a: stamp the outcome
         } else if (ev.type === "screenshot") {
           onScreenshotEvent(ev);    // turn-local thumbnail; does NOT touch the chip or the TTS chain
         } else if (ev.type === "delta") {
@@ -2355,6 +2487,7 @@ async function consumeAgentStream(res, gen) {
           splitter.push(ev.text || "");
         } else if (ev.type === "done") {
           hideToolChip();
+          expirePendingConfirms();      // audit P4a: no card left unanswered
           if (typeof ev.text === "string" && ev.text) full = ev.text;
           splitter.flush();
           if (bubble) bubble.textContent = full;
@@ -2363,6 +2496,7 @@ async function consumeAgentStream(res, gen) {
           return { full, ms: ev.ms, firstDeltaMs: ev.firstDeltaMs };
         } else if (ev.type === "error") {
           hideToolChip();
+          expirePendingConfirms();      // audit P4a
           setStatus("engine: " + (ev.error || "stream error"), "err");
           splitter.flush();
           endSpeakStream(gen);
@@ -2374,6 +2508,7 @@ async function consumeAgentStream(res, gen) {
   splitter.flush();
   if (bubble) bubble.textContent = full;
   hideToolChip();
+  expirePendingConfirms();              // audit P4a
   endSpeakStream(gen);
   return { full };
 }
@@ -2394,7 +2529,7 @@ async function sendMessage(text) {
   let full = "";
   try {
     const res = await fetch("/llm-stream", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ text, lang: sttLang, history: history.slice(-12) }),
     });
     if (!res.ok || !res.body) {

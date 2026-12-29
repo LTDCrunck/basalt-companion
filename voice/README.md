@@ -103,7 +103,38 @@ foreach ($d in Get-ChildItem $src -Directory) {
 re-export/re-download them into `models\stt\<name>\` with the file lists
 above; `server.py` only requires the paths + `tokens.txt`.)
 
-## 5. Running + verifying
+## 5. Tool-loop guardrails (audit P4, 2026-12-29)
+
+The sidecar executes desktop actions on the assistant's tool calls. Three
+guardrails ship (all documented in `web\voice\CONTRACT.md`):
+
+- **Confirm-before-act (OFF by default).** `state.json` `voice.confirmActions`
+  (schema v7; the tray Voice group item "Confirm before desktop actions"
+  toggles it; the sidecar reads it live with a 60 s cache). When ON, the
+  ACTING tools (`open_app`, `activate_window`) emit a `{type:"confirm"}` SSE
+  event instead of executing: the overlay renders an Approve/Deny card, the
+  decision goes back as `POST /tool-confirm {id, approve}`, and a denied or
+  unanswered (120 s) action is SKIPPED and reported to the engine as not
+  executed. The read-only tools never confirm.
+- **Audit trail.** Every executed (or confirm-blocked) tool call appends one
+  `voice.tool` line to the companion's `events.jsonl` - the same
+  `{ts,seq,pid,source,event,corr,detail}` contract `modules\events.ps1`
+  writes (the sidecar is the third writer; appends are proven safe there).
+  `detail` carries name/detail/ok/ms + the confirm outcome + truncated args.
+  Best-effort: a broken audit trail never breaks a turn.
+- **Per-startup token.** The companion spawns the sidecar with a fresh
+  `--token=` (a GUID, mirrored to `voice\.voice-token`, gitignored). When
+  set, every endpoint except `GET /`, `GET /index.html` and `GET /health`
+  requires the `X-Basalt-Voice-Token` header; the page receives the token
+  through the sidecar's HTML injection (`window.__BASALT_VOICE_TOKEN__`)
+  and attaches it to every fetch. A sidecar spawned WITHOUT a token (the
+  harnesses do) enforces nothing - backward compatible by design.
+  Threat model: a loopback guard against stray/cross-origin requests (a
+  custom header forces a CORS preflight the sidecar never answers) - NOT
+  secrecy from local users (the token rides the process command line + the
+  token file).
+
+## 6. Running + verifying
 
 - The companion spawns the sidecar hidden (tray "Voice companion" /
   `start-voice-companion.cmd`); stdout is captured to `voice\voice-service.log`

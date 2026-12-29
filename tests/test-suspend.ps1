@@ -143,7 +143,7 @@ function Reset-SuspendState {
 
 # ============================================================================
 Write-Host ''
-Write-Host 'Section A: state schema v5 -> v6 (fixture copies)'
+Write-Host 'Section A: state schema v5 -> v7 (fixture copies)'
 # A1: a v5 file (no suspend) migrates with the block defaults
 @{ mode = 'basalt'; modeSince = $null; schemaVersion = 5
    strataProfile = 'balanced-256k'; basaltAliasHolder = ''; lastActiveModel = ''; alertNtfyTopic = ''
@@ -157,7 +157,8 @@ Write-Host 'Section A: state schema v5 -> v6 (fixture copies)'
    voice = [PSCustomObject]@{ hotkey = [PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' } } } |
     ConvertTo-Json -Depth 6 | Set-Content -Path $StateFile
 $stV5 = Load-State
-Check ($stV5.schemaVersion -eq 6) 'a v5 file migrates to schemaVersion 6'
+Check ($stV5.schemaVersion -eq 7) 'a v5 file migrates to schemaVersion 7'
+Check ($stV5.voice.PSObject.Properties['confirmActions'] -and $stV5.voice.confirmActions -eq $false) 'the migration adds voice.confirmActions to an existing voice block (v7, audit P4)'
 Check ($null -ne $stV5.suspend -and $stV5.suspend.active -eq $false -and [string]$stV5.suspend.mode -eq '' -and
        $stV5.suspend.engineWasUp -eq $false -and $stV5.suspend.voiceWasUp -eq $false -and
        $stV5.suspend.overlayWasVisible -eq $false -and $stV5.suspend.intentionalWas -eq $false -and
@@ -171,6 +172,7 @@ Check ($partial.suspend.active -eq $true -and [string]$partial.suspend.mode -eq 
 Check ($partial.suspend.engineWasUp -eq $false -and $partial.suspend.voiceWasUp -eq $false -and
        $partial.suspend.overlayWasVisible -eq $false -and $partial.suspend.intentionalWas -eq $false -and
        $null -eq $partial.suspend.at -and $null -eq $partial.suspend.reclaimedGiB) 'the missing nested keys complete with defaults'
+Check ($partial.voice.PSObject.Properties['confirmActions'] -and $partial.voice.confirmActions -eq $false) 'a state without a voice block gains one with confirmActions (v7)'
 Check ((@(Test-StateSchema $partial)).Count -eq 0) 'the completed partial state passes schema validation'
 # A3: wrong types are rejected (the .bad + reseed path)
 $sBad = [PSCustomObject]@{ mode = 'basalt'; suspend = [PSCustomObject]@{
@@ -184,13 +186,15 @@ Check (($iss | Where-Object { $_ -match 'suspend\.engineWasUp' }).Count -ge 1) '
 Check (($iss | Where-Object { $_ -match 'suspend\.reclaimedGiB' }).Count -ge 1) 'suspend.reclaimedGiB as a string is rejected'
 $sBadObj = [PSCustomObject]@{ mode = 'basalt'; suspend = 'not-an-object' }
 Check ((@(Test-StateSchema $sBadObj) | Where-Object { $_ -match '^suspend must be' }).Count -ge 1) 'suspend as a string is rejected'
+$sBadCf = [PSCustomObject]@{ mode = 'basalt'; voice = [PSCustomObject]@{ confirmActions = 'yes' } }
+Check ((@(Test-StateSchema $sBadCf) | Where-Object { $_ -match 'voice\.confirmActions' }).Count -ge 1) 'voice.confirmActions as a string is rejected (v7)'
 # the DateTime (the PS7 ConvertFrom-Json ISO-8601 lesson) is ACCEPTED
 $sOkDt = [PSCustomObject]@{ mode = 'basalt'; suspend = [PSCustomObject]@{ active = $true; at = [datetime]'2026-12-29 03:00:00'; reclaimedGiB = 15.2 } }
 Check ((@(Test-StateSchema $sOkDt)).Count -eq 0) 'a DateTime in suspend.at passes (the stoppedAtUser lesson)'
 # A4: the corrupt-file reseed carries the block
 '{"mode": 42}' | Set-Content -Path $StateFile -NoNewline
 $stReseed = Load-State
-Check ($stReseed.schemaVersion -eq 6 -and $null -ne $stReseed.suspend -and $stReseed.suspend.active -eq $false) 'the reseed carries the suspend block (v6)'
+Check ($stReseed.schemaVersion -eq 7 -and $null -ne $stReseed.suspend -and $stReseed.suspend.active -eq $false) 'the reseed carries schemaVersion 7 + the suspend block (v6 feature)'
 
 # ============================================================================
 Write-Host ''

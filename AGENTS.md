@@ -24,12 +24,28 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        state and functions stay shared exactly as in the old
                        monolith. Load order matters - a few modules run top-level
                        statements at load time:
+  paths.ps1            the ONE machine-path config source (audit P1, 2026-12-29):
+                       companion.config.json + BASALT_* env overrides ->
+                       $PSScriptRoot-relative defaults. Dot-sourced FIRST in the
+                       entry script; Initialize-CompanionPaths projects
+                       $CompanionDir/$BasaltDir/$PwshExe/$Gateway*/$StrataLaunchDir/
+                       $HoEngineLog/$CrashReportDir/$EngineCacheRoot/$TtsSetupExe/
+                       ... into scope. ONE load-time side effect:
+                       $script:CompanionPathDefaults (the only place the
+                       historical literals live). The standalone runners
+                       (handoff/watchdog/doctor/register-watchdog) and the
+                       guarded mirrors (gateway/ops/tray/crash-report) read the
+                       same source; pre-set $script: variables still win (the
+                       harness stub seam). The .vbs/.cmd launchers self-locate
+                       from their own folder instead.
   logging.ps1          CLog/Log-Throttled + startup log line + >5 MB rotation
                        (companion.log.1/.2/.3) (29)
   state.ps1            palette (fidelity-refined, additive chip/border keys), atomic
                        state.json load/save (.bad copies on corrupt, pruned to 3),
-                       schema versioning (M4: schemaVersion=4 - Migrate-State +
-                       Test-StateSchema; v4 adds engine.lastRemindAt 2026-12-19;
+                       schema versioning (M4: schema versioning - Migrate-State +
+                       Test-StateSchema; currently v7 - v4 adds engine.lastRemindAt,
+                       v5 the notifications+voice blocks, v6 the suspend block,
+                       v7 voice.confirmActions (2026-12-29, audit P4);
                        JSON that parses but breaks the schema
                        routes through .bad + reseed) + daily snapshots
                        (state.json.daily-<yyyyMMdd>, 7 kept), all $script: runtime
@@ -54,7 +70,13 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        health.transition/health.burst, model.switch, disk.guard,
                        config.reject and the Wave A gateway events (gateway.down/
                        up, tailnet.ip-changed, gateway.restart*) are recorded too
-  gateway.ps1          tailnet/gateway awareness (Wave A G1+G6, 2026-12-14): the
+                        voice.start/stop/up/down + voice.overlay ride it as well;
+                        audit P4 (2026-12-29) adds TWO more: the voice sidecar
+                        appends voice.tool lines DIRECTLY (voice\server.py
+                        write_voice_event - the third writer of the file, same
+                        contract incl. the rotation chain; best-effort), and the
+                        tray's confirm toggle records voice.confirm.
+   gateway.ps1          tailnet/gateway awareness (Wave A G1+G6, 2026-12-14): the
                        composite remote-access verdict. Get-GatewayStatus([bool]
                        $backendOk) folds caddy-up (a listener on the Caddyfile's
                        bind port - parsed LIVE, the repo owns the config), bind
@@ -484,13 +506,20 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                        verify-* + test-suspend, 2026-12-29; windows-latest).
                        DORMANT until the repo gets a GitHub remote; until then
                        run them by hand (commands in the file)
-start-hidden.vbs       hidden start: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File
+start-hidden.vbs       hidden start: self-locating (audit P1) - runs THIS file's
+                       folder\basalt-companion.ps1 via pwsh.exe (PATH); no absolute path is baked in
+companion.config.json  the ONE machine-path config source (audit P1, 2026-12-29):
+                       basaltDir/pwshExe/gatewayRepoDir/gatewayDir/tailscaleExe/
+                       crashReportDir/strataHome/engineCacheRoot/openCodeJson/
+                       ttsSetupExe (empty = auto-derived; BASALT_* env overrides
+                       win). On another machine this is the only file to edit -
+                       resolved by modules\paths.ps1
 state.json             committed state: schemaVersion, mode, modeSince, engine
                        installed/latest/notified, pack SHAs (local/published/
                        notified), strataProfile, basaltAliasHolder,
                        lastActiveModel, alertNtfyTopic, dashboardGeom,
-                       costCompare, notifications, voice, suspend
-                       (schema v6, 2026-12-29; plus .bad-*/daily-* runtime copies, gitignored)
+                       costCompare, notifications, voice (hotkey + confirmActions),
+                       (schema v7, 2026-12-29; plus .bad-*/daily-* runtime copies, gitignored)
 companion.log          companion's own log (append-only)
 handoff.log            handoff runner progress log
 handoff-result.json    handoff outcome — the truth (see pitfalls)

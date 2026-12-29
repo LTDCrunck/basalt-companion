@@ -214,23 +214,24 @@ $stV1 = Load-State
 # the phase-1 baseline run: 73/75). Future bumps must update these pins.
 # 2026-12-28 (quickwins W1): v4 -> v5 (the notifications + voice blocks) - the
 # pins follow again. 2026-12-29: v5 -> v6 (the suspend block) - they follow
-# once more.
-Check ($stV1.schemaVersion -eq 6) 'v1 file (no schemaVersion) migrates to schemaVersion 6'
+# once more. 2026-12-29 (audit P4): v6 -> v7 (voice.confirmActions) - they
+# follow once more.
+Check ($stV1.schemaVersion -eq 7) 'v1 file (no schemaVersion) migrates to schemaVersion 7'
 Check ($stV1.mode -eq 'basalt' -and $stV1.strataProfile -eq 'iq3_s-256k') 'migration preserves existing values'
 Check ((Test-StateSchema $stV1).Count -eq 0) 'migrated v1 state passes schema validation'
-# v4 -> v6 (2026-12-28/29): a v4 file gains the notifications + voice + suspend
+# v4 -> v7 (2026-12-28/29): a v4 file gains the notifications + voice + suspend
 # blocks with defaults (test-notify-policy.ps1 + test-suspend.ps1 pin the full
 # contracts; these are the section-(v) pins)
 @{ mode = 'basalt'; modeSince = $null; schemaVersion = 4; strataProfile = 'balanced-256k'; basaltAliasHolder = ''; lastActiveModel = ''; alertNtfyTopic = '' } |
     ConvertTo-Json -Depth 4 | Set-Content -Path $StateFile
 $stV4 = Load-State
-Check ($stV4.schemaVersion -eq 6 -and $null -ne $stV4.notifications -and $stV4.notifications.gateMinHoldSec -eq 30 -and $stV4.voice.hotkey.vk -eq 112 -and $null -ne $stV4.suspend) 'a v4 file migrates to v6 carrying the notifications + voice + suspend blocks'
+Check ($stV4.schemaVersion -eq 7 -and $null -ne $stV4.notifications -and $stV4.notifications.gateMinHoldSec -eq 30 -and $stV4.voice.hotkey.vk -eq 112 -and $null -ne $stV4.suspend -and $stV4.voice.confirmActions -eq $false) 'a v4 file migrates to v7 carrying the notifications + voice + suspend blocks + the confirm knob'
 Check ((Test-StateSchema $stV4).Count -eq 0) 'the migrated v4 state passes schema validation'
 # (b) structurally valid but schema-invalid JSON -> .bad copy + reseed (same path as corrupt)
 '{"mode": 42, "engine": "not-an-object"}' | Set-Content -Path $StateFile -NoNewline
 $stBad = Load-State
 Check ($stBad.mode -eq 'basalt') 'schema-invalid state (mode=42) reseeds with mode=basalt'
-Check ($stBad.schemaVersion -eq 6) 'reseed carries schemaVersion 6'
+Check ($stBad.schemaVersion -eq 7) 'reseed carries schemaVersion 7'
 $badV = @(Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue)
 Check (($badV | Where-Object { (Get-Content $_.FullName -Raw) -match '"mode": 42' }).Count -ge 1) 'the schema-invalid content was kept as a .bad copy'
 # (c) Save-State keeps ONE daily snapshot per day (state.json.daily-<yyyyMMdd>), 7 newest kept

@@ -52,7 +52,11 @@ $Col = @{
 # switch (modules\suspend.ps1): it records WHAT was running at suspend time
 # (the backend mode, the voice sidecar, the overlay) so "resume" restores the
 # last state exactly, + the reclaim accounting (reclaimedGiB).
-$script:StateSchemaVersion = 6
+# v7 (2026-12-29, audit P4): voice.confirmActions - the confirm-before-act
+# knob for the voice desktop tools (open_app / activate_window). The sidecar
+# reads it live from state.json (60 s cache); OFF by default (the owner
+# opts in via the tray Voice group).
+$script:StateSchemaVersion = 7
 
 function Set-StateField($st, [string]$name, $value) {
     # Assign-or-add (Add-Member -Force). Named Set-StateField to stay distinct from
@@ -172,6 +176,19 @@ function Migrate-State($st) {
         if (-not $sp.PSObject.Properties['overlayWasVisible']) { Set-StateField $sp 'overlayWasVisible' $false }
         if (-not $sp.PSObject.Properties['intentionalWas'])    { Set-StateField $sp 'intentionalWas'    $false }
         if (-not $sp.PSObject.Properties['reclaimedGiB'])      { Set-StateField $sp 'reclaimedGiB'      $null }
+    }
+    # v6 -> v7 (2026-12-29, audit P4): voice.confirmActions - the confirm-
+    # before-act knob for the voice desktop tools (open_app / activate_window).
+    # Partial-block completion (the v3->v4 engine.lastRemindAt pattern): a
+    # voice block that exists but lost the key is completed, never rejected.
+    if (-not $st.PSObject.Properties['voice']) {
+        Set-StateField $st 'voice' ([PSCustomObject]@{
+            hotkey         = [PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' }
+            confirmActions = $false
+        })
+    }
+    if ($st.PSObject.Properties['voice'] -and $st.voice -and -not $st.voice.PSObject.Properties['confirmActions']) {
+        Set-StateField $st.voice 'confirmActions' $false
     }
     # v1 -> v2 (M4): the explicit schema marker. Missing or unparseable values migrate
     # up; future shape changes add a branch here + bump $script:StateSchemaVersion.
@@ -309,6 +326,13 @@ function Test-StateSchema($st) {
                 }
             }
         }
+        # v7 (2026-12-29, audit P4): voice.confirmActions - lenient about
+        # absence (older files migrate), strict about the type the sidecar
+        # and the tray toggle dereference (a bool or null; garbage routes
+        # through the .bad + reseed path like every schema break).
+        if ($st.voice.PSObject.Properties['confirmActions'] -and $null -ne $st.voice.confirmActions -and $st.voice.confirmActions -isnot [bool]) {
+            $issues.Add('voice.confirmActions must be a bool or null')
+        }
     }
     # v6 (2026-12-29): the suspend block - lenient about absence (older files
     # migrate), strict about the types modules\suspend.ps1 dereferences. The
@@ -399,7 +423,7 @@ function Load-State {
             stoppedAtUser    = $null
             scheduledStart   = $null
         }
-        voice = [PSCustomObject]@{ hotkey = [PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' } }
+        voice = [PSCustomObject]@{ hotkey = [PSCustomObject]@{ enabled = $true; vk = 112; modifiers = 'Ctrl' }; confirmActions = $false }
         # v6 (2026-12-29): the suspend block - the defaults mirror the
         # Migrate-State branch above (the reseed is already current-schema,
         # so it carries it too).

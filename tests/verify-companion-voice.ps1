@@ -151,7 +151,7 @@ Check ($voMod -match 'Attach-VoiceOvGeomGuard') 'host guards the geometry record
 # ov3 (2026-12-15): the vision contract - the page maps the four vision tools,
 # consumes the {type:"screenshot"} event, and carries the test hooks; the
 # contract documents the new tool set + event + the vision pipeline.
-Check ($voIdx -match 'PAGE_VERSION = "ov3"') 'page is ov3 (PAGE_VERSION bumped)'
+Check ($voIdx -match 'PAGE_VERSION = "ov4"') 'page is ov4 (PAGE_VERSION bumped - audit P4 confirm cards + token)'
 Check ($voIdx -match '"look_at_screen"') 'page maps look_at_screen'
 Check ($voIdx -match '"list_windows"') 'page maps list_windows'
 Check ($voIdx -match '"activate_window"') 'page maps activate_window'
@@ -222,6 +222,32 @@ Check ($voContract -match 'Quick-prompt macros') 'CONTRACT documents the quick-p
 Check ($voContract -match 'basalt\.voice\.macros') 'CONTRACT documents the macros localStorage key'
 Check ($voContract -match 'showMacros') 'CONTRACT documents the showMacros cmd'
 Check ($voContract -match 'WM_HOTKEY fires on the key DOWN only') 'CONTRACT documents the WM_HOTKEY-down-only finding'
+
+# Audit P4 (2026-12-29): the voice tool-loop guardrails - the confirm cards
+# (page + sidecar + contract), the events.jsonl audit trail and the
+# per-startup token header, on BOTH sides of the contract.
+Check ($voIdx -match 'VOICE_TOKEN') 'page reads the injected voice token (P4c)'
+Check ($voIdx -match 'function authHeaders') 'page has the token-header helper (P4c)'
+Check ($voIdx -match 'ev\.type === "confirm"') 'page consumes the {type:"confirm"} event (P4a)'
+Check ($voIdx -match 'ev\.type === "confirm-resolved"') 'page consumes {type:"confirm-resolved"} (P4a)'
+Check ($voIdx -match '"/tool-confirm"') 'page posts the decision to /tool-confirm (P4a)'
+Check ($voIdx -match '__ovConfirmTestRun') 'page has the confirm-card test hook (P4a)'
+Check ($srvSrc -match 'CONFIRM_TOOLS') 'server.py gates the acting tools behind confirm mode (P4a)'
+Check ($srvSrc -match '/tool-confirm') 'server.py answers POST /tool-confirm (P4a)'
+Check ($srvSrc -match 'confirm_actions_enabled') 'server.py reads the state.json confirm knob (P4a)'
+Check ($srvSrc -match 'write_voice_event') 'server.py writes the events.jsonl audit trail (P4b)'
+Check ($srvSrc -match 'voice\.tool') 'server.py audits every tool call as voice.tool (P4b)'
+Check ($srvSrc -match 'X-Basalt-Voice-Token') 'server.py enforces the token header (P4c)'
+Check ($srvSrc -match '__BASALT_VOICE_TOKEN__') 'server.py injects the token into the served page (P4c)'
+Check ($voContract -match 'tool-confirm') 'CONTRACT documents /tool-confirm'
+Check ($voContract -match 'X-Basalt-Voice-Token') 'CONTRACT documents the token header'
+Check ($voContract -match 'confirmActions') 'CONTRACT documents the confirm knob'
+Check ($voContract -match 'voice\.tool') 'CONTRACT documents the voice.tool audit event'
+$vsSvc = Get-Content "$Repo\modules\voice-service.ps1" -Raw
+Check ($vsSvc -match 'BASALT|voiceToken') 'voice-service spawns the sidecar with a per-startup token (P4c)'
+Check ($vsSvc -match '\.voice-token') 'voice-service mirrors the token to voice\.voice-token (P4c)'
+$gi2 = Get-Content "$Repo\.gitignore" -Raw
+Check ($gi2 -match 'voice/\.voice-token') '.gitignore covers the voice token file'
 
 # ------------------------------------------------- B: sidecar contract (live)
 Write-Host 'B: sidecar contract (attach-or-spawn on 8378)'

@@ -17,6 +17,7 @@ Prints one JSON result object on the last line; exit 0 = all present checks
 passed. The playroom's test_stream.py / test_talk_stream.py are the pattern.
 """
 import json
+import os
 import sys
 import time
 import urllib.parse
@@ -26,6 +27,25 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8378
 BASE = f"http://127.0.0.1:{PORT}"
+
+
+def _voice_token():
+    # Audit P4c: when the sidecar runs with a per-startup token, every
+    # request except /health needs the X-Basalt-Voice-Token header. Read it
+    # from the environment or the sidecar's token file (voice\.voice-token,
+    # written at spawn by modules\voice-service.ps1).
+    tok = os.environ.get("BASALT_VOICE_TOKEN")
+    if tok:
+        return tok.strip() or None
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               ".voice-token"), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except Exception:
+        return None
+
+
+TOKEN = _voice_token()
 TEST_TEXT = "The quick brown fox jumps over the lazy dog near the river bank."
 EXPECTED_WORDS = ["quick", "brown", "fox", "jumps", "lazy", "dog"]
 result = {"ok": True, "checks": {}, "errors": []}
@@ -37,13 +57,18 @@ def fail(name, msg):
 
 
 def get(path, timeout=30):
-    with urllib.request.urlopen(BASE + path, timeout=timeout) as r:
+    headers = {"X-Basalt-Voice-Token": TOKEN} if TOKEN else {}
+    req = urllib.request.Request(BASE + path, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
 
 def post(path, data, headers=None, timeout=180):
+    h = dict(headers or {})
+    if TOKEN:
+        h["X-Basalt-Voice-Token"] = TOKEN
     req = urllib.request.Request(BASE + path, data=data, method="POST",
-                                 headers=headers or {})
+                                 headers=h)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read(), r.headers.get_content_type()
 
@@ -128,11 +153,14 @@ try:
         result["checks"]["llm"] = {"skipped": "engine down on 8081"}
     else:
         t0 = time.time()
+        _llm_headers = {"Content-Type": "application/json"}
+        if TOKEN:
+            _llm_headers["X-Basalt-Voice-Token"] = TOKEN
         req = urllib.request.Request(
             BASE + "/llm-stream",
             data=json.dumps({"text": "Reply with exactly this sentence and nothing else: stream test ok.",
                              "lang": "en", "history": []}).encode(),
-            method="POST", headers={"Content-Type": "application/json"})
+            method="POST", headers=_llm_headers)
         first_delta = None
         full = ""
         n_deltas = 0

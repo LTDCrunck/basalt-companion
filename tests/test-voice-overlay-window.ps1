@@ -546,6 +546,27 @@ public class W32VoiceScreen {
         Probe-Check $false 'tool-chip-parser' "the simulated-SSE test did not complete ($($chipTest | ConvertTo-Json -Compress -Depth 4))"
     }
 
+    # (1a) DETERMINISTIC (audit P4a): the confirm-before-act cards - a
+    #      {type:"confirm"} event renders the Approve/Deny card in the
+    #      transcript, the approve click stamps it (the /tool-confirm POST
+    #      404s silently: no pending server leg in the probe), a
+    #      {type:"confirm-resolved"} event stamps an unanswered card, and
+    #      the end-of-turn sweep expires whatever is still pending.
+    $cfTest = $null
+    [void](Invoke-VoiceOvScript 'window.__ovConfirmTestRun ? window.__ovConfirmTestRun() : "missing"' 10)
+    $dlCf = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $dlCf -and -not $cfTest) {
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+        Start-Sleep -Milliseconds 150
+        $cfr = Invoke-VoiceOvScript 'window.__ovConfirmTestResult ? JSON.stringify(window.__ovConfirmTestResult) : null' 6
+        if ($cfr) { try { $cfTest = $cfr | ConvertFrom-Json } catch { $cfTest = $null } }
+    }
+    if ($cfTest -and $cfTest.ok) {
+        Probe-Check $true 'confirm-cards' "steps=$($cfTest.steps -join ' | ')"
+    } else {
+        Probe-Check $false 'confirm-cards' "the confirm-card test did not complete ($($cfTest | ConvertTo-Json -Compress -Depth 4))"
+    }
+
     # (1b) DETERMINISTIC (ov3): the {type:"screenshot"} contract through the
     #      page's REAL parser: 4 screenshot events in ONE turn -> 4 thumbnails
     #      render (turn-local, NOT persisted in localStorage - the caption

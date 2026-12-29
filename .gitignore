@@ -21,6 +21,9 @@ events.jsonl*
 models/
 voice/_tts-cache/
 voice/voice-service.log*
+# audit P4c (2026-12-29): the per-startup voice sidecar token (written by
+# modules\voice-service.ps1 at every spawn; loopback clients read it)
+voice/.voice-token
 # OpenChamber agent workspace (screenshots etc. - tool artifacts, not repo content)
 .openchamber/
 # pre-change backups (.bak-<date> convention, e.g. the 2026-12-19 resource-gate build)

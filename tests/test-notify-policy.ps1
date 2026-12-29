@@ -399,7 +399,7 @@ Check ($script:ToastCalls -eq 1 -and ($script:ToastTitles -join ',') -eq 'Basalt
 
 # ============================================================================
 Write-Host ''
-Write-Host 'Section E: state schema v4 -> v6 (fixture copies)'
+Write-Host 'Section E: state schema v4 -> v7 (fixture copies)'
 # E1: a v4 file (no notifications/voice) migrates with defaults
 @{ mode = 'basalt'; modeSince = $null; schemaVersion = 4
    strataProfile = 'balanced-256k'; basaltAliasHolder = ''; lastActiveModel = ''; alertNtfyTopic = ''
@@ -408,11 +408,12 @@ Write-Host 'Section E: state schema v4 -> v6 (fixture copies)'
    engine = [PSCustomObject]@{ installed = $null; latest = $null; notified = $null; url = $null; lastRemindAt = $null } } |
     ConvertTo-Json -Depth 6 | Set-Content -Path $StateFile
 $stV4 = Load-State
-Check ($stV4.schemaVersion -eq 6) 'a v4 file migrates to schemaVersion 6'
+Check ($stV4.schemaVersion -eq 7) 'a v4 file migrates to schemaVersion 7'
 Check ($null -ne $stV4.notifications -and $stV4.notifications.gateMinHoldSec -eq 30 -and $stV4.notifications.gateCooldownMin -eq 10 -and $stV4.notifications.stopAwareAlerts -eq $true) 'the migration adds the notifications block with defaults'
 Check ($stV4.notifications.quietHours.enabled -eq $false -and $stV4.notifications.quietHours.start -eq '22:00' -and $stV4.notifications.quietHours.end -eq '08:00') 'the migration adds quietHours with defaults'
 Check ($null -eq $stV4.notifications.stoppedAtUser -and $null -eq $stV4.notifications.scheduledStart) 'stoppedAtUser/scheduledStart reseed as null'
 Check ($stV4.voice.hotkey.enabled -eq $true -and $stV4.voice.hotkey.vk -eq 112 -and $stV4.voice.hotkey.modifiers -eq 'Ctrl') 'the migration adds voice.hotkey (vk 112 = 0x70 = F1, Ctrl)'
+Check ($stV4.voice.PSObject.Properties['confirmActions'] -and $stV4.voice.confirmActions -eq $false) 'the migration adds voice.confirmActions (v7, audit P4 - OFF by default)'
 Check ($null -ne $stV4.suspend -and $stV4.suspend.active -eq $false -and $stV4.suspend.engineWasUp -eq $false -and $null -eq $stV4.suspend.reclaimedGiB) 'the migration adds the suspend block with defaults (v6, 2026-12-29)'
 Check ((@(Test-StateSchema $stV4)).Count -eq 0) 'the migrated v4 state passes schema validation'
 Check ($stV4.mode -eq 'basalt' -and $stV4.strataProfile -eq 'balanced-256k') 'the migration preserves existing values'
@@ -424,6 +425,7 @@ Migrate-State $partial
 Check ($partial.notifications.gateMinHoldSec -eq 45) 'a partial block keeps its present value'
 Check ($partial.notifications.gateCooldownMin -eq 10 -and $partial.notifications.stopAwareAlerts -eq $true -and $partial.notifications.quietHours.start -eq '22:00') 'the missing nested keys complete with defaults'
 Check ($partial.voice.hotkey.vk -eq 112 -and $partial.voice.hotkey.modifiers -eq 'Ctrl') 'the partial voice block completes'
+Check ($partial.voice.PSObject.Properties['confirmActions'] -and $partial.voice.confirmActions -eq $false) 'the partial voice block completes with confirmActions (v7)'
 Check ((@(Test-StateSchema $partial)).Count -eq 0) 'the completed partial state passes schema validation'
 # E3: wrong types are rejected (the .bad + reseed path)
 $sBad1 = [PSCustomObject]@{ mode = 'basalt'; notifications = [PSCustomObject]@{ quietHours = [PSCustomObject]@{ enabled = 'yes' } } }
@@ -434,6 +436,8 @@ $sBad3 = [PSCustomObject]@{ mode = 'basalt'; notifications = [PSCustomObject]@{ 
 Check ((@(Test-StateSchema $sBad3) | Where-Object { $_ -match 'gateMinHoldSec' }).Count -ge 1) 'gateMinHoldSec as a string is rejected'
 $sBad4 = [PSCustomObject]@{ mode = 'basalt'; voice = [PSCustomObject]@{ hotkey = [PSCustomObject]@{ vk = 'F1' } } }
 Check ((@(Test-StateSchema $sBad4) | Where-Object { $_ -match 'voice\.hotkey\.vk' }).Count -ge 1) 'voice.hotkey.vk as a string is rejected'
+$sBad7 = [PSCustomObject]@{ mode = 'basalt'; voice = [PSCustomObject]@{ confirmActions = 'yes' } }
+Check ((@(Test-StateSchema $sBad7) | Where-Object { $_ -match 'voice\.confirmActions' }).Count -ge 1) 'voice.confirmActions as a string is rejected (v7)'
 $sBad5 = [PSCustomObject]@{ mode = 'basalt'; notifications = [PSCustomObject]@{ stoppedAtUser = 42; scheduledStart = 42 } }
 Check ((@(Test-StateSchema $sBad5)).Count -ge 2) 'stoppedAtUser/scheduledStart as numbers are rejected'
 $sBad6 = [PSCustomObject]@{ mode = 'basalt'; notifications = [PSCustomObject]@{ scheduledStart = [PSCustomObject]@{ date = 42; time = '07:00' } } }
@@ -444,7 +448,7 @@ Check ((@(Test-StateSchema $sOkDt)).Count -eq 0) 'a DateTime in stoppedAtUser/sc
 # E4: the corrupt-file reseed carries the current blocks
 '{"mode": 42}' | Set-Content -Path $StateFile -NoNewline
 $stReseed = Load-State
-Check ($stReseed.schemaVersion -eq 6 -and $null -ne $stReseed.notifications -and $null -ne $stReseed.voice -and $null -ne $stReseed.suspend) 'the reseed carries schemaVersion 6 + the notifications/voice/suspend blocks'
+Check ($stReseed.schemaVersion -eq 7 -and $null -ne $stReseed.notifications -and $null -ne $stReseed.voice -and $null -ne $stReseed.suspend -and $stReseed.voice.confirmActions -eq $false) 'the reseed carries schemaVersion 7 + the notifications/voice/suspend blocks + the confirm knob'
 Check ((Get-ChildItem "$StateFile.bad-*" -ErrorAction SilentlyContinue).Count -ge 1) 'the schema-invalid content was kept as a .bad copy'
 # E5: the policy bridge - Get-NotifyPolicy over the migrated state
 $polMig = Get-NotifyPolicy $stReseed

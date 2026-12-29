@@ -1012,6 +1012,22 @@ function Get-VoicePttKnob {
     return @{ enabled = $enabled; vk = $vk; modifiers = ($modLabels -join '+'); modFlags = $modFlags; label = $label }
 }
 
+function Get-VoiceConfirmKnob {
+    # Audit P4 (2026-12-29): the state.json voice.confirmActions knob (schema
+    # v7) - confirm-before-act for the voice desktop tools (open_app /
+    # activate_window). The sidecar reads the SAME knob live from state.json
+    # (60 s cache); this reader serves the tray projection/toggle. The
+    # settings-normalization pattern (like Get-VoicePttKnob): absent/invalid
+    # = $false - OFF by default, the owner opts in.
+    try {
+        if ($script:state -and $script:state.PSObject.Properties['voice'] -and $script:state.voice -and
+            $script:state.voice.PSObject.Properties['confirmActions']) {
+            return [bool]$script:state.voice.confirmActions
+        }
+    } catch { }
+    return $false
+}
+
 function Register-VoicePttHotkey([string]$trigger) {
     # (Re-)register the global hotkey per the knob. A DISABLED knob unregisters
     # and registers nothing (the acceptance criterion). The owner: a HIDDEN
@@ -1526,6 +1542,31 @@ function Rebuild-Menu {
     })
     $gVoice.DropDownItems.Add($script:miVoiceMacros) | Out-Null
 
+    # Audit P4a (2026-12-29): confirm-before-act for the voice desktop tools -
+    # the checkable voice.confirmActions toggle (schema v7). The sidecar reads
+    # the knob live from state.json (60 s cache): ON = open_app / activate_window
+    # show an Approve/Deny card on the overlay before they run. OFF by default.
+    $script:miVoiceConfirm = New-Object System.Windows.Forms.ToolStripMenuItem('Confirm before desktop actions')
+    $script:miVoiceConfirm.Add_Click({
+        try {
+            $on = -not (Get-VoiceConfirmKnob)
+            if (-not $script:state.PSObject.Properties['voice']) {
+                Set-StateField $script:state 'voice' ([PSCustomObject]@{ confirmActions = $on })
+            } else {
+                Set-StateField $script:state.voice 'confirmActions' $on
+            }
+            Save-State
+            Write-Event 'ui' 'voice.confirm' @{ enabled = $on; trigger = 'tray' } ''
+            if ($script:miVoiceConfirm) { $script:miVoiceConfirm.Checked = $on }
+            Toast 'Companion' $(if ($on) {
+                'Desktop actions (open app / bring a window to front) will ask for your confirmation on the voice overlay before they run.'
+            } else {
+                'Desktop actions run without confirmation again.'
+            }) 'Info'
+        } catch { Toast 'Companion' "Could not toggle the confirm knob: $($_.Exception.Message)" 'Error' }
+    })
+    $gVoice.DropDownItems.Add($script:miVoiceConfirm) | Out-Null
+
     # ---- Remote access: everything gateway (Wave A + Wave B) ----
     $gRemote = Add-MenuGroup 'Remote access' 'Gateway verdict, restart, on/off, token rotation'
 
@@ -1847,6 +1888,20 @@ function Update-MenuLabels {
                 $script:miSuspend.ToolTipText = 'Stop the engine + the voice sidecar and reclaim their RAM/VRAM. The companion keeps running; resume restores the last state.'
             }
         } catch { Log-Throttled 'suspend menu item' $_.Exception.Message }
+    }
+    # Audit P4a (2026-12-29): the confirm-before-act toggle projects the knob
+    # (checked state + tooltip). Null-tolerant like every other projection: a
+    # harness tree without the knob degrades to unchecked, never throws.
+    if ($script:miVoiceConfirm) {
+        try {
+            $cfOn = Get-VoiceConfirmKnob
+            $script:miVoiceConfirm.Checked = $cfOn
+            $script:miVoiceConfirm.ToolTipText = $(if ($cfOn) {
+                'ON - open_app / activate_window wait for your Approve/Deny on the voice overlay (state: voice.confirmActions). Click to turn off.'
+            } else {
+                'OFF - desktop actions run immediately. Click to require confirmation on the overlay first.'
+            })
+        } catch { Log-Throttled 'confirm menu item' $_.Exception.Message }
     }
     foreach ($it in @($script:miStart, $script:miRestart, $script:miStop, $script:miSuspend)) { if ($it) { $it.Enabled = -not $script:op } }
 }
