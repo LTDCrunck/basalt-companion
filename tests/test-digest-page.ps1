@@ -28,7 +28,13 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 # CI-portable: prefer this script's own repo root; fall back to the fixed path.
-$Repo = if (Test-Path (Join-Path $PSScriptRoot 'modules\worker.ps1')) { $PSScriptRoot } else { 'C:\Basalt\companion' }
+$Repo = $PSScriptRoot
+if (-not (Test-Path (Join-Path $Repo 'modules\worker.ps1'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'modules\worker.ps1'))) { $Repo = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\modules\worker.ps1') { $Repo = 'C:\Basalt\companion' }
+}
 $LibDir = Join-Path $Repo 'lib\webview2'
 if (($env:PATH -split ';') -notcontains $LibDir) { $env:PATH = "$LibDir;$env:PATH" }
 Add-Type -Path (Join-Path $LibDir 'Microsoft.Web.WebView2.Core.dll')

@@ -1,9 +1,16 @@
 # test-webview2-probe.ps1 - headless verification of the vendored Microsoft.Web.WebView2 SDK
-# Run with:  pwsh -NoProfile -STA -File C:\Basalt\companion\test-webview2-probe.ps1
+# Run with:  pwsh -NoProfile -STA -File C:\Basalt\companion\tests\test-webview2-probe.ps1
 # Exit code 0 only when every check passes.
 $ErrorActionPreference = 'Stop'
 
-$libDir       = 'C:\Basalt\companion\lib\webview2'
+$libBase       = $PSScriptRoot
+if (-not (Test-Path (Join-Path $libBase 'lib\webview2'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'lib\webview2'))) { $libBase = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\lib\webview2') { $libBase = 'C:\Basalt\companion' }
+}
+$libDir       = Join-Path $libBase 'lib\webview2'
 $nugetVersion = '1.0.4370.26'   # nuget id: Microsoft.Web.WebView2
 $allPass      = $true
 

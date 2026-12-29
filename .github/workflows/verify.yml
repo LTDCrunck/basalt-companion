@@ -2,14 +2,14 @@
 # push / pull request. windows-latest because the harnesses are WinForms/STA (the
 # fidelity harness renders GDI+ bitmaps). DORMANT until this repo gets a GitHub
 # remote - until then the harnesses are run by hand:
-#   pwsh -NoProfile -STA -File verify-companion-robustness.ps1
-#   pwsh -NoProfile -STA -File verify-companion-binder.ps1
-#   pwsh -NoProfile -STA -File verify-companion-worker.ps1
-#   pwsh -NoProfile -STA -File verify-companion-fidelity.ps1
-#   pwsh -NoProfile -STA -File verify-companion-doctor.ps1
-#   pwsh -NoProfile -STA -File verify-companion-gateway.ps1
-#   pwsh -NoProfile -STA -File verify-companion-voice.ps1
-#   pwsh -NoProfile -STA -File verify-companion-cost.ps1
+#   pwsh -NoProfile -STA -File tests\verify-companion-robustness.ps1
+#   pwsh -NoProfile -STA -File tests\verify-companion-binder.ps1
+#   pwsh -NoProfile -STA -File tests\verify-companion-worker.ps1
+#   pwsh -NoProfile -STA -File tests\verify-companion-fidelity.ps1
+#   pwsh -NoProfile -STA -File tests\verify-companion-doctor.ps1
+#   pwsh -NoProfile -STA -File tests\verify-companion-gateway.ps1
+#   pwsh -NoProfile -STA -File tests\verify-companion-voice.ps1
+#   pwsh -NoProfile -STA -File tests\verify-companion-cost.ps1
 name: verify
 on:
   push:
@@ -28,32 +28,32 @@ jobs:
 
       - name: Robustness harness (state/config/log hardening)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-robustness.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-robustness.ps1"
 
       - name: Binder guard harness (pwsh dynamic-binder workarounds)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-binder.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-binder.ps1"
 
       - name: Worker contract harness (parser goldens + health model)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-worker.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-worker.ps1"
 
       - name: Fidelity harness (dashboard/tray visual contract)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-fidelity.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-fidelity.ps1"
 
       - name: Doctor harness (M9 self-diagnostic against stub trees)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-doctor.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-doctor.ps1"
 
       - name: Gateway harness (Wave A composite-verdict / Caddyfile-parse fixtures)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-gateway.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-gateway.ps1"
 
       - name: Voice harness (sidecar lifecycle + overlay window + ov2/ov3 contract)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-voice.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-voice.ps1"
 
       - name: Cost harness (cloud-vs-local comparison goldens + schema v3 migration)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\verify-companion-cost.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-cost.ps1"

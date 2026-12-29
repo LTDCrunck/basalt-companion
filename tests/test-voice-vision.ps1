@@ -5,7 +5,7 @@
 # {type:"screenshot"} SSE event, the engine image feed, and the /health
 # vision block. Project verification culture applied (PASS/FAIL lines, exit
 # code); run from any checkout or a loose copy ($PSScriptRoot paths):
-#   pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Basalt\companion\test-voice-vision.ps1
+#   pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Basalt\companion\tests\test-voice-vision.ps1
 #
 # The sidecar must answer /health on 8378: the harness ATTACHES to a healthy
 # listener (the live companion's, or an orphan), else it spawns its own and
@@ -37,8 +37,10 @@
 $ErrorActionPreference = 'Continue'
 $Repo = $PSScriptRoot
 if (-not (Test-Path (Join-Path $Repo 'voice\screens.py'))) {
-    # loose copy: fall back to the production path
-    $Repo = 'C:\Basalt\companion'
+    # three-step root resolution: tests\ parent, else the production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'voice\screens.py'))) { $Repo = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\voice\screens.py') { $Repo = 'C:\Basalt\companion' }
 }
 $Port = 8378
 $Base = "http://127.0.0.1:$Port"
@@ -382,7 +384,7 @@ if (-not $app) {
     $app = 'notepad'
     $activateOnly = $true
 } else { $activateOnly = $false }
-$prePids = @(Get-Process -Name $app -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$prePids = @(Get-Process -Name "$app*" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 $swOpen = [System.Diagnostics.Stopwatch]::StartNew()
 $streamE = Invoke-LlmStream "open $app"
 $swOpen.Stop()
@@ -394,7 +396,7 @@ if ($app -eq 'mspaint') { $aliases += 'paint' }
 $mentioned = $false
 foreach ($a in $aliases) { if ($ansE -match [regex]::Escape($a)) { $mentioned = $true } }
 Check $mentioned "done text mentions '$app' (or an alias like 'paint')"
-$postPids = @(Get-Process -Name $app -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+$postPids = @(Get-Process -Name "$app*" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 $newPids = @($postPids | Where-Object { $prePids -notcontains $_ })
 if ($activateOnly) {
     Note "'$app' was already running: open_app activated it (process count unchanged: $($postPids.Count))"
@@ -445,7 +447,7 @@ Check ($h.sessions.db -eq $true -and $h.sessions.count -ge 7000) "/health sessio
 Check ($null -ne $h.vision -and $h.vision.screens -eq $true) "/health vision block ($($h.vision | ConvertTo-Json -Compress))"
 $s = Invoke-GetJson "$Base/sessions/search?q=nemotron"
 Check ($s.ok -eq $true -and $s.total -ge 1) "/sessions/search still works (total=$($s.total))"
-$verifyOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'verify-companion-voice.ps1') 2>&1 | Out-String
+$verifyOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Repo 'tests\verify-companion-voice.ps1') 2>&1 | Out-String
 $verifyLines = @($verifyOut -split "`n")
 $fails = @($verifyLines | Where-Object { $_ -match '^\s*FAIL:' })
 $verdict = ($verifyLines | Where-Object { $_ -match 'RESULT:' } | Select-Object -Last 1)

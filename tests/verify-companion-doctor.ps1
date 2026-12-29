@@ -26,6 +26,12 @@
 # Exit 0 = green.
 $ErrorActionPreference = 'Stop'
 $Repo   = $PSScriptRoot
+if (-not (Test-Path (Join-Path $Repo 'doctor.ps1'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'doctor.ps1'))) { $Repo = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\doctor.ps1') { $Repo = 'C:\Basalt\companion' }
+}
 $Doctor = Join-Path $Repo 'doctor.ps1'
 $Pwsh   = 'C:\Program Files\PowerShell\7\pwsh.exe'
 $script:pass = 0; $script:fail = 0

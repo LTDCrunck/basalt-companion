@@ -33,7 +33,14 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Thr
 Add-Type -AssemblyName System.Drawing
 
 # CI-portable: prefer this script's own repo root; fall back to the fixed local path.
-$ModDir   = if (Test-Path (Join-Path $PSScriptRoot 'modules\state.ps1')) { Join-Path $PSScriptRoot 'modules' } else { 'C:\Basalt\companion\modules' }
+$repoRoot = $PSScriptRoot
+if (-not (Test-Path (Join-Path $repoRoot 'modules\state.ps1'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'modules\state.ps1'))) { $repoRoot = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\modules\state.ps1') { $repoRoot = 'C:\Basalt\companion' }
+}
+$ModDir = Join-Path $repoRoot 'modules'
 $TestRoot = Join-Path $env:TEMP ('basalt-cost-verify-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID)
 New-Item -ItemType Directory -Path $TestRoot -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $TestRoot 'analytics') -Force | Out-Null

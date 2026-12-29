@@ -25,7 +25,7 @@
 # path via synthetic SendInput - a NOTE when synthetic input cannot reach the
 # hotkey manager).
 #
-# Run:  pwsh -NoProfile -STA -File C:\Basalt\companion\test-voice-overlay-window.ps1
+# Run:  pwsh -NoProfile -STA -File C:\Basalt\companion\tests\test-voice-overlay-window.ps1
 # Exit code 0 only when every check passes. verify-companion-voice.ps1 runs
 # this and pins its JSON result.
 $ErrorActionPreference = 'Stop'
@@ -33,7 +33,12 @@ $ErrorActionPreference = 'Stop'
 # pattern: runs from any checkout OR a loose copy; a CI runner has no
 # C:\Basalt tree at all - the hardcoded path killed the probe there).
 $Dir           = $PSScriptRoot
-if (-not (Test-Path (Join-Path $Dir 'voice\server.py'))) { $Dir = 'C:\Basalt\companion' }
+if (-not (Test-Path (Join-Path $Dir 'voice\server.py'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'voice\server.py'))) { $Dir = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\voice\server.py') { $Dir = 'C:\Basalt\companion' }
+}
 $StateFile     = "$Dir\state.json"
 $LogFile       = "$Dir\companion.log"
 $FnSeedFile    = "$Dir\fn-local-sha.txt"

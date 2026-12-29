@@ -44,7 +44,14 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Thr
 }
 
 # CI-portable: prefer this script's own repo root; fall back to the fixed local path.
-$ModDir = if (Test-Path (Join-Path $PSScriptRoot 'modules\worker.ps1')) { Join-Path $PSScriptRoot 'modules' } else { 'C:\Basalt\companion\modules' }
+$repoRoot = $PSScriptRoot
+if (-not (Test-Path (Join-Path $repoRoot 'modules\worker.ps1'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'modules\worker.ps1'))) { $repoRoot = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\modules\worker.ps1') { $repoRoot = 'C:\Basalt\companion' }
+}
+$ModDir = Join-Path $repoRoot 'modules'
 
 $TestRoot = Join-Path $env:TEMP ('basalt-worker-verify-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID)
 foreach ($d in @('', 'runlog', 'strata', 'cache\fakehash01')) { New-Item -ItemType Directory -Path (Join-Path $TestRoot $d) -Force | Out-Null }

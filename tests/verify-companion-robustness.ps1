@@ -48,7 +48,14 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 # CI-portable (M2): prefer this script's own repo root; fall back to the fixed local path.
-$ModDir   = if (Test-Path (Join-Path $PSScriptRoot 'modules\state.ps1')) { Join-Path $PSScriptRoot 'modules' } else { 'C:\Basalt\companion\modules' }
+$repoRoot = $PSScriptRoot
+if (-not (Test-Path (Join-Path $repoRoot 'modules\state.ps1'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'modules\state.ps1'))) { $repoRoot = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\modules\state.ps1') { $repoRoot = 'C:\Basalt\companion' }
+}
+$ModDir = Join-Path $repoRoot 'modules'
 $TestRoot = Join-Path $env:TEMP ('basalt-companion-verify-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID)
 New-Item -ItemType Directory -Path $TestRoot -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $TestRoot 'logs') -Force | Out-Null
@@ -438,7 +445,9 @@ if ($m.source -eq 'live') {
 $repoRootX = Split-Path $ModDir -Parent
 $allCopiesOk = $true; $missingCopies = @()
 foreach ($c in @('basalt-companion.ps1', 'doctor.ps1', 'test-gate-window.ps1', 'verify-companion-fidelity.ps1', 'verify-companion-robustness.ps1')) {
-    $txt = Get-Content (Join-Path $repoRootX $c) -Raw
+    # the harness copies live NEXT TO this harness (tests\); the entry + doctor at the root
+    $cPath = if (Test-Path (Join-Path $PSScriptRoot $c)) { Join-Path $PSScriptRoot $c } else { Join-Path $repoRootX $c }
+    $txt = Get-Content $cPath -Raw
     if ($txt -notmatch 'nvfp4 = 5760' -or $txt -notmatch 'k8v5 = 8160') { $allCopiesOk = $false; $missingCopies += $c }
 }
 Check $allCopiesOk "all five KvBytesPerToken copies carry nvfp4=5760 + k8v5=8160$(if (-not $allCopiesOk) { " (missing: $($missingCopies -join ', '))" })"

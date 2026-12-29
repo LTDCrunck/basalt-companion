@@ -11,7 +11,12 @@ $HarnessDir = Join-Path $env:TEMP 'opencode'
 if (-not (Test-Path $HarnessDir)) { New-Item -ItemType Directory -Path $HarnessDir -Force | Out-Null }
 # CI-portable (M2): prefer this script's own repo root; fall back to the fixed local path.
 $RepoRoot = $PSScriptRoot
-if (-not (Test-Path (Join-Path $RepoRoot 'modules\state.ps1'))) { $RepoRoot = 'C:\Basalt\companion' }
+if (-not (Test-Path (Join-Path $RepoRoot 'modules\state.ps1'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'modules\state.ps1'))) { $RepoRoot = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\modules\state.ps1') { $RepoRoot = 'C:\Basalt\companion' }
+}
 $fail = New-Object System.Collections.Generic.List[string]
 $ok   = New-Object System.Collections.Generic.List[string]
 function Assert($cond, [string]$what) {

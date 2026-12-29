@@ -1,7 +1,7 @@
 # verify-companion-voice.ps1 - verification harness for the floating voice
 # companion (2026-12-15). The project's verification culture applied to the
 # voice feature; run from any checkout or a loose copy ($PSScriptRoot paths):
-#   pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Basalt\companion\verify-companion-voice.ps1
+#   pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Basalt\companion\tests\verify-companion-voice.ps1
 #
 # Checks:
 #   A) feature files: voice\server.py + selftest.py, web\voice\index.html +
@@ -56,8 +56,10 @@
 $ErrorActionPreference = 'Continue'
 $Repo = $PSScriptRoot
 if (-not (Test-Path (Join-Path $Repo 'voice\server.py'))) {
-    # loose copy: fall back to the production path
-    $Repo = 'C:\Basalt\companion'
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'voice\server.py'))) { $Repo = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\voice\server.py') { $Repo = 'C:\Basalt\companion' }
 }
 $Pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
 $script:pass = 0; $script:fail = 0; $script:warn = 0
@@ -80,7 +82,7 @@ Check (Test-Path "$Repo\modules\voice-service.ps1") 'modules\voice-service.ps1 p
 Check (Test-Path "$Repo\modules\voice-overlay.ps1") 'modules\voice-overlay.ps1 present'
 Check (Test-Path "$Repo\modules\voice-health.ps1") 'modules\voice-health.ps1 present'
 Check (Test-Path "$Repo\start-voice-companion.cmd") 'start-voice-companion.cmd present'
-Check (Test-Path "$Repo\test-voice-overlay-window.ps1") 'test-voice-overlay-window.ps1 present'
+Check (Test-Path "$Repo\tests\test-voice-overlay-window.ps1") 'test-voice-overlay-window.ps1 present'
 # models/ is gitignored (hardlink copies from the playroom session) - a CI
 # checkout lacks them; degrade to Notes there so the harness stays a contract
 # pin on the dev machine instead of failing every CI run on missing assets.
@@ -302,7 +304,7 @@ Write-Host 'C: overlay window (real modules, child STA process)'
 # failure on the runner was environmental (no mic / no engine / runner screen
 # geometry) while the structural contract checks all passed there.
 $probeMachineReady = Test-Path 'C:\Basalt\basalt_config.json'
-$winProbe = if ($probeMachineReady) { & $Pwsh -NoProfile -STA -File "$Repo\test-voice-overlay-window.ps1" 2>&1 | Out-String } else { '' }
+$winProbe = if ($probeMachineReady) { & $Pwsh -NoProfile -STA -File "$Repo\tests\test-voice-overlay-window.ps1" 2>&1 | Out-String } else { '' }
 $j0 = $winProbe.IndexOf('{'); $j1 = $winProbe.LastIndexOf('}')
 $wo = $null
 if ($j0 -ge 0 -and $j1 -gt $j0) { try { $wo = $winProbe.Substring($j0, $j1 - $j0 + 1) | ConvertFrom-Json } catch { } }

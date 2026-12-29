@@ -11,10 +11,17 @@
 # The probe walks the Task chain on a 200 ms Forms timer (never .Wait() - the STA
 # message loop drives it), exactly like Kick-Wv2Init in dashboard-wv2.ps1.
 #
-# Run:  pwsh -NoProfile -STA -File C:\Basalt\companion\test-webview2-mic-probe.ps1
+# Run:  pwsh -NoProfile -STA -File C:\Basalt\companion\tests\test-webview2-mic-probe.ps1
 # Exit code 0 only when the mic pipeline produced audio frames.
 $ErrorActionPreference = 'Stop'
-$libDir = 'C:\Basalt\companion\lib\webview2'
+$libBase = $PSScriptRoot
+if (-not (Test-Path (Join-Path $libBase 'lib\webview2'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'lib\webview2'))) { $libBase = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\lib\webview2') { $libBase = 'C:\Basalt\companion' }
+}
+$libDir = Join-Path $libBase 'lib\webview2'
 if (($env:PATH -split ';') -notcontains $libDir) { $env:PATH = "$libDir;$env:PATH" }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -Path (Join-Path $libDir 'Microsoft.Web.WebView2.Core.dll')

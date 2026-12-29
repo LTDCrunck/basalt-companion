@@ -352,7 +352,7 @@ handoff.ps1            hidden runner: drain -> stop backend -> wait RAM/VRAM/por
                        JSON (milestones[]), optional -Corr GUID -> handoff.milestone
                        events, and a hidden progress pump (PROGRESS lines / 60 s)
                        during the blocking engine loads
-test-handoff.ps1       live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
+tests\test-handoff.ps1  live two-way handoff test (ToStrata -> alias checks -> ToBasalt);
                        never touches the companion process; M8: each phase passes a
                        -Corr GUID + asserts the milestone events/result mirror
 doctor.ps1             M9 self-diagnostic (2026-12-13 wave 6): one read-only command
@@ -367,14 +367,14 @@ doctor.ps1             M9 self-diagnostic (2026-12-13 wave 6): one read-only com
                        'Run doctor' spawns it -NoExit. -Dir/-BasaltDir/-StrataLaunchDir/
                        -MinDiskGiB/-GatewayRepoDir params exist for the harness's
                        stub trees.
-test-webview2-probe.ps1 standalone check that lib\webview2\ loads + the Edge WebView2
+tests\test-webview2-probe.ps1 standalone check that lib\webview2\ loads + the Edge WebView2
                        runtime registry key is present (run before debugging wv2 issues;
                        doctor.ps1 absorbs these checks)
- test-webview2-mic-probe.ps1 standalone proof that getUserMedia +
+ tests\test-webview2-mic-probe.ps1 standalone proof that getUserMedia +
                         AudioContext + ScriptProcessorNode work INSIDE the
                         vendored WebView2 runtime (secure-context +
                         PermissionRequested findings; 2026-12-15)
- test-voice-overlay-window.ps1 standalone probe of the overlay window via the
+ tests\test-voice-overlay-window.ps1 standalone probe of the overlay window via the
                           REAL modules (frameless/topmost/size/page-load/
                           geometry-persist/events/win32-visible + ov2:
                           moveBy/minify/restore + the capsule region + the
@@ -395,12 +395,11 @@ register-watchdog.ps1  idempotent registration of the 'Basalt Companion Watchdog
                        as start-hidden.vbs)
 watchdog-hidden.vbs    the hidden launcher above (register-watchdog.ps1 re-writes
                        it; committing it keeps a loose checkout whole)
-verify-companion-robustness.ps1 / verify-companion-fidelity.ps1 /
-verify-companion-binder.ps1 / verify-companion-worker.ps1 /
-verify-companion-doctor.ps1 / verify-companion-gateway.ps1 / verify-companion-voice.ps1 /
-                       verify-companion-cost.ps1 / test-gate-window.ps1 /
-                       test-notify-policy.ps1 / test-visibility.ps1 /
-                       test-mcp-server.ps1 / test-digest-page.ps1
+tests\              the verification harness suite (2026-12-29: moved from the repo
+                       root into tests\): verify-companion-robustness / -fidelity /
+                       -binder / -worker / -doctor / -gateway / -voice / -cost plus
+                       test-gate-window / test-notify-policy / test-visibility /
+                       test-mcp-server / test-digest-page
                        the verification harnesses (113 + 39 + 7 + 112 + 45 + 146 +
                        127 + 65 checks = 654) + the gate probe (50) + the notify
                        policy probe (106) + the visibility probe (100) + the mcp

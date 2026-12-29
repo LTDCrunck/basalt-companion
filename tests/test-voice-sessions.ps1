@@ -4,7 +4,7 @@
 # /llm-stream agentic tool loop and the DB-lock resilience. The project's
 # verification culture applied (PASS/FAIL lines, exit code); run from any
 # checkout or a loose copy ($PSScriptRoot paths):
-#   pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Basalt\companion\test-voice-sessions.ps1
+#   pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Basalt\companion\tests\test-voice-sessions.ps1
 #
 # The sidecar must answer /health on 8378: the harness ATTACHES to a healthy
 # listener (the live companion's, or an orphan), else it spawns its own and
@@ -37,8 +37,10 @@
 $ErrorActionPreference = 'Continue'
 $Repo = $PSScriptRoot
 if (-not (Test-Path (Join-Path $Repo 'voice\sessions.py'))) {
-    # loose copy: fall back to the production path
-    $Repo = 'C:\Basalt\companion'
+    # three-step root resolution: tests\ parent, else the production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'voice\sessions.py'))) { $Repo = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\voice\sessions.py') { $Repo = 'C:\Basalt\companion' }
 }
 $Port = 8378
 $Base = "http://127.0.0.1:$Port"

@@ -37,7 +37,13 @@
 $ErrorActionPreference = 'Stop'
 
 # CI-portable: prefer this script's own repo root; fall back to the fixed path.
-$RepoDir = if (Test-Path (Join-Path $PSScriptRoot 'modules\ops.ps1')) { $PSScriptRoot } else { 'C:\Basalt\companion' }
+$RepoDir = $PSScriptRoot
+if (-not (Test-Path (Join-Path $RepoDir 'modules\ops.ps1'))) {
+    # three-step root resolution: own directory -> parent (tests\) -> production path
+    $parent = Split-Path $PSScriptRoot -Parent
+    if ($parent -and (Test-Path (Join-Path $parent 'modules\ops.ps1'))) { $RepoDir = $parent }
+    elseif (Test-Path 'C:\Basalt\companion\modules\ops.ps1') { $RepoDir = 'C:\Basalt\companion' }
+}
 $ModDir = Join-Path $RepoDir 'modules'
 $McpServerPs1 = Join-Path $RepoDir 'mcp-server.ps1'
 $pwsh7 = 'C:\Program Files\PowerShell\7\pwsh.exe'
