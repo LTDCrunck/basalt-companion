@@ -189,6 +189,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        the background [powershell] pipeline running worker.ps1
   worker.ps1           NOT dot-sourced - the pipeline script body itself (spawned by
                        worker-host via AddScript '& $cfg.WorkerScript -Ctl -Queue -Cfg').
+                       P8d split (audit, 2026-12-29): the resource-gate
+                       evaluation (the 2026-12-19 section: the detectors +
+                       the announcement edges + the holder summaries) lives
+                       in modules\worker-gates.ps1 - the worker dot-sources
+                       it with its other shared modules.
                        Owns ALL blocking I/O: /v1/status (2 s timeout), nvidia-smi/CIM
                        fallback, run-log + engine.log tailing (gap/RAM/expert-hit
                        parsing), Add-Sample + analytics CSV writes, recency-weighted
@@ -407,6 +412,11 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        the per-tick churn closed the open context menu
                        (2026-12-21 fix); runs Rebuild-Menu at load, so it
                        must follow models/kv/updates/handoff-ui/gate-window
+                       P8d split (audit, 2026-12-29): the voice PTT hotkey
+                       machinery + the quick-prompt macros + the confirm-knob
+                       readers live in modules\tray-voice.ps1 - the entry
+                       dot-sources it BEFORE this module (the menu build reads
+                       its state + knob readers at load time).
   timers.ps1           the UI tick: a 2 s pollTimer drains the worker queue (newest
                        snapshot wins), applies it (Update-FromSnapshot), updates tray/
                        head/menus and pushes to the web dashboard; a 1 s draw timer only

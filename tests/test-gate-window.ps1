@@ -235,7 +235,7 @@ New-Item -ItemType Directory -Path "$Dir\logs" -Force | Out-Null
 # the entry script's dot-source order (timers.ps1 excluded - it starts loops;
 # watchdog.ps1 is spawned, not dot-sourced)
 $loadErrors = @()
-foreach ($m in @('logging','state','analytics','process-tree','disk','events','gateway','cost','dashboard-geom','status','updates','worker-host','dashboard','dashboard-wv2','voice-service','voice-overlay','suspend','models','kv','handoff-ui','gate-window','tray')) {
+foreach ($m in @('logging','state','analytics','process-tree','disk','events','gateway','cost','dashboard-geom','status','updates','worker-host','dashboard','dashboard-wv2','voice-service','voice-overlay','tray-voice','suspend','models','kv','handoff-ui','gate-window','tray')) {
     try { . (Join-Path $ModDir "$m.ps1") } catch { $loadErrors += "$m : $($_.Exception.Message)" }
 }
 Check ($loadErrors.Count -eq 0) "the module chain dot-sources without errors$(if ($loadErrors.Count) { ' -> ' + ($loadErrors -join '; ') })"

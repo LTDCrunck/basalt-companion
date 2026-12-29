@@ -117,7 +117,11 @@ Check ($entry -match 'voice-overlay\.ps1') 'entry dot-sources voice-overlay.ps1'
 Check ($entry -match 'ShowVoiceOverlay') 'entry has -ShowVoiceOverlay'
 Check ($entry -match 'Close-VoiceOverlay') 'entry cleanup closes the overlay'
 Check ($entry -match 'Stop-VoiceService') 'entry cleanup stops the sidecar'
-$tray = Get-Content "$Repo\modules\tray.ps1" -Raw
+# audit P8d (2026-12-29) split the PTT machinery out of tray.ps1 into
+# tray-voice.ps1 - the pins below match the tray surface as a whole
+# (tray.ps1 menu items + tray-voice.ps1 PTT machinery + knob readers).
+$tray = (Get-Content "$Repo\modules\tray.ps1" -Raw) + "`n" +
+        (Get-Content "$Repo\modules\tray-voice.ps1" -Raw)
 Check ($tray -match 'Voice companion') 'tray has the Voice companion item'
 Check ($tray -match 'miVoiceSvc') 'tray has the voice service status item'
 $timers = Get-Content "$Repo\modules\timers.ps1" -Raw

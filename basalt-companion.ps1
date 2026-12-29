@@ -127,13 +127,18 @@
 #                               read-only + summary + zip + prune into
 #                               C:\Basalt\crash-reports); the completion toast
 #                               carries the zip path.
+#   modules\tray-voice.ps1      the voice PTT + quick-prompts + confirm tray surfaces
+#                               (audit P8d split from tray.ps1, 2026-12-29): the
+#                               Quickwins W4 voice push-to-talk machinery
+#                               (RegisterHotKey on a HIDDEN owner form + the WM_HOTKEY
+#                               message filter + the 30 ms release poll -
+#                               Initialize-VoicePttHotkey is the entry's run-section
+#                               hook) + the key-setting dialog + the 'Voice quick
+#                               prompts...' item + the confirm-knob readers. MUST
+#                               dot-source before tray.ps1 (the menu construction
+#                               reads its state + knob readers at load time).
 #   modules\tray.ps1            tray icon, toast (fire-and-forget), context menu; runs
 #                               Rebuild-Menu at load time, so it must follow the dashboards.
-#                               Quickwins W4 (2026-12-29): the voice push-to-talk hotkey
-#                               machinery (RegisterHotKey on a HIDDEN owner form + the
-#                               WM_HOTKEY message filter + the 30 ms release poll -
-#                               Initialize-VoicePttHotkey is the entry's run-section hook)
-#                               + the key-setting dialog + the 'Voice quick prompts...' item.
 #   modules\timers.ps1          2 s UI drain timer (applies snapshots + renders),
 #                               visibility-watch draw timer, update-check timers
 #   modules\watchdog.ps1        NOT dot-sourced - standalone restart watchdog, spawned
@@ -265,6 +270,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\dashboard-wv2.ps1"
 . "$PSScriptRoot\modules\voice-service.ps1"
 . "$PSScriptRoot\modules\voice-overlay.ps1"
+. "$PSScriptRoot\modules\tray-voice.ps1"   # the voice PTT/quick-prompt/confirm tray surfaces (audit P8d split from tray.ps1; MUST load before tray.ps1 - the menu construction reads its state + knob readers)
 . "$PSScriptRoot\modules\suspend.ps1"
 . "$PSScriptRoot\modules\models.ps1"
 . "$PSScriptRoot\modules\kv.ps1"

@@ -129,11 +129,13 @@ if (-not $env:BASALT_VOICE_UDF) { $env:BASALT_VOICE_UDF = Join-Path $env:TEMP "o
 . "$Dir\modules\dashboard-wv2.ps1"
 . "$Dir\modules\voice-service.ps1"
 . "$Dir\modules\voice-overlay.ps1"
-# quickwins W4 (2026-12-29): tray.ps1 carries the PTT hotkey machinery
-# (RegisterHotKey + the WM_HOTKEY message filter + the key-state poll) and the
-# new tray items - the probe pins the registration functions HEADLESSLY. The
-# menu build degrades gracefully in this tree (the label paths are
-# null-tolerant; Toast is stubbed above).
+# quickwins W4 (2026-12-29): the PTT hotkey machinery (RegisterHotKey + the
+# WM_HOTKEY message filter + the key-state poll) - audit P8d (2026-12-29) split
+# it out of tray.ps1 into tray-voice.ps1; the probe pins the registration
+# functions HEADLESSLY, so it loads the split module FIRST. The menu build
+# degrades gracefully in this tree (the label paths are null-tolerant; Toast
+# is stubbed above).
+. "$Dir\modules\tray-voice.ps1"
 . "$Dir\modules\tray.ps1"
 
 $script:probeResult = [ordered]@{ ok = $true; checks = [ordered]@{}; errors = @() }

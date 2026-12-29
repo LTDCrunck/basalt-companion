@@ -78,7 +78,7 @@ $ShowDashboard = $false
 
 # ============================================================================
 Write-Host 'Section 0: dot-source the module chain (entry order, subset)'
-foreach ($m in @('logging', 'state', 'process-tree', 'events', 'suspend', 'tray')) {
+foreach ($m in @('logging', 'state', 'process-tree', 'events', 'suspend', 'tray-voice', 'tray')) {
     try { . (Join-Path $ModDir "$m.ps1"); Write-Host "  sourced: $m" }
     catch { Check $false "dot-source $m`: $($_.Exception.Message)" }
 }
