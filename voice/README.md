@@ -86,6 +86,18 @@ models\stt\sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8\
 - Provenance: the build session's `stt-models\` directory
   (`~\.config\openchamber\chats\<date>\session-<id>\stt-models\`) carries
   the same two directory names.
+- Upstream sources (so the re-download fallback is actionable WITHOUT the
+  session folder - each model dir's own `README.md` is the package card):
+  - Nemotron: https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
+    (cited by the local dir's card; the local copy is its int8 export with
+    the 1120 ms chunk size). The `-2026-06-11` suffix on the local dir name
+    is LOCAL naming - the upstream package is not date-suffixed.
+  - Parakeet: base weights https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+    (NVIDIA); the sherpa-onnx int8 export package is
+    `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` -
+    https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
+    (fp32 sibling: `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3`; the sherpa-onnx
+    pretrained-model docs list it under NeMo transducers).
 - Reproduce on a fresh machine (copy or hardlink - hardlinks need the same
   volume):
 
@@ -100,9 +112,12 @@ foreach ($d in Get-ChildItem $src -Directory) {
 }
 ```
 
-(If the session folder is gone, the models are ordinary sherpa-onnx exports -
-re-export/re-download them into `models\stt\<name>\` with the file lists
-above; `server.py` only requires the paths + `tokens.txt`.)
+(If the session folder is gone, re-download the upstream packages above
+into `models\stt\<name>\` with the file lists above - `server.py` resolves
+the two dirs by the EXACT names in the tree listing (match the nemotron
+dir's `-2026-06-11` suffix), and only requires the paths + `tokens.txt`. If
+the upstream download does not carry the int8 graphs, quantise
+encoder/decoder/joiner to int8 or copy them from an existing machine.)
 
 ## 5. Tool-loop guardrails (audit P4, 2026-12-29)
 

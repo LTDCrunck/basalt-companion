@@ -86,7 +86,7 @@ measured on the box this was built for (64 GB RAM / RTX 5070 Ti).
 | Edge WebView2 runtime | the web dashboard falls back to the classic GDI+ window; the voice overlay refuses to start |
 | Tailscale + the gateway repo (Caddy, token) | remote access is simply unavailable: the gateway verdict reads DOWN with a "tailscale down" detail; every local feature keeps working; the doctor calls gateway-down DEGRADED, never DOWN |
 | Strata backend (`%LOCALAPPDATA%\Strata` + the CLI) | a handoff ends cleanly (`ok=false`, "strata CLI not found") and the machine stays on Basalt |
-| Voice stack (python 3.12 on PATH + `voice\requirements.txt` pins, `voice\server.py`, STT models ~1.3 GiB, kokoro TTS assets ~2.3 GiB - `voice\README.md` documents every asset) | the sidecar never starts; the voice items read off/down and the overlay shows a connection error; the rest of the companion is unaffected |
+| Voice stack (python 3.12 on PATH + `voice\requirements.txt` pins, `voice\server.py`, STT models ~1.3 GiB, kokoro TTS assets ~2.3 GiB - `voice\README.md` documents every asset, §4 carries the STT-model upstream sources + reproduction) | the sidecar never starts; the voice items read off/down and the overlay shows a connection error; the rest of the companion is unaffected |
 | ntfy topic | alerts stay local (toast + events.jsonl) |
 | GitHub / Hugging Face reachability | update checks degrade silently |
 | Autostart + watchdog registration | the companion runs until you close it |
@@ -169,8 +169,10 @@ lib\webview2\          vendored Microsoft.Web.WebView2 SDK (MIT)
 handoff.ps1            the backend handoff runner
 doctor.ps1             read-only self-diagnostic (exit code = health)
 tests\                 test-*.ps1 / verify-*.ps1 - the verification suite: 14
-                       harnesses, 1317 checks (the per-harness breakdown lives in
-                       AGENTS.md's tests\ layout entry) + live/interactive probes
+                       harnesses, 1317 checks (the runtime PASS sum of their
+                       RESULT lines on the dev machine; the per-harness
+                       breakdown + the recount method live in AGENTS.md's
+                       tests\ layout entry) + live/interactive probes
 ```
 
 ## License

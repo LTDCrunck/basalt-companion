@@ -25,7 +25,7 @@
 # P7 guardrails (audit, 2026-12-29): initialize NEGOTIATES the protocolVersion
 # (a client proposal is honored ONLY from $script:McpSupportedProtocols;
 # otherwise - or no proposal - the server answers with its preferred version;
-# the pre-P4 behaviour echoed ANY string back verbatim), and the stdin line
+# the pre-P7 behaviour echoed ANY string back verbatim), and the stdin line
 # reader is CAPPED at ~8 MiB ($script:McpMaxLineChars) - an over-long line is
 # rejected with a -32700 parse error and its remainder drained to the next LF
 # (the framing stays aligned), so a client dumping megabytes without a newline
@@ -432,7 +432,7 @@ function Handle-McpRequest($req) {
             # P7 (audit, 2026-12-29): real protocolVersion negotiation. The
             # client's proposal is honored ONLY when this server speaks it;
             # otherwise - or when the client proposes nothing - the server
-            # answers with its preferred version. (The pre-P4 behaviour echoed
+            # answers with its preferred version. (The pre-P7 behaviour echoed
             # ANY string back verbatim, telling a client the server spoke a
             # version it might not.) The harness pins: 2025-06-18 in -> 2025-06-18
             # out; unsupported/absent -> the preferred version.

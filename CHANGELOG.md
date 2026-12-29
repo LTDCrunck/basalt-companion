@@ -15,8 +15,10 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 ## [1.1.0] - 2026-12-29
 
 The audit-remediation wave: ten commits closing the P1-P8 audit findings.
-Verified by the full suite - 1317 checks across the 14 harnesses, all green
-on the final tree - plus a live two-way handoff test.
+Verified by the full suite - 1317 checks, counted as the runtime PASS sum of
+the 14 canonical harnesses' RESULT lines on the dev machine (the recount
+method lives in AGENTS.md) - all green on the final tree - plus a live
+two-way handoff test.
 
 ### Added
 - One machine-path configuration source: `companion.config.json` +
