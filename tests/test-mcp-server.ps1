@@ -165,15 +165,27 @@ try {
         foreach ($f in @('present', 'schemaVersion')) { if ($null -eq $statusJson.state.PSObject.Properties[$f]) { $missingFields += "state.$f" } }
         foreach ($f in @('filePresent')) { if ($null -eq $statusJson.events.PSObject.Properties[$f]) { $missingFields += "events.$f" } }
         Check ($missingFields.Count -eq 0) "companion_status carries the documented field contract$(if ($missingFields.Count) { " (missing: $($missingFields -join ', '))" })"
-        Check ($statusJson.mode -eq 'basalt' -or $statusJson.mode -eq 'strata') "mode reads from state.json ($($statusJson.mode))"
+        if (Test-Path (Join-Path $RepoDir 'state.json')) {
+            Check ($statusJson.mode -eq 'basalt' -or $statusJson.mode -eq 'strata') "mode reads from state.json ($($statusJson.mode))"
+        } else {
+            # Clean CI checkouts have no runtime state; the documented contract is
+            # null-tolerance, not an accidental empty parse.
+            Check ($null -eq $statusJson.mode -and $statusJson.state.present -eq $false) 'a clean checkout with no state.json degrades to null mode / present=false'
+        }
     }
 
-    # A5: get_events with filters returns ONLY matching lines (+ the limit)
+    # A5: get_events with filters returns ONLY matching lines (+ the limit).
+    # A clean checkout has no events.jsonl and must return an empty list.
+    $eventsPresent = Test-Path (Join-Path $RepoDir 'events.jsonl')
     Send-McpLine '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_events","arguments":{"filter":{"source":"ui"},"limit":500}}}'
     $r = Read-McpResponse 120000
     $evJson = $null
     try { $evJson = $r.result.content[0].text | ConvertFrom-Json -ErrorAction Stop } catch { }
-    Check (($null -ne $evJson) -and ($evJson.events.Count -gt 0)) 'get_events(source=ui) returns events'
+    if ($eventsPresent) {
+        Check (($null -ne $evJson) -and ($evJson.events.Count -gt 0)) 'get_events(source=ui) returns events'
+    } else {
+        Check (($null -ne $evJson) -and ($evJson.events.Count -eq 0)) 'get_events returns an empty list when events.jsonl is absent'
+    }
     if ($evJson -and $evJson.events.Count -gt 0) {
         $badSource = @($evJson.events | Where-Object { [string]$_.source -ne 'ui' })
         Check ($badSource.Count -eq 0) 'the source filter returns ONLY ui-source events'
@@ -202,22 +214,31 @@ try {
     $r = Read-McpResponse
     $uris = @($r.result.resources | ForEach-Object { [string]$_.uri })
     Check (($uris -contains 'companion://state') -and ($uris -contains 'companion://events-tail') -and ($uris -contains 'companion://config-summary') -and ($uris -contains 'companion://analytics-rollup')) 'resources/list carries the four documented resources'
-    $liveState1 = [System.IO.File]::ReadAllText((Join-Path $RepoDir 'state.json'))
-    Send-McpLine '{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"companion://state"}}'
-    $r = Read-McpResponse 120000
-    $resText = $null
-    try { $resText = [string]$r.result.contents[0].text } catch { }
-    $stateMatch = ($resText -eq $liveState1)
-    if (-not $stateMatch) {
-        # one retry: the live UI's Save-State may have landed between the two reads
-        $liveState2 = [System.IO.File]::ReadAllText((Join-Path $RepoDir 'state.json'))
-        Send-McpLine '{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"companion://state"}}'
+    if (Test-Path (Join-Path $RepoDir 'state.json')) {
+        $liveState1 = [System.IO.File]::ReadAllText((Join-Path $RepoDir 'state.json'))
+        Send-McpLine '{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"companion://state"}}'
         $r = Read-McpResponse 120000
+        $resText = $null
         try { $resText = [string]$r.result.contents[0].text } catch { }
-        $stateMatch = ($resText -eq $liveState2)
+        $stateMatch = ($resText -eq $liveState1)
+        if (-not $stateMatch) {
+            # one retry: the live UI's Save-State may have landed between the two reads
+            $liveState2 = [System.IO.File]::ReadAllText((Join-Path $RepoDir 'state.json'))
+            Send-McpLine '{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"companion://state"}}'
+            $r = Read-McpResponse 120000
+            try { $resText = [string]$r.result.contents[0].text } catch { }
+            $stateMatch = ($resText -eq $liveState2)
+        }
+        Check ($null -ne $resText) 'resources/read answers with contents[0].text'
+        Check $stateMatch 'resources/read companion://state returns the LIVE state.json contents'
+    } else {
+        Send-McpLine '{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"companion://state"}}'
+        $r = Read-McpResponse 120000
+        $resText = $null
+        try { $resText = [string]$r.result.contents[0].text } catch { }
+        Check ($null -ne $resText) 'resources/read answers with contents[0].text when state.json is absent'
+        Check ($resText -match 'state\.json missing') 'the state resource reports the clean-checkout missing-file error'
     }
-    Check ($null -ne $resText) 'resources/read answers with contents[0].text'
-    Check $stateMatch 'resources/read companion://state returns the LIVE state.json contents'
     Send-McpLine '{"jsonrpc":"2.0","id":10,"method":"resources/read","params":{"uri":"companion://nope"}}'
     $r = Read-McpResponse
     Check (($r -isnot [string]) -and ($r.id -eq 10) -and ($r.error.code -eq -32602)) 'an unknown resource URI is a JSON-RPC error object'
