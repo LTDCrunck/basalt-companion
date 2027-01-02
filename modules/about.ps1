@@ -4,8 +4,9 @@
 #
 # The state formatting functions are deliberately pure: the fidelity harness
 # exercises them without opening a window. UI actions reuse the existing
-# companion functions; opening an action closes About first so dialogs never
-# stack. No token, API key, conversation, or session content is read here.
+# companion functions; About stays open as a launchpad and is never TopMost,
+# so each requested window comes to the front and remains interactive.
+# No token, API key, conversation, or session content is read here.
 
 function Get-AboutReleaseVersion([string]$ChangelogPath) {
     try {
@@ -136,8 +137,6 @@ function Invoke-AboutAction([System.Windows.Forms.Control]$Control, [scriptblock
     try {
         if ($null -eq $Control) { throw 'About action has no source control.' }
         if ($null -eq $Action) { throw 'About action has no registered callback.' }
-        $form = $Control.FindForm()
-        if ($form) { $form.Close() }
         & $Action
     } catch {
         try { Toast 'Companion' "About action failed: $($_.Exception.Message)" 'Error' } catch { }
@@ -321,7 +320,7 @@ function Show-AboutWindow {
         $form.ShowInTaskbar = $false
         $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
         $form.ClientSize = New-Object System.Drawing.Size(780, 740)
-        $form.TopMost = $true
+        $form.TopMost = $false
         Set-BasaltFormIcon $form
 
         $header = New-Object System.Windows.Forms.Panel
@@ -561,7 +560,7 @@ function Show-AboutWindow {
         $form.Controls.Add($header)
         $form.AcceptButton = $null
         $form.CancelButton = $close
-        $form.Add_Shown({ $form.Activate() })
+        $form.Add_Shown({ $form.BringToFront(); $form.Activate() })
         $form.Add_FormClosed({ param($sender, $e) $script:aboutWindow = $null })
 
         $script:aboutWindow = $form

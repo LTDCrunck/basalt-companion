@@ -212,6 +212,7 @@ function Show-VoiceOverlay([string]$trigger) {
             $script:voiceOvMinified = $false
         } else {
             if (-not $script:voiceOvWin.Visible) { $script:voiceOvWin.Show(); Fix-Visibility $script:voiceOvWin }
+            $script:voiceOvWin.BringToFront()
             $script:voiceOvWin.Activate()
             Write-Event 'ui' 'voice.overlay' @{ trigger = [string]$trigger; action = 'show' } ''
             CLog "voice-overlay: re-shown (trigger $trigger)"
@@ -291,7 +292,7 @@ public class W32VoiceScreen {
         # drag is page-driven (cmd moveBy); they stay as a border fallback.
         Attach-VoiceOvDrag $wv
         Attach-VoiceOvDrag $f
-        $f.Show(); $f.Activate()
+        $f.Show(); $f.BringToFront(); $f.Activate()
         Fix-Visibility $f
         # rounded corners: clip the frameless window to a rounded rect (the page
         # draws its own 14px border inside; the 16px clip keeps the silhouette)

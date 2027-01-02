@@ -260,7 +260,7 @@ function Show-ConfigHistoryWindow {
     # The tray's "Config history..." window. Re-entrancy guard like every other
     # companion dialog (gate-window pattern): re-activate, never stack.
     if ($script:configHistoryWin -and -not $script:configHistoryWin.IsDisposed -and $script:configHistoryWin.Visible) {
-        try { $script:configHistoryWin.Activate() } catch { }
+        try { $script:configHistoryWin.BringToFront(); $script:configHistoryWin.Activate() } catch { }
         return
     }
     $script:configHistoryWin = $null
@@ -388,7 +388,7 @@ function Show-ConfigHistoryWindow {
 
         Update-ConfigHistoryWindowLive $f
         $script:configHistoryWin = $f
-        $f.Add_Shown({ $f.Activate() })
+        $f.Add_Shown({ $f.BringToFront(); $f.Activate() })
         if ($script:dashboard) { [void]$f.ShowDialog($script:dashboard) } else { [void]$f.ShowDialog() }
     } catch { try { CLog "config history window failed: $($_.Exception.Message)" } catch { } }
     finally {

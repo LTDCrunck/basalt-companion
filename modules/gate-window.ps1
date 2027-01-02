@@ -394,7 +394,7 @@ function Show-GateWindow {
     # stack a second modal. ($autoOpen is call-site documentation; the behaviour
     # is identical - the tray item and the announcement open the SAME window.)
     if ($script:gateWin -and -not $script:gateWin.IsDisposed -and $script:gateWin.Visible) {
-        try { $script:gateWin.Activate() } catch { }
+        try { $script:gateWin.BringToFront(); $script:gateWin.Activate() } catch { }
         return
     }
     $script:gateWin = $null
@@ -534,7 +534,7 @@ function Show-GateWindow {
 
         Update-GateWindowLive $f
         $script:gateWin = $f
-        $f.Add_Shown({ $f.Activate() })
+        $f.Add_Shown({ $f.BringToFront(); $f.Activate() })
         # modal, like every other companion dialog (Show-KvWindow / Show-CompanionHealth):
         # the modal loop keeps pumping the poll timer, so snapshots still apply
         if ($script:dashboard) { [void]$f.ShowDialog($script:dashboard) } else { [void]$f.ShowDialog() }

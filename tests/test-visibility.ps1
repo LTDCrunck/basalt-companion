@@ -31,6 +31,14 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Thr
 }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class W32VisibilityProbe {
+  [DllImport("user32.dll")] public static extern IntPtr GetActiveWindow();
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, int direction);
+}
+'@
 
 $repoRoot = $PSScriptRoot
 if (-not (Test-Path (Join-Path $repoRoot 'modules\config-history.ps1'))) {
@@ -266,6 +274,8 @@ $pump.Add_Tick({
         $w = $script:eventViewerWin
         if (-not $w -or $w.IsDisposed) { Check $false 'the viewer window opened'; [System.Windows.Forms.Application]::ExitThread(); return }
         Check ($w.Text -like 'Event log*') 'the window title'
+        Check ([W32VisibilityProbe]::GetActiveWindow() -eq $w.Handle) 'the viewer is the active window when opened'
+        Check (-not $w.TopMost) 'the viewer never uses TopMost to cover its opener'
         Check ($w.FormBorderStyle -eq [System.Windows.Forms.FormBorderStyle]::Sizable) 'the window is resizable (the AAA rebuild)'
         Check ($w.EvRows.View -eq [System.Windows.Forms.View]::Details) 'the grid is a Details-view ListView'
         Check ($w.EvRows.Columns.Count -eq 6) 'the grid carries six columns'

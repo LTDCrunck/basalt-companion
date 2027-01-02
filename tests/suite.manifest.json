@@ -1,6 +1,6 @@
 {
   "suiteName": "Basalt Companion canonical verification suite",
-  "canonicalCheckTotal": 1392,
+  "canonicalCheckTotal": 1397,
   "harnesses": [
     {
       "name": "verify-companion-robustness",
@@ -12,7 +12,7 @@
       "name": "verify-companion-fidelity",
       "description": "Parse checks, dashboard rendering, live status, tray groups, About tabs/layout, links, and disposal",
       "estimatedSeconds": 6,
-      "expectedChecks": 140
+      "expectedChecks": 143
     },
     {
       "name": "verify-companion-binder",
@@ -66,7 +66,7 @@
       "name": "test-visibility",
       "description": "Event viewer, crash-bundle contents, config-history restore/prune, and configuration snapshots",
       "estimatedSeconds": 10,
-      "expectedChecks": 136
+      "expectedChecks": 138
     },
     {
       "name": "test-mcp-server",

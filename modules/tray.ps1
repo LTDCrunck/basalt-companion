@@ -333,6 +333,7 @@ function Show-CompanionHealth {
         $btn.Location = New-Object System.Drawing.Point(322, 292)
         $btn.Add_Click({ $f.Close() })
         $f.Controls.Add($btn)
+        $f.Add_Shown({ $f.BringToFront(); $f.Activate() })
         [void]$f.ShowDialog()
         $f.Dispose()
     } catch { CLog "health panel failed: $($_.Exception.Message)" }

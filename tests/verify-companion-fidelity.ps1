@@ -91,6 +91,8 @@ public class W32Show {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, int direction);
+  [DllImport("user32.dll")] public static extern IntPtr GetActiveWindow();
 }
 '@
 try { [System.Windows.Forms.Application]::SetHighDpiMode([System.Windows.Forms.HighDpiMode]::PerMonitorV2) }
@@ -525,6 +527,84 @@ try {
     Remove-Item function:Start-Process -Force -ErrorAction SilentlyContinue
     if (-not $aboutLinkForm.IsDisposed) { $aboutLinkForm.Dispose() }
 }
+
+Write-Host "== 10c. About launchpad keeps its target active and unobstructed =="
+# A real About modal launches a modal target. About must remain visible and
+# non-topmost; the target must be active and directly above About in the native
+# z-order. This is the exact regression that left Event Log behind About.
+$script:aboutLaunchForm = $null
+$script:aboutLaunchTarget = $null
+$script:aboutLaunchTargetActive = $false
+$script:aboutLaunchAboutVisible = $false
+$script:aboutLaunchAboutTopMost = $true
+$script:aboutLaunchTargetAbove = $false
+$script:aboutLaunchPhase = 'about'
+$script:aboutLaunchError = $null
+function Get-AboutAllControls($Parent) {
+    foreach ($child in $Parent.Controls) {
+        $child
+        Get-AboutAllControls $child
+    }
+}
+function Show-EventViewer {
+    $target = New-Object System.Windows.Forms.Form
+    $target.Text = 'About launch test target'
+    $target.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $target.ClientSize = New-Object System.Drawing.Size(520, 360)
+    $target.ShowInTaskbar = $false
+    $target.Add_Shown({
+        try {
+            $script:aboutLaunchTarget = $this
+            $this.BringToFront()
+            $this.Activate()
+            $script:aboutLaunchTargetActive = ([W32Show]::GetActiveWindow() -eq $this.Handle)
+            $script:aboutLaunchAboutVisible = $script:aboutWindow.Visible
+            $script:aboutLaunchAboutTopMost = $script:aboutWindow.TopMost
+            $script:aboutLaunchTargetAbove = ([W32Show]::GetWindow($this.Handle, 2) -eq $script:aboutWindow.Handle)
+            $this.Close()
+        } catch { $script:aboutLaunchError = $_.Exception.Message }
+    })
+    $target.Add_FormClosed({ param($s) $script:aboutLaunchTarget = $null })
+    [void]$target.ShowDialog()
+}
+$aboutLaunchTimer = New-Object System.Windows.Forms.Timer
+$aboutLaunchTimer.Interval = 300
+$aboutLaunchTimer.Add_Tick({
+    try {
+        $about = $script:aboutWindow
+        if ($script:aboutLaunchPhase -eq 'about' -and $about -and -not $about.IsDisposed -and $about.Visible) {
+            $script:aboutLaunchForm = $about
+            $about.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+            $about.Location = New-Object System.Drawing.Point(100, 100)
+            $tabs = @($about.Controls | Where-Object { $_ -is [System.Windows.Forms.TabControl] } | Select-Object -First 1)
+            $tabs[0].SelectTab(1)
+            [System.Windows.Forms.Application]::DoEvents()
+            $controls = @(Get-AboutAllControls $about)
+            $button = @($controls | Where-Object { $_ -is [System.Windows.Forms.Button] -and $_.Text -eq 'View event log' } | Select-Object -First 1)[0]
+            if ($null -eq $button) { throw 'View event log button was not found' }
+            $script:aboutLaunchPhase = 'clicking'
+            $button.PerformClick()
+        } elseif ($script:aboutLaunchPhase -eq 'clicking') {
+            if ($null -eq $script:aboutLaunchTarget -and -not $about.IsDisposed) { $about.Close() }
+            $script:aboutLaunchPhase = 'done'
+        } elseif ($script:aboutLaunchPhase -eq 'done' -and $about -and -not $about.IsDisposed) {
+            $about.Close()
+        } else {
+            $aboutLaunchTimer.Stop()
+        }
+    } catch {
+        $script:aboutLaunchError = $_.Exception.Message
+        $aboutLaunchTimer.Stop()
+        try { if ($script:aboutWindow -and -not $script:aboutWindow.IsDisposed) { $script:aboutWindow.Close() } } catch { }
+    }
+})
+$aboutLaunchTimer.Start()
+Show-AboutWindow
+$aboutLaunchTimer.Dispose()
+Remove-Item function:Show-EventViewer -Force -ErrorAction SilentlyContinue
+Assert ($null -eq $script:aboutLaunchError) "About launchpad completed without errors$(if ($script:aboutLaunchError) { ': ' + $script:aboutLaunchError })"
+Assert ($script:aboutLaunchAboutVisible -and -not $script:aboutLaunchAboutTopMost) 'About stays visible and non-topmost while an action window is open'
+Assert ($script:aboutLaunchTargetActive -and $script:aboutLaunchTargetAbove) 'About action target is active and directly above About in native z-order'
 
 Write-Host "== 11. health panel opens and closes =="
 try {

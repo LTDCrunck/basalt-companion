@@ -25,12 +25,12 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 - **About Basalt Companion...** under the new `Help & about` tray group: a spacious
   four-tab dialog covering live application status, help and quick actions, local data
   locations and retention, network activity, MIT/third-party licenses, and project
-  credits. Quick actions close About before opening their destination; no tokens, API
-  keys, conversations, screenshots, logs, or session history are exposed.
+  credits. Quick actions remain open as a launchpad and bring their destination
+  forward; no tokens, API keys, conversations, screenshots, logs, or session history are exposed.
 - Dedicated Basalt Companion application identity and multi-size rounded-hexagon
   icon: `Basalt.Companion` taskbar grouping, crisp 16-256 px icons for companion
   windows, and refined health-coloured tray marks. Icon geometry and window
-  wiring are pinned by the fidelity harness (140 checks).
+  wiring are pinned by the fidelity harness (143 checks).
 
 ### Changed
 - `companion.config.json` is now machine-local (gitignored); the committed
@@ -47,6 +47,9 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 - About buttons and external/local links now use explicit WinForms event senders,
   so clicks no longer fail on a null `$sender`. Null callback/target guards are in
   place, and the fidelity harness performs real button/link click regressions.
+- About now stays open as a launchpad instead of closing before each action. It is
+  never TopMost, and companion target windows explicitly bring themselves forward
+  and activate; Event Log and other destinations therefore remain interactive.
 - The voice sidecar now resolves the active (or alias-holder) entry through
   `basalt_config.json` to its configured engine alias. A model whose filename
   differs from its alias - currently `Agent Venus` - is therefore no longer

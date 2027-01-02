@@ -738,7 +738,7 @@ function Show-EventViewer {
     # The tray's "View event log..." window. Re-entrancy guard (the gate-window
     # pattern): re-activate, never stack a second modal.
     if ($script:eventViewerWin -and -not $script:eventViewerWin.IsDisposed -and $script:eventViewerWin.Visible) {
-        try { $script:eventViewerWin.Activate() } catch { }
+        try { $script:eventViewerWin.BringToFront(); $script:eventViewerWin.Activate() } catch { }
         return
     }
     $script:eventViewerWin = $null
@@ -1131,6 +1131,8 @@ function Show-EventViewer {
         # instantly and the (one-time) parse happens right after paint instead
         # of delaying the window by ~a second (the 2000-row stress probe).
         $f.Add_Shown({
+            $f.BringToFront()
+            $f.Activate()
             try {
                 Update-EventViewerLive $f
                 if ($split.SplitterDistance -le 0 -or $split.SplitterDistance -gt ($split.Height - 140)) {
