@@ -111,6 +111,13 @@ $srvSrc = Get-Content "$Repo\voice\server.py" -Raw
 Check ($srvSrc -match 'TTS_EXE_ERROR') 'server.py carries the explicit TTS resolution error'
 Check ($srvSrc -match 'TTS exe not found') 'server.py names the missing exe in its error message'
 
+# Model resolution must use the configured alias when the active model's
+# filename differs from its engine id.
+$modelTests = & python "$Repo\tests\test_voice_model.py" 2>&1 | Out-String
+$modelTestExit = $LASTEXITCODE
+Check ($modelTestExit -eq 0) 'voice model-resolution regression tests pass'
+if ($modelTestExit -ne 0) { Write-Host $modelTests }
+
 $entry = Get-Content "$Repo\basalt-companion.ps1" -Raw
 Check ($entry -match 'voice-service\.ps1') 'entry dot-sources voice-service.ps1'
 Check ($entry -match 'voice-overlay\.ps1') 'entry dot-sources voice-overlay.ps1'
@@ -332,6 +339,7 @@ if ($st) {
     if ($st.checks.llm.skipped) { Note "selftest: /llm-stream skipped ($($st.checks.llm.skipped))" }
     else {
         Check ($st.checks.llm.deltas -ge 1) "selftest: /llm-stream streamed $($st.checks.llm.deltas) deltas"
+        Check ([bool]$st.checks.llm.model -and $st.checks.llm.model -eq $st.checks.llm.healthModel) "selftest: /llm-stream used the dynamically selected model ($($st.checks.llm.model))"
         Check ($null -ne $st.checks.llm.firstDeltaMs) "selftest: LLM first delta in $($st.checks.llm.firstDeltaMs) ms"
         Check ($st.checks.llm.chars -ge 5) "selftest: LLM reply '$($st.checks.llm.text)'"
     }

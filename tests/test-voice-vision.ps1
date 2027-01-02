@@ -335,12 +335,14 @@ try { $capInfo = ConvertFrom-Json $capOut } catch { }
 Check ($capInfo -and $capInfo.ok -and (Test-Path $capPath)) "monitor capture saved ($capPath, $($capInfo.label))"
 if ($capInfo -and $capInfo.ok) {
     $groundOut = Run-Py @"
-import base64, json, sys, urllib.request
+import base64, json, os, sys, urllib.request
 img = r'$capPath'
 b64 = base64.b64encode(open(img, 'rb').read()).decode()
-ids = [m.get('id') for m in json.loads(urllib.request.urlopen(
-    'http://127.0.0.1:8081/v1/models', timeout=5).read()).get('data') or []]
-model = next((i for i in ids if i == 'Qwen4-35B-A3B'), ids[0] if ids else None)
+# Use the same active-model resolution as the sidecar; live harnesses must not
+# pin a particular engine id.
+sys.path.insert(0, os.path.join(r'$Repo', 'voice'))
+import server
+model = server.engine_model()
 body = json.dumps({'model': model, 'stream': False, 'max_tokens': 200,
     'messages': [{'role': 'user', 'content': [
         {'type': 'text', 'text': 'one short sentence: what is on screen?'},
@@ -349,13 +351,13 @@ req = urllib.request.Request('http://127.0.0.1:8081/v1/chat/completions', data=b
     headers={'Content-Type': 'application/json'})
 obj = json.loads(urllib.request.urlopen(req, timeout=180).read())
 text = ((obj.get('choices') or [{}])[0].get('message') or {}).get('content') or ''
-print(json.dumps({'ok': not obj.get('error'), 'text': text,
+print(json.dumps({'ok': not obj.get('error'), 'model': model, 'text': text,
                   'error': obj.get('error')}))
 "@
     $ground = $null
     try { $ground = ConvertFrom-Json $groundOut } catch { }
-    Check ($ground -and $ground.ok -and $ground.text.Length -gt 0) "engine described the capture directly"
-    Write-Host "  engine on the captured image: $($ground.text)"
+    Check ($ground -and $ground.model -and $ground.ok -and $ground.text.Length -gt 0) "engine described the capture directly using active model $($ground.model)"
+    Write-Host "  engine on the captured image ($($ground.model)): $($ground.text)"
     # informational heuristic: real UI words of the windows on that monitor
     $overlap = $false
     $hitWord = $null

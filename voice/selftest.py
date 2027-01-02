@@ -10,7 +10,8 @@ What it proves, in order:
      through /stt-stream in 0.1 s chunks (the overlay's exact wire pattern),
      finish, and score the final transcript against expected words.
   4. /llm-stream: SSE deltas + done from the Basalt engine on 8081, with
-     first-delta timing. Skipped (not failed) when the engine is down.
+     first-delta timing and the dynamically selected model in meta. Skipped
+     (not failed) when the engine is down.
   5. /screen-context answers (stub contract).
 
 Prints one JSON result object on the last line; exit 0 = all present checks
@@ -49,6 +50,7 @@ TOKEN = _voice_token()
 TEST_TEXT = "The quick brown fox jumps over the lazy dog near the river bank."
 EXPECTED_WORDS = ["quick", "brown", "fox", "jumps", "lazy", "dog"]
 result = {"ok": True, "checks": {}, "errors": []}
+HEALTH_MODEL = None
 
 
 def fail(name, msg):
@@ -80,6 +82,7 @@ try:
     assert h.get("ok") is True
     result["checks"]["health"] = {"ms": int((time.time() - t0) * 1000),
                                   "engine": h.get("engine")}
+    HEALTH_MODEL = h.get("llmModel")
 except Exception as exc:
     fail("health", repr(exc))
     print(json.dumps(result))
@@ -164,6 +167,7 @@ try:
         first_delta = None
         full = ""
         n_deltas = 0
+        meta_model = None
         done = None
         with urllib.request.urlopen(req, timeout=180) as r:
             while True:
@@ -174,7 +178,9 @@ try:
                 if not line.startswith("data:"):
                     continue
                 ev = json.loads(line[5:])
-                if ev.get("type") == "delta":
+                if ev.get("type") == "meta":
+                    meta_model = ev.get("model")
+                elif ev.get("type") == "delta":
                     n_deltas += 1
                     if first_delta is None:
                         first_delta = time.time() - t0
@@ -185,9 +191,14 @@ try:
                 elif ev.get("type") == "error":
                     fail("llm", ev.get("error", "stream error"))
                     break
+        if not meta_model:
+            fail("llm", "missing model in meta event")
+        elif HEALTH_MODEL and meta_model != HEALTH_MODEL:
+            fail("llm", f"model changed between health and meta: {HEALTH_MODEL!r} -> {meta_model!r}")
         if done is None and n_deltas == 0:
             fail("llm", "no deltas and no done event")
         result["checks"]["llm"] = {
+            "model": meta_model, "healthModel": HEALTH_MODEL,
             "firstDeltaMs": int(first_delta * 1000) if first_delta is not None else None,
             "doneMs": int(done * 1000) if done is not None else None,
             "deltas": n_deltas, "chars": len(full), "text": full[:120]}

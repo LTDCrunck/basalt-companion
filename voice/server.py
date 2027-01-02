@@ -60,8 +60,9 @@ the captured image rides back as a user multimodal message, up to
 MAX_TOOL_ROUNDS rounds (then an answer-now note). The final round's
 deltas/done are the unchanged playroom event shape.
 
-The LLM model id is NEVER hardcoded: /v1/models is queried and cross-referenced
-with state.json (lastActiveModel / basaltAliasHolder); results cached 60 s.
+The LLM model id is resolved dynamically: /v1/models is queried and cross-referenced
+with state.json (lastActiveModel / basaltAliasHolder) and the configured alias in
+basalt_config.json; results cached 60 s.
 
 Stdlib only + numpy + sherpa-onnx (both already installed). The TTS engine is
 the kokoro-sapi `setup.exe` (assets shared at %LOCALAPPDATA%\\KokoroSapi - it is
@@ -98,6 +99,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))            # C:\Basalt\compani
 COMPANION = os.path.normpath(os.path.join(ROOT, ".."))       # C:\Basalt\companion
 WEB_DIR = os.path.join(COMPANION, "web", "voice")
 STATE_FILE = os.path.join(COMPANION, "state.json")
+CONFIG_FILE = os.path.join(os.path.dirname(COMPANION), "basalt_config.json")
 MODELS_DIR = os.path.join(COMPANION, "models", "stt")
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8378
 
@@ -617,25 +619,49 @@ ENGINE_LOCK = threading.Lock()
 
 
 def _state_hint_model():
-    """state.json's last-active Basalt entry mapped to an engine id, or None.
+    """Resolve state.json's preferred entry to an engine id, or return None.
 
-    state.json names config entries ("models/X.basalt"); the engine exposes
-    aliases + official ids. This is a PREFERENCE HINT only - /v1/models decides
-    what actually exists.
+    state.json names basalt_config.json entries ("models/X.basalt"), while the
+    engine exposes aliases. Map the selected entry to its configured alias so
+    differing filenames and engine ids still resolve. This is a PREFERENCE
+    HINT only - /v1/models decides what actually exists. If the config is
+    unavailable, retain the historical basename hint.
     """
+    selected = ""
     try:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             st = json.load(f)
         for key in ("lastActiveModel", "basaltAliasHolder"):
-            v = st.get(key) or ""
-            v = os.path.basename(str(v))
-            if v.endswith(".basalt"):
-                v = v[:-len(".basalt")]
-            if v:
-                return v
+            value = str(st.get(key) or "").strip()
+            if value:
+                selected = value
+                break
     except Exception:
         pass
-    return None
+    if not selected:
+        return None
+
+    normalized = os.path.normcase(os.path.normpath(selected.replace("\\", "/")))
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        for entry in cfg.get("models") or []:
+            if not isinstance(entry, dict):
+                continue
+            candidate = str(entry.get("model") or "").strip()
+            if not candidate:
+                continue
+            candidate = os.path.normcase(os.path.normpath(candidate.replace("\\", "/")))
+            if candidate == normalized:
+                alias = str(entry.get("alias") or "").strip()
+                return alias or selected.rsplit("/", 1)[-1]
+    except Exception:
+        pass
+
+    name = selected.rsplit("/", 1)[-1]
+    if name.endswith(".basalt"):
+        name = name[:-len(".basalt")]
+    return name
 
 
 def engine_model():
