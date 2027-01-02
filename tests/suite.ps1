@@ -36,7 +36,7 @@ function Test-SuitePathPattern([string]$Path, [string]$Pattern) {
 
 function Get-SuiteChanges([string]$RepoRoot, [string]$Base = 'HEAD') {
     $root = (Resolve-Path $RepoRoot).Path
-    $committed = @(git -C $root diff --name-only "$Base...HEAD" -- 2>$null)
+    $committed = @(git -C $root diff --name-only $Base -- 2>$null)
     if ($LASTEXITCODE -ne 0) {
         throw "Cannot compare against Git base '$Base'. Use -Mode full or a valid -Base."
     }

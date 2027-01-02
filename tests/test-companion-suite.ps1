@@ -76,9 +76,20 @@ try { Resolve-SuiteSelection -RepoRoot $RepoRoot -Mode focused -Only @('not-a-ha
 catch { $badOnly = $_.Exception.Message -match 'Unknown harness' }
 Check $badOnly 'unknown explicit harness names fail loudly'
 
-$changes = @(Get-SuiteChanges $RepoRoot 'HEAD')
-Check ($changes -contains 'tests/suite.ps1') 'Git selection includes tracked workspace modifications'
-Check ($changes -contains 'tests/run-companion-suite.ps1') 'Git selection includes new untracked runner files'
+$fixture = Join-Path $env:TEMP ('basalt-suite-git-fixture-' + $PID)
+New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+git init -b main $fixture | Out-Null
+git -C $fixture config user.email 'suite@example.invalid'
+git -C $fixture config user.name 'Suite Self-test'
+Set-Content -LiteralPath (Join-Path $fixture 'tracked.txt') -Value 'before'
+git -C $fixture add tracked.txt
+git -C $fixture commit -m 'fixture' | Out-Null
+Set-Content -LiteralPath (Join-Path $fixture 'tracked.txt') -Value 'after'
+Set-Content -LiteralPath (Join-Path $fixture 'untracked.txt') -Value 'new'
+$fixtureChanges = @(Get-SuiteChanges $fixture 'HEAD')
+Check ($fixtureChanges -contains 'tracked.txt') 'Git selection includes tracked workspace modifications'
+Check ($fixtureChanges -contains 'untracked.txt') 'Git selection includes untracked workspace files'
+Remove-Item -LiteralPath $fixture -Recurse -Force
 
 Check ((Format-SuiteEta 286) -eq 'ETA ~04:46') 'full-suite ETA formatter uses minutes:seconds'
 Check ((Format-SuiteEta 9) -eq 'ETA ~9s') 'short ETA formatter uses seconds'
