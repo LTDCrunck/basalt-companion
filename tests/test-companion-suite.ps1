@@ -21,7 +21,7 @@ $names = @(Get-SuiteHarnessNames $manifest)
 $canonical = @($manifest.harnesses | Where-Object { [bool]($_.canonical -ne $false) })
 Check ($names.Count -eq 14) 'manifest has exactly 14 canonical harnesses'
 Check ($names.Count -eq (@($names | Sort-Object -Unique).Count)) 'manifest harness names are unique'
-Check (([int](($canonical | Measure-Object -Property expectedChecks -Sum).Sum)) -eq 1390) 'manifest preserves the verified 1390-check total'
+Check (([int](($canonical | Measure-Object -Property expectedChecks -Sum).Sum)) -eq 1392) 'manifest preserves the verified 1392-check total'
 Check (([int](($canonical | Measure-Object -Property estimatedSeconds -Sum).Sum)) -eq 286) 'manifest timing baseline totals 286 seconds'
 Check (@($manifest.harnesses | Where-Object { $_.canonical -eq $false }).Count -eq 1) 'the runner self-test is explicitly non-canonical'
 

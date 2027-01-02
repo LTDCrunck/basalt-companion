@@ -160,7 +160,7 @@ the internal architecture and the house traps for anyone extending it; `C:\Basal
 
 ## Verification: full suite or focused changes
 
-The canonical suite has **14 harnesses / 1,390 checks**, but a small change does not
+The canonical suite has **14 harnesses / 1,392 checks**, but a small change does not
 need to run all of them. Use the visible runner:
 
 ```powershell
@@ -169,7 +169,7 @@ pwsh -NoProfile -STA -File tests\run-companion-suite.ps1
 
 # Explicit focused targets (fast agent inner loop)
 pwsh -NoProfile -STA -File tests\run-companion-suite.ps1 -Mode focused `
-  -Only verify-companion-fidelity,test-suspend
+  -Only 'verify-companion-fidelity,test-suspend'
 
 # Compare the current branch with a base, then select affected harnesses
 pwsh -NoProfile -STA -File tests\run-companion-suite.ps1 -Mode auto -Base origin/master
@@ -216,7 +216,7 @@ tests\                 run-companion-suite.ps1 - visible full/focused runner
                        suite.ps1 / suite.manifest.json - selection + timing data
                        test-companion-suite.ps1 - runner self-test
                        test-*.ps1 / verify-*.ps1 - 14 canonical harnesses,
-                       1390 checks (runtime PASS sum; details in AGENTS.md)
+                       1392 checks (runtime PASS sum; details in AGENTS.md)
 ```
 
 ## License

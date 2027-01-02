@@ -1,6 +1,6 @@
 {
   "suiteName": "Basalt Companion canonical verification suite",
-  "canonicalCheckTotal": 1390,
+  "canonicalCheckTotal": 1392,
   "harnesses": [
     {
       "name": "verify-companion-robustness",
@@ -12,7 +12,7 @@
       "name": "verify-companion-fidelity",
       "description": "Parse checks, dashboard rendering, live status, tray groups, About tabs/layout, links, and disposal",
       "estimatedSeconds": 6,
-      "expectedChecks": 138
+      "expectedChecks": 140
     },
     {
       "name": "verify-companion-binder",

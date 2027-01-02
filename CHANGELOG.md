@@ -17,7 +17,7 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
   top-screen overlay shows the current harness, detailed test focus, step/total,
   check counts, elapsed time and measured ETA; JSON reports and per-harness logs
   are retained under `%TEMP%\basalt-suite-runs`. `-Mode auto` selects from Git
-  changes, `-Mode focused -Only ...` targets exact harnesses, and `-Mode full`
+  changes, `-Mode focused -Only 'harness-a,harness-b'` targets exact harnesses, and `-Mode full`
   retains all 14 canonical harnesses. Documentation-only changes need no runtime
   harness; core/unknown changes conservatively escalate. CI uses auto selection
   for push/PR and full mode for manual release verification. The runner has a
@@ -30,7 +30,7 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 - Dedicated Basalt Companion application identity and multi-size rounded-hexagon
   icon: `Basalt.Companion` taskbar grouping, crisp 16-256 px icons for companion
   windows, and refined health-coloured tray marks. Icon geometry and window
-  wiring are pinned by the fidelity harness (138 checks).
+  wiring are pinned by the fidelity harness (140 checks).
 
 ### Changed
 - `companion.config.json` is now machine-local (gitignored); the committed
@@ -44,6 +44,9 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
   (R4); a comment typo fixed in `mcp-server.ps1` (R1).
 
 ### Fixed
+- About buttons and external/local links now use explicit WinForms event senders,
+  so clicks no longer fail on a null `$sender`. Null callback/target guards are in
+  place, and the fidelity harness performs real button/link click regressions.
 - The voice sidecar now resolves the active (or alias-holder) entry through
   `basalt_config.json` to its configured engine alias. A model whose filename
   differs from its alias - currently `Agent Venus` - is therefore no longer

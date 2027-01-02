@@ -513,17 +513,17 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                         standalone 41-check runner self-test (not part of the 14).
                         the canonical harnesses (audit P1-P8 baseline 574 on
                        2026-12-29; current 2027-01-02: robustness 113 + fidelity
-                       138 + binder 7 + worker 112 + doctor 45 + gateway 161 +
-                       cost 65 = 641)
+                       140 + binder 7 + worker 112 + doctor 45 + gateway 161 +
+                       cost 65 = 643)
                        + the gate probe (50) + the notify policy probe (110) +
                        the visibility probe (136) + the mcp probe (134) + the
                        digest page probe (21) + voice 205 + the suspend probe
-                       (93) = 1390 across 14 harnesses (the historical per-wave
+                       (93) = 1392 across 14 harnesses (the historical per-wave
                        "suite now N" records below stay as they were written);
-                       Counting method (post-v1.1.0 R2, updated 2027-01-02): 1390
+                       Counting method (post-v1.1.0 R2, updated 2027-01-02): 1392
                        is the RUNTIME PASS sum of the 14 harnesses' RESULT lines
-                       on the dev machine (previous 1350 baseline + 36 fidelity
-                       About/menu checks + four suspend/menu checks; recount:
+                       on the dev machine (previous 1390 baseline + two fidelity
+                       About click checks; recount:
                        run each harness, sum its RESULT line);
                        a static grep of Check/Assert call-sites is a
                        DIFFERENT, higher metric (~1.4k across the 17 files
@@ -1532,9 +1532,9 @@ is derived from state, CHANGELOG.md and Git, and quick actions close it before
 invoking the existing companion action. The privacy tab states network contacts,
 local files/retention and sharing cautions without reading secrets or conversations;
 the legal tab links the MIT file, third-party notices and project credits. The
-local RUNBOOK action opens `C:\Basalt\RUNBOOK.md`. Fidelity adds 36 checks
-(138 total), suspend/tray adds four (93 total), and the canonical suite is now
-1390 checks across the 14 harnesses; all four tabs were also visually inspected.
+local RUNBOOK action opens `C:\Basalt\RUNBOOK.md`. Fidelity adds 38 checks
+(140 total), suspend/tray adds four (93 total), and the canonical suite is now
+1392 checks across the 14 harnesses; all four tabs were also visually inspected.
 
 The 2027-01-02 verification UX wave added `tests\run-companion-suite.ps1`,
 `suite.ps1`, `suite.manifest.json` and the standalone 41-check
@@ -1542,8 +1542,8 @@ The 2027-01-02 verification UX wave added `tests\run-companion-suite.ps1`,
 checks, elapsed and ETA; auto/focused mode selects from Git changes and full mode
 retains the release gate. CI push/PR now uses auto selection, while manual
 workflow_dispatch runs the full canonical suite + runner self-test. The complete
-14-harness suite was re-verified at 1390 checks before this runner-only wave; the
-runner self-test and focused fidelity/binder runs are green after it.
+14-harness suite was verified at 1390 checks before the About click regressions;
+the focused About harnesses and runner self-test are green after it.
 
 ## Related
 

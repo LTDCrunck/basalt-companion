@@ -134,6 +134,8 @@ function Get-AboutOverview {
 
 function Invoke-AboutAction([System.Windows.Forms.Control]$Control, [scriptblock]$Action) {
     try {
+        if ($null -eq $Control) { throw 'About action has no source control.' }
+        if ($null -eq $Action) { throw 'About action has no registered callback.' }
         $form = $Control.FindForm()
         if ($form) { $form.Close() }
         & $Action
@@ -266,10 +268,11 @@ function New-AboutButton([string]$Text) {
 
 function Add-AboutButtonAction([System.Windows.Forms.Button]$Button, [scriptblock]$Action) {
     $Button.Tag = $Action
-    $Button.Add_Click({ Invoke-AboutAction $sender $sender.Tag })
+    $Button.Add_Click({ param($sender, $e) Invoke-AboutAction $sender $sender.Tag })
 }
 
 function New-AboutLink([string]$Text, [string]$Target) {
+    if ([string]::IsNullOrWhiteSpace($Target)) { throw 'About link requires a target.' }
     $link = New-Object System.Windows.Forms.LinkLabel
     $link.Text = $Text
     $link.Font = New-AboutFont 10.5
@@ -283,7 +286,7 @@ function New-AboutLink([string]$Text, [string]$Target) {
     $link.Cursor = [System.Windows.Forms.Cursors]::Hand
     $link.UseMnemonic = $false
     $link.Tag = $Target
-    $link.Add_Click({ Invoke-AboutTarget $sender $sender.Tag })
+    $link.Add_Click({ param($sender, $e) Invoke-AboutTarget $sender $sender.Tag })
     return $link
 }
 

@@ -491,6 +491,41 @@ Assert ($aboutPaths[0].Visible -and $aboutPaths[0].Width -gt 100) 'Overview loca
 $aboutOverviewValues = @($aboutAll | Where-Object { $_.Width -gt 0 -and $_.Height -gt 0 })
 Assert ($aboutOverviewValues.Count -ge 12) 'Overview key/value labels and locations retain readable layout bounds'
 
+# Real event-path regression: implicit $sender was null in the original handlers,
+# so every About button/link failed before its callback or target was reached.
+$script:aboutButtonActionRan = $false
+$aboutActionForm = New-Object System.Windows.Forms.Form
+$aboutActionForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+$aboutActionForm.Location = New-Object System.Drawing.Point(-3000, -3000)
+$aboutActionButton = New-Object System.Windows.Forms.Button
+$aboutActionForm.Controls.Add($aboutActionButton)
+Add-AboutButtonAction $aboutActionButton { $script:aboutButtonActionRan = $true }
+$aboutActionForm.Show()
+[System.Windows.Forms.Application]::DoEvents()
+$aboutActionButton.PerformClick()
+Assert $script:aboutButtonActionRan 'About button Click has a non-null sender and executes its callback'
+if (-not $aboutActionForm.IsDisposed) { $aboutActionForm.Dispose() }
+
+$script:aboutLinkTarget = $null
+$aboutLinkForm = New-Object System.Windows.Forms.Form
+$aboutLinkForm.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+$aboutLinkForm.Location = New-Object System.Drawing.Point(-3000, -3000)
+$aboutLink = New-AboutLink 'Test external link' 'https://example.invalid/about-click'
+$aboutLinkForm.Controls.Add($aboutLink)
+function Start-Process { param([string]$FilePath) $script:aboutLinkTarget = $FilePath }
+try {
+    $aboutLinkForm.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+    # LinkLabel.PerformClick does not raise Click on this WinForms build; OnClick
+    # is the protected event path used by real pointer clicks.
+    $onClick = $aboutLink.GetType().GetMethod('OnClick', [System.Reflection.BindingFlags]'NonPublic,Instance')
+    $null = $onClick.Invoke($aboutLink, @([System.EventArgs]::Empty))
+    Assert ($script:aboutLinkTarget -eq 'https://example.invalid/about-click') 'About link Click has a non-null sender and opens its external target'
+} finally {
+    Remove-Item function:Start-Process -Force -ErrorAction SilentlyContinue
+    if (-not $aboutLinkForm.IsDisposed) { $aboutLinkForm.Dispose() }
+}
+
 Write-Host "== 11. health panel opens and closes =="
 try {
     $closer = New-Object System.Windows.Forms.Timer

@@ -26,6 +26,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Native-command callers often pass -Only 'a,b' as one string; support both that
+# reliable form and true PowerShell arrays.
+$Only = @($Only | ForEach-Object { ([string]$_ -split ',') | ForEach-Object { $_.Trim() } })
 if ($Full.IsPresent -and $Focused.IsPresent) { throw 'Choose either -Full or -Focused, not both.' }
 if ($Full.IsPresent) { $Mode = 'full' }
 elseif ($Focused.IsPresent -and $Mode -eq 'auto') { $Mode = 'focused' }
