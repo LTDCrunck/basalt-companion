@@ -32,6 +32,9 @@
 #                               $StateFile/$LogFile/$Gateway*/$TtsSetupExe/...
 #                               into this script's scope.
 #   modules\logging.ps1         CLog/Log-Throttled + the "companion starting" log line
+#   modules\icon.ps1            Basalt.Companion process identity + shared multi-size
+#                               application icon; load after logging and BEFORE the
+#                               first window is created (taskbar grouping depends on it)
 #   modules\state.ps1           palette, state.json load/save, all $script: runtime
 #                               variables (the single-instance mutex sits between these
 #                               two in the entry script - `exit` in a dot-sourced file
@@ -240,6 +243,8 @@ if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Ou
 
 # ---------- modules (dot-sourced into this script's scope; order matters) ----------
 . "$PSScriptRoot\modules\logging.ps1"
+. "$PSScriptRoot\modules\icon.ps1"
+Initialize-BasaltAppIdentity
 # Audit P1: surface any path-config degradation (missing/invalid
 # companion.config.json, absent TTS exe) in the human log.
 foreach ($w in @($script:CompanionConfigWarnings)) { CLog "paths: $w" }

@@ -546,6 +546,7 @@ function Layout-Dashboard($f) {
 function New-Dashboard {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = 'Basalt companion - live'
+    Set-BasaltFormIcon $f
     $f.BackColor = $Col.bg
     $f.ClientSize = New-Object System.Drawing.Size(980, 590)
     $f.StartPosition = 'CenterScreen'

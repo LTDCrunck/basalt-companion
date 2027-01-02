@@ -26,8 +26,11 @@ function Assert($cond, [string]$what) {
 
 Write-Host "== 1. parse checks (files I touched: zero errors required) =="
 $mine = @(
+    (Join-Path $RepoRoot 'basalt-companion.ps1'),
+    (Join-Path $RepoRoot 'modules\icon.ps1'),
     (Join-Path $RepoRoot 'modules\state.ps1'),
     (Join-Path $RepoRoot 'modules\dashboard.ps1'),
+    (Join-Path $RepoRoot 'modules\dashboard-wv2.ps1'),
     (Join-Path $RepoRoot 'modules\tray.ps1')
 )
 foreach ($fp in $mine) {
@@ -94,7 +97,7 @@ catch { Write-Host "  note: SetHighDpiMode failed: $($_.Exception.Message)" }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 Write-Host "== 3. dot-source modules (entry order, timers skipped) =="
-foreach ($m in @('logging', 'state', 'analytics', 'process-tree', 'disk', 'events', 'cost', 'dashboard-geom', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'suspend', 'tray-voice', 'tray')) {
+foreach ($m in @('logging', 'icon', 'state', 'analytics', 'process-tree', 'disk', 'events', 'cost', 'dashboard-geom', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'suspend', 'tray-voice', 'tray')) {
     try { . (Join-Path $RepoRoot "modules\$m.ps1"); Write-Host "  sourced: $m" }
     catch { Assert $false "dot-source $m`: $($_.Exception.Message)" }
 }
@@ -106,6 +109,66 @@ if ($icoFiles.Count -gt 0) {
     $b = [System.IO.File]::ReadAllBytes($icoFiles[0].FullName)
     Assert (($b.Length -gt 20) -and ([BitConverter]::ToUInt16($b, 0) -eq 0) -and ([BitConverter]::ToUInt16($b, 2) -eq 1) -and ([BitConverter]::ToUInt16($b, 4) -eq 4)) 'ICO file format valid (4 PNG entries)'
 } else { Assert $false 'ICO temp file found' }
+
+Write-Host "== 3b. dedicated application icon + taskbar identity =="
+$appIcoPath = Join-Path $RepoRoot 'assets\basalt-icon.ico'
+Assert (Test-Path $appIcoPath) 'committed assets\basalt-icon.ico exists'
+try {
+    $appIcoBytes = [System.IO.File]::ReadAllBytes($appIcoPath)
+    Assert (($appIcoBytes.Length -gt 22) -and ([BitConverter]::ToUInt16($appIcoBytes, 0) -eq 0) -and
+            ([BitConverter]::ToUInt16($appIcoBytes, 2) -eq 1)) 'application ICONDIR header is valid'
+    $appIcoCount = [BitConverter]::ToUInt16($appIcoBytes, 4)
+    $appIcoSizes = @()
+    $appIcoPngsOk = $true
+    for ($i = 0; $i -lt $appIcoCount; $i++) {
+        $entry = 6 + 16 * $i
+        $width = [int]$appIcoBytes[$entry]
+        if ($width -eq 0) { $width = 256 }
+        $appIcoSizes += $width
+        $height = [int]$appIcoBytes[$entry + 2]
+        if ($height -eq 0) { $height = 256 }
+        $dataOffset = [BitConverter]::ToUInt32($appIcoBytes, $entry + 12)
+        $dataSize = [BitConverter]::ToUInt32($appIcoBytes, $entry + 8)
+        if (($dataOffset + $dataSize) -gt $appIcoBytes.Length) { $appIcoPngsOk = $false }
+        $pngOffset = [int]$dataOffset
+        if ($dataSize -lt 8 -or $appIcoBytes[$pngOffset] -ne 137 -or $appIcoBytes[$pngOffset + 1] -ne 80 -or
+            $appIcoBytes[$pngOffset + 2] -ne 78 -or $appIcoBytes[$pngOffset + 3] -ne 71) { $appIcoPngsOk = $false }
+    }
+    foreach ($required in @(16, 24, 32, 48, 64, 256)) {
+        Assert ($appIcoSizes -contains $required) "application ICO includes ${required}px entry"
+    }
+    Assert $appIcoPngsOk 'every application ICO entry has bounded PNG data'
+    $testAppIcon = Get-BasaltAppIcon
+    Assert ($null -ne $testAppIcon -and $testAppIcon.Handle -ne [IntPtr]::Zero) 'application icon loads with a valid Win32 handle'
+    $appBitmap = New-Object System.Drawing.Bitmap(32, 32)
+    $appGraphics = [System.Drawing.Graphics]::FromImage($appBitmap)
+    $appGraphics.DrawIcon($testAppIcon, 0, 0)
+    $appGraphics.Dispose()
+    Assert ($appBitmap.GetPixel(16, 16).A -gt 200) 'application icon has an opaque faceted center'
+    $appTopPixel = $appBitmap.GetPixel(16, 6)
+    Assert ($appTopPixel.A -gt 200 -and $appTopPixel.G -gt 150) 'application icon has a closed rounded north corner'
+    $appRightPixel = $appBitmap.GetPixel(24, 16)
+    Assert ($appRightPixel.A -gt 200 -and $appRightPixel.G -gt 150) 'application icon has a closed east flat side'
+    Assert ($appBitmap.GetPixel(1, 1).A -eq 0) 'application icon preserves transparent corners'
+    $appBitmap.Dispose()
+} catch { Assert $false "application ICO inspection: $($_.Exception.Message)" }
+
+$entrySource = Get-Content (Join-Path $RepoRoot 'basalt-companion.ps1') -Raw
+Assert ($entrySource -match [regex]::Escape('. "$PSScriptRoot\modules\icon.ps1"')) 'entry dot-sources icon.ps1'
+Assert ($entrySource -match 'Initialize-BasaltAppIdentity') 'entry initializes the companion process identity'
+$iconSource = Get-Content (Join-Path $RepoRoot 'modules\icon.ps1') -Raw
+Assert ($iconSource -match "SetCurrentProcessExplicitAppUserModelID\('Basalt\.Companion'\)") 'process identity is Basalt Companion'
+Initialize-BasaltAppIdentity
+Assert ($null -ne ('BasaltCompanion.W32AppIdentity' -as [type])) 'native taskbar identity helper compiles and is available'
+$iconContractFiles = @('modules\dashboard.ps1', 'modules\dashboard-wv2.ps1', 'modules\voice-overlay.ps1',
+    'modules\gate-window.ps1', 'modules\log-viewer.ps1', 'modules\config-history.ps1', 'modules\kv.ps1',
+    'modules\tray.ps1', 'modules\tray-voice.ps1')
+foreach ($relative in $iconContractFiles) {
+    $source = Get-Content (Join-Path $RepoRoot $relative) -Raw
+    $titledForms = ([regex]::Matches($source, '(?m)^\s*\$f\s*=\s*New-Object\s+System\.Windows\.Forms\.Form')).Count
+    $iconAssignments = ([regex]::Matches($source, '(?m)^\s*Set-BasaltFormIcon\s+\$f')).Count
+    Assert ($titledForms -gt 0 -and $titledForms -eq $iconAssignments) "$relative assigns the app icon to every titled form ($iconAssignments/$titledForms)"
+}
 
 Write-Host "== 4. seed realistic state =="
 $now = Get-Date
@@ -159,6 +222,7 @@ try {
     Layout-Dashboard $script:dashboard
     Update-DashboardHead
     Assert $true 'New-Dashboard + Show + Layout + Update-DashboardHead ran'
+    Assert ($null -ne $script:dashboard.Icon -and $script:dashboard.Icon.Handle -eq $testAppIcon.Handle) 'classic dashboard uses the dedicated application icon'
 } catch { Assert $false "dashboard build/show: $($_.Exception.Message) | $($_.ScriptStackTrace)" }
 
 $panels = @{

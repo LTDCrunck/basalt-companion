@@ -230,6 +230,7 @@ function Show-VoiceOverlay([string]$trigger) {
     try {
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Basalt voice companion'
+        Set-BasaltFormIcon $f
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
         $f.BackColor = $Col.bg
         $f.ClientSize = New-Object System.Drawing.Size(400, 600)

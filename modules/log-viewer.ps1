@@ -747,6 +747,7 @@ function Show-EventViewer {
         [void](Init-EventDrawCache)
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Event log - events.jsonl (read-only)'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
         $f.MaximizeBox = $true; $f.MinimizeBox = $true

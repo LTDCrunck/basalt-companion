@@ -122,6 +122,7 @@ function Toast([string]$t, [string]$x, [string]$k = 'Info') { Write-Host "TOAST 
 if (-not $env:BASALT_VOICE_UDF) { $env:BASALT_VOICE_UDF = Join-Path $env:TEMP "opencode\voice-ov-probe-$PID" }
 
 . "$Dir\modules\logging.ps1"
+. "$Dir\modules\icon.ps1"
 . "$Dir\modules\state.ps1"
 . "$Dir\modules\events.ps1"
 . "$Dir\modules\dashboard-geom.ps1"

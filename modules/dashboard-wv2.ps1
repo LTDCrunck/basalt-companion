@@ -112,6 +112,7 @@ function Show-Wv2Dashboard {
         if (-not (Test-Path $script:wv2Udf)) { New-Item -ItemType Directory -Path $script:wv2Udf -Force | Out-Null }
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Basalt companion - live'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.ClientSize = New-Object System.Drawing.Size(1100, 680)
         $f.StartPosition = 'CenterScreen'

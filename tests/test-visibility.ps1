@@ -71,6 +71,7 @@ $KvIndexerBytes   = 1280
 
 # ---------- dot-source the real modules under test ----------
 . "$ModDir\logging.ps1"
+. "$ModDir\icon.ps1"
 . "$ModDir\state.ps1"
 . "$ModDir\models.ps1"
 . "$ModDir\kv.ps1"

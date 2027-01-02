@@ -344,6 +344,7 @@ function Show-PttKeyDialog {
         Unregister-VoicePttHotkey      # capturing Ctrl+F1 must not fire the OLD registration behind the dialog
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Push-to-talk key'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
         $f.ClientSize = New-Object System.Drawing.Size(360, 230)

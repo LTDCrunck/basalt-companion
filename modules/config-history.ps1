@@ -268,6 +268,7 @@ function Show-ConfigHistoryWindow {
     try {
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Config history - basalt_config.json'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
         $f.MaximizeBox = $false; $f.MinimizeBox = $false

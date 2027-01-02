@@ -401,6 +401,7 @@ function Show-GateWindow {
     try {
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Memory and resource usage'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
         $f.MaximizeBox = $false; $f.MinimizeBox = $false

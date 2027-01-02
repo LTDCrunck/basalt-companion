@@ -44,6 +44,27 @@ function New-HexPoints([double]$cx, [double]$cy, [double]$r) {
     }
     return $pts.ToArray()
 }
+function New-RoundedHexPath([double]$cx, [double]$cy, [double]$r, [double]$corner) {
+    $points = @(New-HexPoints $cx $cy $r)
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $last = $null
+    for ($i = 0; $i -lt 6; $i++) {
+        $p = $points[$i]
+        $prev = $points[($i + 5) % 6]
+        $next = $points[($i + 1) % 6]
+        $dp = [math]::Sqrt(([double]$p.X - $prev.X) * ([double]$p.X - $prev.X) + ([double]$p.Y - $prev.Y) * ([double]$p.Y - $prev.Y))
+        $dn = [math]::Sqrt(([double]$next.X - $p.X) * ([double]$next.X - $p.X) + ([double]$next.Y - $p.Y) * ([double]$next.Y - $p.Y))
+        $a = New-Object System.Drawing.PointF([single]($p.X + ($prev.X - $p.X) * $corner / $dp), [single]($p.Y + ($prev.Y - $p.Y) * $corner / $dp))
+        $b = New-Object System.Drawing.PointF([single]($p.X + ($next.X - $p.X) * $corner / $dn), [single]($p.Y + ($next.Y - $p.Y) * $corner / $dn))
+        $c1 = New-Object System.Drawing.PointF([single]($a.X + 2.0 / 3.0 * ($p.X - $a.X)), [single]($a.Y + 2.0 / 3.0 * ($p.Y - $a.Y)))
+        $c2 = New-Object System.Drawing.PointF([single]($b.X + 2.0 / 3.0 * ($p.X - $b.X)), [single]($b.Y + 2.0 / 3.0 * ($p.Y - $b.Y)))
+        if ($i -eq 0) { $path.AddLine($a, $a) } else { $path.AddLine($last, $a) }
+        $path.AddCurve([System.Drawing.PointF[]]@($c1, $c2, $b))
+        $last = $b
+    }
+    $path.CloseFigure()
+    return $path
+}
 function Render-BasaltMaster([System.Drawing.Color]$c) {
     $bmp = New-Object System.Drawing.Bitmap(48, 48)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -51,23 +72,26 @@ function Render-BasaltMaster([System.Drawing.Color]$c) {
         $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
         $g.Clear([System.Drawing.Color]::Transparent)
         $cx = 24.0; $cy = 24.0
-        $hexOuter = New-Object System.Drawing.Drawing2D.GraphicsPath
-        $hexOuter.AddPolygon([System.Drawing.PointF[]]@(New-HexPoints $cx $cy 16.0))
+        $hexOuter = New-RoundedHexPath $cx $cy 16.0 2.5
         # soft outer glow (wide, faint stroke)
         $penGlow = New-Object System.Drawing.Pen((New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(70, $c.R, $c.G, $c.B))), 7.0)
         $penGlow.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
         $g.DrawPath($penGlow, $hexOuter)
         $penGlow.Dispose()
-        # dark crystal body
-        $brushBody = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(245, 22, 24, 33))
-        $g.FillPath($brushBody, $hexOuter); $brushBody.Dispose()
-        # crisp status ring
+        # Closed status-coloured ring around a dark crystal body. Filling an inset
+        # polygon avoids the open miter/notch a stroked pointy hexagon leaves at top.
+        $brushRing = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(240, $c.R, $c.G, $c.B))
+        $g.FillPath($brushRing, $hexOuter)
         $penRing = New-Object System.Drawing.Pen((New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(240, $c.R, $c.G, $c.B))), 2.5)
         $penRing.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
-        $g.DrawPath($penRing, $hexOuter); $penRing.Dispose()
+        $g.DrawPath($penRing, $hexOuter)
+        $brushRing.Dispose(); $penRing.Dispose()
+        $brushBody = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(245, 22, 24, 33))
+        $hexBody = New-RoundedHexPath $cx $cy 13.5 2.0
+        $g.FillPath($brushBody, $hexBody)
+        $brushBody.Dispose(); $hexBody.Dispose()
         # faceted inner gem: solid status colour + a white facet highlight
-        $gem = New-Object System.Drawing.Drawing2D.GraphicsPath
-        $gem.AddPolygon([System.Drawing.PointF[]]@(New-HexPoints $cx $cy 8.0))
+        $gem = New-RoundedHexPath $cx $cy 8.0 1.25
         $brushGem = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(245, $c.R, $c.G, $c.B))
         $g.FillPath($brushGem, $gem); $brushGem.Dispose()
         $facet = New-Object System.Drawing.Drawing2D.GraphicsPath
@@ -287,6 +311,7 @@ function Show-CompanionHealth {
 
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Companion health'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
         # 2026-12-14 (Wave B S1+S2): two extra lines (remote traffic + tailnet peers)
@@ -592,6 +617,7 @@ function Show-TokenRotated {
     try {
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Gateway token rotated'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
         $f.ClientSize = New-Object System.Drawing.Size(470, 190)
@@ -754,6 +780,7 @@ function Show-QuietHoursSettings {
         $pol = Get-NotifyPolicy $script:state
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Quiet hours'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
         $f.ClientSize = New-Object System.Drawing.Size(320, 190)
@@ -837,6 +864,7 @@ function Show-ScheduleStartDialog {
     try {
         $f = New-Object System.Windows.Forms.Form
         $f.Text = 'Schedule server start'
+        Set-BasaltFormIcon $f
         $f.BackColor = $Col.bg
         $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
         $f.ClientSize = New-Object System.Drawing.Size(330, 160)

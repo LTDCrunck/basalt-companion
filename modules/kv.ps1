@@ -371,6 +371,7 @@ function Show-KvWindow {
     if (-not $info) { Toast 'KV' 'Cannot read the KV configuration.' 'Error'; return }
     $f = New-Object System.Windows.Forms.Form
     $f.Text = "KV cache - $($info.backend) / $($info.modelLabel)"
+    Set-BasaltFormIcon $f
     $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.ShowInTaskbar = $false
     $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
