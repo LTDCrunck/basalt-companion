@@ -152,14 +152,37 @@ guardrails ship (all documented in `web\voice\CONTRACT.md`):
   secrecy from local users (the token rides the process command line + the
   token file).
 
-## 6. Running + verifying
+## 6. LLM model selection
+
+The overlay sends no model ID. `voice\server.py` resolves the model for each
+`/llm-stream` turn as follows:
+
+1. Query `http://127.0.0.1:8081/v1/models` for the IDs the engine advertises.
+2. Read the preference hint from `state.json`: `lastActiveModel` first, then
+   `basaltAliasHolder`.
+3. Match that entry's path against `models[]` in `basalt_config.json` and use its
+   configured `alias`. This matters when the filename and engine ID differ - for
+   example `models/Agent-Venus-35B-A3B.basalt` configures the alias
+   `Agent-Venus-35BA3B`.
+4. If the resolved hint is not advertised, retain the existing fallback order:
+   the pinned `Qwen4-35B-A3B` ID when present, otherwise the first advertised ID.
+
+The selected ID and ID list are cached for 60 seconds, used for every generation
+round in the turn, and returned in the SSE `meta` event and `/health` `llmModel`.
+
+`python tests\test_voice_model.py` covers active-entry and holder alias mapping,
+stale hints, and both fallbacks. It runs from `verify-companion-voice.ps1`.
+
+## 7. Running + verifying
 
 - The companion spawns the sidecar hidden (tray "Voice companion" /
   `start-voice-companion.cmd`); stdout is captured to `voice\voice-service.log`
   (rotated >2 MB). Manual run: `python voice\server.py [port]`.
 - Health: `GET http://127.0.0.1:8378/health` - `stt`, `tts` (exe/error/workers),
-  `engine`, `vision`, `sessions` blocks; the contract lives in
+  `engine`, `llmModel`, `vision`, `sessions` blocks; the contract lives in
   `web\voice\CONTRACT.md`.
-- Closed loop: `python voice\selftest.py` (TTS -> STT), and the harnesses
-  `tests\verify-companion-voice.ps1` + `tests\test-voice-sessions.ps1` +
-  `tests\test-voice-vision.ps1`.
+- Closed loop: `python voice\selftest.py` (TTS -> STT plus LLM model reporting),
+  and the harnesses `tests\verify-companion-voice.ps1` +
+  `tests\test-voice-sessions.ps1` + `tests\test-voice-vision.ps1`. The live
+  harnesses resolve the current model at runtime; they do not pin a particular
+  engine ID.

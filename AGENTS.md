@@ -497,13 +497,14 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                        worker 112 + doctor 45 + gateway 161 + cost 65 = 574)
                        + the gate probe (50) + the notify policy probe (110) +
                        the visibility probe (136) + the mcp probe (134) + the
-                       digest page probe (21) + voice 203 + the suspend probe
-                       (89) = 1317 across 14 harnesses (the historical per-wave
+                       digest page probe (21) + voice 205 + the suspend probe
+                       (89) = 1319 across 14 harnesses (the historical per-wave
                        "suite now N" records below stay as they were written);
-                       Counting method (post-v1.1.0 R2): 1317 is the RUNTIME
+                       Counting method (post-v1.1.0 R2, updated 2027-01-02): 1319 is the RUNTIME
                        PASS sum of the 14 harnesses' RESULT lines on the dev
-                       machine (recount: run each harness, sum its RESULT
-                       line); a static grep of Check/Assert call-sites is a
+                       machine (previous 1317 baseline + two voice model-resolution
+                       checks; recount: run each harness, sum its RESULT line);
+                       a static grep of Check/Assert call-sites is a
                        DIFFERENT, higher metric (~1.4k across the 17 files
                        carrying checks - some checks sit behind
                        environment/machine-ready gates and loops, and the

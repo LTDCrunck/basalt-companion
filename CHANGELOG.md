@@ -23,6 +23,14 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
   the STT models' upstream sources are documented in `voice\README.md` §4
   (R4); a comment typo fixed in `mcp-server.ps1` (R1).
 
+### Fixed
+- The voice sidecar now resolves the active (or alias-holder) entry through
+  `basalt_config.json` to its configured engine alias. A model whose filename
+  differs from its alias - currently `Agent Venus` - is therefore no longer
+  displaced by the fallback model. Live voice harnesses resolve the current
+  model dynamically, and `tests\test_voice_model.py` adds five regression checks
+  for alias mapping and fallback behavior.
+
 ## [1.1.0] - 2026-12-29
 
 The audit-remediation wave: ten commits closing the P1-P8 audit findings.
