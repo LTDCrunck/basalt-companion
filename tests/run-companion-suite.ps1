@@ -343,6 +343,14 @@ function Invoke-SuiteHarness($Harness, [int]$Index) {
     if (Test-Path $stderr) { $lines += @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue) }
     $checks = Get-SuiteCheckCount $lines
     $status = if ($exitCode -eq 0) { 'passed' } else { 'failed' }
+    if ($status -ne 'passed') {
+        # Redirected child logs otherwise leave CI with only a harness-level failure.
+        # Surface the actual failed checks (or the tail for a crash before RESULT:).
+        Write-Host "FAILED_LOG $stdout"
+        $failureLines = @($lines | Where-Object { $_ -match '\bFAIL:' })
+        if ($failureLines.Count -eq 0) { $failureLines = @($lines | Select-Object -Last 30) }
+        foreach ($line in $failureLines) { Write-Host $line }
+    }
     $record = [pscustomobject]@{
         name = [string]$Harness.name
         description = [string]$Harness.description

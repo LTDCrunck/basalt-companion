@@ -242,6 +242,15 @@ Check ($loadErrors.Count -eq 0) "the module chain dot-sources without errors$(if
 Check ($null -ne (Get-Command Show-GateWindow -ErrorAction SilentlyContinue)) 'gate-window.ps1 loaded (Show-GateWindow defined)'
 Check ($null -ne (Get-Command Update-GateWindowLive -ErrorAction SilentlyContinue)) 'gate-window.ps1 loaded (Update-GateWindowLive defined)'
 
+# Hosted CI has no RTX / nvidia-smi and no running Basalt engine. Probe those
+# sources once before the window opens: CI must see graceful empty/unreadable
+# state, while a real local machine keeps the strict populated-telemetry checks.
+# The cache makes these measurements reusable by the window and section 3.
+$isCiHarness = $env:GITHUB_ACTIONS -eq 'true'
+$probeMemMap = Get-GateGpuMemMap
+$probeGpuRows = @(Get-GateGpuRows 40)
+$probeHasGpuTelemetry = $probeGpuRows.Count -gt 0
+
 # the window probe: open it, let the 4 s refresh run, report, exercise the End
 # path on a DEAD pid (taskkill "not found" - no dialog), close.
 $script:probeAt = (Get-Date).AddMilliseconds(5200)
@@ -257,15 +266,24 @@ $pump.Add_Tick({
         Check ([bool]$w.GateHeadLine.Text) "the header reports the gate state ($($w.GateHeadLine.Text.Substring(0, [Math]::Min(60, $w.GateHeadLine.Text.Length))))"
         Check ($w.GateRamRows.Controls.Count -gt 0) "the memory panel lists processes ($($w.GateRamRows.Controls.Count) rows)"
         Check ($w.GateRamLine.Text -match 'free RAM') "the memory line is live ($($w.GateRamLine.Text.Substring(0, [Math]::Min(70, $w.GateRamLine.Text.Length))))"
-        Check ($w.GateGpuRows.Controls.Count -gt 0) "the GPU panel lists holders ($($w.GateGpuRows.Controls.Count) rows)"
-        Check ($w.GateGpuLine.Text -match 'VRAM free') "the GPU line is live ($($w.GateGpuLine.Text.Substring(0, [Math]::Min(70, $w.GateGpuLine.Text.Length))))"
+        if ($isCiHarness) {
+            Check (-not $probeHasGpuTelemetry -or $w.GateGpuRows.Controls.Count -gt 0) "the GPU panel is empty without telemetry or populated with it ($($w.GateGpuRows.Controls.Count) rows)"
+            Check ($w.GateGpuLine.Text -match 'VRAM free' -or $w.GateGpuLine.Text -match 'VRAM: unreadable') "the GPU line reports live telemetry or the no-GPU fallback ($($w.GateGpuLine.Text.Substring(0, [Math]::Min(70, $w.GateGpuLine.Text.Length))))"
+        } else {
+            Check ($w.GateGpuRows.Controls.Count -gt 0) "the GPU panel lists holders ($($w.GateGpuRows.Controls.Count) rows)"
+            Check ($w.GateGpuLine.Text -match 'VRAM free') "the GPU line is live ($($w.GateGpuLine.Text.Substring(0, [Math]::Min(70, $w.GateGpuLine.Text.Length))))"
+        }
         Check ($w.GateDiskLine.Text -match 'GiB free') "the disk line is live ($($w.GateDiskLine.Text.Substring(0, [Math]::Min(70, $w.GateDiskLine.Text.Length))))"
         # the End path: a dead pid -> taskkill "not found" -> no dialog, window survives
         Stop-GateProcess @{ pid = 999999; name = 'ghost'; isBasalt = $false; basaltTag = '' } $w
         Check (-not $w.IsDisposed) 'the End path on a dead pid keeps the window alive (no dialog)'
-        # the Basalt map marks the live serve/launcher processes (this box runs them)
+        # The local engine is running; CI must not invent Basalt process marks.
         $bm = Get-BasaltProcMap
-        Check ($bm.Count -ge 1) "Get-BasaltProcMap marks Basalt's own processes ($($bm.Count) marked)"
+        if ($isCiHarness) {
+            Check ($bm.Count -eq 0) "CI has no Basalt engine and Get-BasaltProcMap marks no processes ($($bm.Count) marked)"
+        } else {
+            Check ($bm.Count -ge 1) "Get-BasaltProcMap marks Basalt's own processes ($($bm.Count) marked)"
+        }
         $w.Close()
     } catch { Check $false "window probe: $($_.Exception.Message)" }
     [System.Windows.Forms.Application]::ExitThread()
@@ -281,11 +299,17 @@ Write-Host 'Section 3: the 2026-12-21 UX fixes (VRAM counters, in-place rows, Gi
 # ---- 3a: the GPU per-process VRAM counters (Task Manager's own source) ----
 $memMap = Get-GateGpuMemMap
 Check ($memMap -is [hashtable]) 'Get-GateGpuMemMap returns a pid->bytes map (the counters are readable)'
-Check ($memMap.Count -gt 0) "the GPU Process Memory counters report per-process VRAM ($($memMap.Count) pids)"
 $gpuRows = @(Get-GateGpuRows 40)
-Check ($gpuRows.Count -gt 0) "Get-GateGpuRows lists GPU holders ($($gpuRows.Count) rows)"
 $withAmt = @($gpuRows | Where-Object { $null -ne $_.mib -and $_.mib -ge 1 }).Count
-Check ($withAmt -gt 0) "$withAmt of those rows carry a real MiB amount (the all-N/A list is gone)"
+if ($isCiHarness -and -not $probeHasGpuTelemetry) {
+    Check ($memMap.Count -eq 0) "CI without a GPU returns an empty pid map ($($memMap.Count) pids)"
+    Check ($gpuRows.Count -eq 0) 'CI without GPU telemetry returns no GPU holders'
+    Check ($withAmt -eq 0) 'CI without GPU telemetry has no fabricated MiB amounts'
+} else {
+    Check ($memMap.Count -gt 0) "the GPU Process Memory counters report per-process VRAM ($($memMap.Count) pids)"
+    Check ($gpuRows.Count -gt 0) "Get-GateGpuRows lists GPU holders ($($gpuRows.Count) rows)"
+    Check ($withAmt -gt 0) "$withAmt of those rows carry a real MiB amount (the all-N/A list is gone)"
+}
 
 # ---- 3b: Fill-GateRowList updates IN PLACE (the scroll-jump fix) ----
 $flow = New-Object System.Windows.Forms.FlowLayoutPanel
