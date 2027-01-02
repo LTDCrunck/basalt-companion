@@ -305,12 +305,14 @@ Check ($memMap -is [hashtable]) 'Get-GateGpuMemMap returns a pid->bytes map (the
 $gpuRows = @(Get-GateGpuRows 40)
 $withAmt = @($gpuRows | Where-Object { $null -ne $_.mib -and $_.mib -ge 1 }).Count
 if ($isCiHarness) {
-    # The hosted GPU counter can initialize between the first and second read.
-    # Require coherent behavior in either state: empty fallback, or populated
-    # map/rows/amounts. The local branch below still requires real RTX telemetry.
-    Check ($memMap.Count -gt 0 -or $gpuRows.Count -eq 0) "CI keeps the pid map and row fallback coherent ($($memMap.Count) pids, $($gpuRows.Count) rows)"
-    Check ($gpuRows.Count -gt 0 -or $memMap.Count -eq 0) 'CI GPU rows agree with the underlying pid map'
-    Check ($withAmt -gt 0 -or $gpuRows.Count -eq 0) 'CI GPU rows carry amounts or use the empty fallback'
+    # The hosted GPU counter can initialize between reads and can contain
+    # sub-MiB processes that Fill-GateRowList deliberately filters out. Validate
+    # the shape and values in either state; the local branch still requires real
+    # populated RTX telemetry and non-empty holder/amount lists.
+    $validMap = @($memMap.GetEnumerator() | Where-Object { $_.Key -is [int] -and $_.Value -ge 0 }).Count
+    Check ($validMap -eq $memMap.Count) "CI pid map has valid process IDs and nonnegative VRAM ($($memMap.Count) pids)"
+    Check (@($gpuRows | Where-Object { $_.pid -le 0 }).Count -eq 0) "CI GPU rows have valid process IDs ($($gpuRows.Count) rows)"
+    Check (@($gpuRows | Where-Object { $null -ne $_.mib -and $_.mib -lt 0 }).Count -eq 0) 'CI GPU amounts are nonnegative or unavailable'
 } else {
     Check ($memMap.Count -gt 0) "the GPU Process Memory counters report per-process VRAM ($($memMap.Count) pids)"
     Check ($gpuRows.Count -gt 0) "Get-GateGpuRows lists GPU holders ($($gpuRows.Count) rows)"
