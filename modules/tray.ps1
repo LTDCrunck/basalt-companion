@@ -1316,6 +1316,15 @@ function Rebuild-Menu {
     $miGit.Add_Click({ Start-Process 'https://github.com/jesdga95/basalt' })
     $gHealth.DropDownItems.Add($miGit) | Out-Null
 
+    # Help & about: a calm overview, help links, privacy, and licenses.
+    $gAbout = Add-MenuGroup 'Help & about' 'About, documentation, support, privacy, and licenses'
+    $script:miAbout = New-Object System.Windows.Forms.ToolStripMenuItem('About Basalt Companion...')
+    $script:miAbout.Add_Click({
+        try { Show-AboutWindow }
+        catch { Toast 'Companion' "Could not open About: $($_.Exception.Message)" 'Error' }
+    })
+    $gAbout.DropDownItems.Add($script:miAbout) | Out-Null
+
     $script:cms.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
     $script:miGaps = New-Object System.Windows.Forms.ToolStripMenuItem('gap warnings today: 0')

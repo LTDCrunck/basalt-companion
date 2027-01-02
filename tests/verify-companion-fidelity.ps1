@@ -31,7 +31,8 @@ $mine = @(
     (Join-Path $RepoRoot 'modules\state.ps1'),
     (Join-Path $RepoRoot 'modules\dashboard.ps1'),
     (Join-Path $RepoRoot 'modules\dashboard-wv2.ps1'),
-    (Join-Path $RepoRoot 'modules\tray.ps1')
+    (Join-Path $RepoRoot 'modules\tray.ps1'),
+    (Join-Path $RepoRoot 'modules\about.ps1')
 )
 foreach ($fp in $mine) {
     $tokens = $null; $errors = $null
@@ -97,7 +98,7 @@ catch { Write-Host "  note: SetHighDpiMode failed: $($_.Exception.Message)" }
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 Write-Host "== 3. dot-source modules (entry order, timers skipped) =="
-foreach ($m in @('logging', 'icon', 'state', 'analytics', 'process-tree', 'disk', 'events', 'cost', 'dashboard-geom', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'suspend', 'tray-voice', 'tray')) {
+foreach ($m in @('logging', 'icon', 'state', 'analytics', 'process-tree', 'disk', 'events', 'cost', 'dashboard-geom', 'status', 'updates', 'dashboard', 'models', 'kv', 'handoff-ui', 'suspend', 'tray-voice', 'notify', 'about', 'tray')) {
     try { . (Join-Path $RepoRoot "modules\$m.ps1"); Write-Host "  sourced: $m" }
     catch { Assert $false "dot-source $m`: $($_.Exception.Message)" }
 }
@@ -310,15 +311,15 @@ try {
     Assert ($logTxt -match 'TOAST \[Info\] Test :: fidelity check') 'CLog toast line written'
 } catch { Assert $false "Toast: $($_.Exception.Message)" }
 
-Write-Host "== 10. menu structure (2026-12-29 declutter: 3 actions + 6 groups) =="
+Write-Host "== 10. menu structure (3 actions + 7 groups, including Help & about) =="
 $items = @($script:cms.Items)
 $byText = @{}
 for ($i = 0; $i -lt $items.Count; $i++) { if ($items[$i] -is [System.Windows.Forms.ToolStripMenuItem]) { $byText[$items[$i].Text] = $i } }
-# top level: the status header, the three primary actions, the six groups,
+# top level: the status header, the three primary actions, the seven groups,
 # the gap status line, exit - and NOTHING else (the declutter contract: every
 # other item lives in a group's dropdown). Prefix-match the gap line (its
 # counts are dynamic); everything else keeps its exact text.
-$topOrder = @('(status)', 'Open dashboard', 'Voice companion', 'Memory and resource usage...', 'Server', 'Voice', 'Remote access', 'Notifications', 'Files & logs', 'Health & repair')
+$topOrder = @('(status)', 'Open dashboard', 'Voice companion', 'Memory and resource usage...', 'Server', 'Voice', 'Remote access', 'Notifications', 'Files & logs', 'Health & repair', 'Help & about')
 $idx = -1; $ordered = $true
 foreach ($t in $topOrder) {
     $pos = -1
@@ -333,7 +334,7 @@ foreach ($t in $topOrder) {
     if ($pos -lt $idx) { $ordered = $false; Write-Host "       out of order: $t" }
     $idx = $pos
 }
-Assert $ordered 'top-level structure order preserved (header..health group)'
+Assert $ordered 'top-level structure order preserved (header..help group)'
 $gapIdx = -1
 for ($k = 0; $k -lt $items.Count; $k++) { if ($items[$k] -is [System.Windows.Forms.ToolStripMenuItem] -and $items[$k].Text -like 'gap warnings today*') { $gapIdx = $k } }
 Assert (($gapIdx -ge 0) -and ($byText.ContainsKey('Exit companion')) -and ($gapIdx -lt $byText['Exit companion'])) 'the gap status line + exit close the menu'
@@ -376,10 +377,119 @@ Assert ($null -ne (Find-GroupItem 'Health & repair' 'Create crash report bundle'
 Assert ($null -ne (Find-GroupItem 'Health & repair' 'Config history')) 'Health & repair group: config history'
 Assert ($null -ne (Find-GroupItem 'Health & repair' 'Check for updates')) 'Health & repair group: check updates'
 Assert ($null -ne (Find-GroupItem 'Health & repair' 'Basalt on GitHub')) 'Health & repair group: Basalt on GitHub'
+$gAbout = @($script:cms.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Help & about' } | Select-Object -First 1)
+Assert ($gAbout.Count -eq 1) 'Help & about group exists'
+$aboutItems = if ($gAbout.Count -eq 1) { @($gAbout[0].DropDownItems | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] }) } else { @() }
+Assert (($aboutItems.Count -eq 1) -and ($aboutItems[0].Text -eq 'About Basalt Companion...') -and [object]::ReferenceEquals($aboutItems[0], $script:miAbout)) 'About item is in Help & about and projected as $script:miAbout'
 # the declutter itself: none of the moved items is left at top level
 $moved = @('Start server', 'Stop server', 'Companion health', 'Run doctor (self-diagnostic)', 'Basalt on GitHub', 'View event log...', 'Open analytics folder', 'Quiet hours: off', 'Restart gateway', 'Rotate token', 'Open classic dashboard', 'Open website (web UI)')
 $leaked = @($moved | Where-Object { $byText.ContainsKey($_) })
 Assert ($leaked.Count -eq 0) "no moved item is left at top level$(if ($leaked.Count) { ' -> ' + ($leaked -join ', ') })"
+
+Write-Host "== 10b. About metadata, tabs, readability, and actions =="
+$aboutSource = Get-Content (Join-Path $RepoRoot 'modules\about.ps1') -Raw
+$entrySource = Get-Content (Join-Path $RepoRoot 'basalt-companion.ps1') -Raw
+$iAbout = $entrySource.IndexOf('. "$PSScriptRoot\modules\about.ps1"')
+$iTray = $entrySource.IndexOf('. "$PSScriptRoot\modules\tray.ps1"')
+Assert (($iAbout -ge 0) -and ($iTray -gt $iAbout)) 'entry dot-sources about.ps1 before tray.ps1'
+$aboutRelease = Get-AboutReleaseVersion (Join-Path $RepoRoot 'CHANGELOG.md')
+$aboutInfo = Get-AboutOverview
+Assert ($aboutRelease -ne 'Unreleased' -and $aboutRelease -match '^\d') 'About release comes from the changelog, not Unreleased'
+Assert ($aboutInfo.Version -eq $aboutRelease) 'About overview carries the release version'
+Assert ($aboutInfo.Model -eq [string]$script:status.model) 'About active model comes from live status'
+Assert ($aboutInfo.Health -eq 'HEALTHY') 'About maps the internal green health level to its user-facing label'
+Assert ($aboutInfo.CompanionPath -eq $RepoRoot) 'About repository path is the checkout root, not modules'
+Assert ($aboutInfo.StatePath -eq $StateFile) 'About state path is the active state file'
+Assert ((Get-AboutBuildLabel 'v1.1.0-6-ga516c78-dirty') -eq 'a516c78-dirty') 'About build badge is shortened to commit + dirty state'
+foreach ($needle in @('Show-CompanionHealth', 'Show-EventViewer', 'Show-GateWindow', 'Show-VoiceOverlay', 'Show-ConfigHistoryWindow', 'New-CrashBundle', 'Check-Updates')) {
+    Assert ($aboutSource.Contains($needle)) "About wires action: $needle"
+}
+foreach ($needle in @('bug_report.yml', 'feature_request.yml', 'RUNBOOK.md', 'THIRD_PARTY_LICENSES')) {
+    Assert ($aboutSource.Contains($needle)) "About exposes help target: $needle"
+}
+Assert (-not ($aboutSource -match 'BASALT_VOICE_TOKEN|voice-token|apiKey')) 'About source never reads voice tokens or API keys'
+
+function Get-AboutAllLabels($Parent) {
+    $labels = @()
+    foreach ($child in $Parent.Controls) {
+        if ($child -is [System.Windows.Forms.Label] -or $child -is [System.Windows.Forms.LinkLabel] -or $child -is [System.Windows.Forms.Button]) { $labels += $child }
+        $labels += @(Get-AboutAllLabels $child)
+    }
+    return $labels
+}
+$aboutForm = $null
+$aboutFormFound = $false
+$aboutClosed = $false
+$aboutTabNames = @()
+$aboutTabText = @{}
+$aboutTabControl = $null
+$aboutModelLabel = $null
+$aboutLocationLabel = $null
+$aboutOverviewLabels = @()
+$aboutFormSize = [System.Drawing.Size]::Empty
+$aboutCloser = New-Object System.Windows.Forms.Timer
+$aboutCloser.Interval = 1200
+$aboutCloser.Add_Tick({
+    try {
+        $forms = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq 'About Basalt Companion' })
+        if ($forms.Count -gt 0) {
+            $script:aboutForm = $forms[0]
+            $script:aboutFormFound = $true
+            $script:aboutFormSize = $forms[0].ClientSize
+            $tabs = @($forms[0].Controls | Where-Object { $_ -is [System.Windows.Forms.TabControl] } | Select-Object -First 1)
+            if ($tabs) {
+                $script:aboutTabControl = $tabs[0]
+                $script:aboutTabNames = @($tabs[0].TabPages | ForEach-Object { $_.Text.Trim() })
+                foreach ($page in $tabs[0].TabPages) {
+                    $tabs[0].SelectTab($page)
+                    [System.Windows.Forms.Application]::DoEvents()
+                    $script:aboutTabText[$page.Text.Trim()] = @(Get-AboutAllLabels $page | ForEach-Object { $_.Text })
+                }
+                $tabs[0].SelectTab(0)
+                [System.Windows.Forms.Application]::DoEvents()
+                $labels = @(Get-AboutAllLabels $tabs[0].TabPages[0])
+                $script:aboutOverviewLabels = $labels
+                $script:aboutModelLabel = $labels | Where-Object { $_.Text -eq [string]$script:status.model } | Select-Object -First 1
+                $script:aboutLocationLabel = $labels | Where-Object { $_.Text -like 'Location' } | Select-Object -First 1
+            }
+            $forms[0].Close()
+        } else {
+            $script:aboutClosed = $true
+            $aboutCloser.Stop()
+        }
+    } catch {
+        $script:aboutClosed = $true
+        $aboutCloser.Stop()
+    } finally {
+        $aboutCloser.Dispose()
+    }
+})
+$aboutCloser.Start()
+Show-AboutWindow
+$aboutCloser.Dispose()
+# ShowDialog is synchronous: returning here means the timer closed it (or no
+# form ever appeared). The first tick can run before the modal form exists,
+# so completion is asserted from this post-return boundary, not the first tick.
+$script:aboutClosed = $true
+Assert ($aboutFormFound -and $aboutClosed) 'About form opens and closes cleanly'
+Assert ($null -eq $script:aboutWindow -and $aboutForm.IsDisposed) 'About form reference and controls are disposed after close'
+Assert ($aboutFormSize.Width -eq 780 -and $aboutFormSize.Height -eq 740) 'About has a spacious fixed dialog size'
+Assert ($aboutTabNames.Count -eq 4 -and ($aboutTabNames -contains 'Overview') -and ($aboutTabNames -contains 'Support') -and ($aboutTabNames -contains 'Privacy & data') -and ($aboutTabNames -contains 'Legal & credits')) 'About exposes four readable tabs'
+$aboutSupport = ($aboutTabText['Support'] -join "`n")
+$aboutPrivacy = ($aboutTabText['Privacy & data'] -join "`n")
+$aboutLegal = ($aboutTabText['Legal & credits'] -join "`n")
+Assert ($aboutSupport -match 'Run doctor' -and $aboutSupport -match 'Getting started' -and $aboutSupport -match 'Report a bug') 'Support tab contains actions and documentation links'
+Assert ($aboutPrivacy -match 'Network activity' -and $aboutPrivacy -match 'Your data' -and $aboutPrivacy -match 'Before sharing') 'Privacy tab explains network, data, and sharing'
+Assert ($aboutLegal -match 'MIT licensed' -and $aboutLegal -match 'THIRD_PARTY_LICENSES' -and $aboutLegal -match 'Built on') 'Legal tab contains license, notices, and credits'
+Assert ($null -ne $aboutModelLabel -and $aboutModelLabel.Visible -and $aboutModelLabel.Width -gt 100) 'Overview live model value is visible and has readable width'
+Assert ($null -ne $aboutLocationLabel -and $aboutLocationLabel.Visible) 'Overview location content is attached and visible'
+$aboutAll = @($script:aboutOverviewLabels)
+$aboutPaths = @($aboutAll | Where-Object { $_.Text -like 'Companion:*' })
+Assert ($aboutPaths.Count -eq 1) 'Overview exposes one companion location'
+Assert ($aboutPaths[0].Text -eq "Companion:  $RepoRoot") 'Overview companion path uses the checkout root'
+Assert ($aboutPaths[0].Visible -and $aboutPaths[0].Width -gt 100) 'Overview location content is attached and readable'
+$aboutOverviewValues = @($aboutAll | Where-Object { $_.Width -gt 0 -and $_.Height -gt 0 })
+Assert ($aboutOverviewValues.Count -ge 12) 'Overview key/value labels and locations retain readable layout bounds'
 
 Write-Host "== 11. health panel opens and closes =="
 try {

@@ -389,13 +389,22 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        (WDDM) NVML reports the GPU-holding PIDs but NOT per-
                        process amounts - the panel says so. Zero load-time side
                        effects beyond one mirrored constant; functions only.
+  about.ps1            the read-only About Basalt Companion dialog (dot-sourced before
+                        tray.ps1): four tabs - Overview (live state/build/paths), Support
+                        (quick actions + docs/community), Privacy & data (network, local
+                        files, retention, sharing caution), Legal & credits (MIT, bundled
+                        notices, projects). Release comes from CHANGELOG.md; build from
+                        git describe. Actions close About before invoking the existing
+                        companion function/link. No token, API-key, conversation, screenshot,
+                        log, or session reads. The fidelity harness pins tab contents,
+                        visible Overview values/locations, paths, wiring, and disposal.
   tray.ps1             tray icon (multi-size ICO), toast (WinRT via a hidden 5.1
                        subprocess, FIRE-AND-FORGET since 2026-12-13 - no WaitForExit
                        on the UI thread; balloon fallback only if the spawn itself
                        fails). Context menu (2026-12-29 declutter - the user
                        report "very crowded and noisy"): THREE primary actions
                        (Open dashboard / Voice companion / Memory and resource
-                       usage...) + SIX named groups - Server (start/restart/stop
+                       usage...) + SEVEN named groups - Server (start/restart/stop
                        + the suspend/resume item + Schedule start + Handoff +
                        Models + KV cache + the classic dashboard + the engine
                        web UI), Voice (hide overlay / service state / PTT key /
@@ -404,7 +413,8 @@ modules\               dot-sourced into the entry script's scope, so the $script
                        mute), Files & logs (event log / run-log / engine log /
                        config / analytics / RUNBOOK), Health & repair
                        (Companion health / doctor / crash bundle / config
-                       history / updates / GitHub) - then the gap status line
+                       history / updates / GitHub), Help & about (About Basalt
+                        Companion...) - then the gap status line
                        + Exit. Every item keeps its handler + $script:mi*
                        projection; only the placement changed. The fidelity
                        harness (section 10) + test-suspend.ps1 (section E) pin
@@ -494,17 +504,17 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                        test-mcp-server / test-digest-page / test-suspend
                        the verification harnesses (audit P1-P8 baseline 574 on
                        2026-12-29; current 2027-01-02: robustness 113 + fidelity
-                       102 + binder 7 + worker 112 + doctor 45 + gateway 161 +
-                       cost 65 = 605)
+                       138 + binder 7 + worker 112 + doctor 45 + gateway 161 +
+                       cost 65 = 641)
                        + the gate probe (50) + the notify policy probe (110) +
                        the visibility probe (136) + the mcp probe (134) + the
                        digest page probe (21) + voice 205 + the suspend probe
-                       (89) = 1350 across 14 harnesses (the historical per-wave
+                       (93) = 1390 across 14 harnesses (the historical per-wave
                        "suite now N" records below stay as they were written);
-                       Counting method (post-v1.1.0 R2, updated 2027-01-02): 1350
+                       Counting method (post-v1.1.0 R2, updated 2027-01-02): 1390
                        is the RUNTIME PASS sum of the 14 harnesses' RESULT lines
-                       on the dev machine (previous 1317 baseline + 31 fidelity
-                       icon checks + two voice model-resolution checks; recount:
+                       on the dev machine (previous 1350 baseline + 36 fidelity
+                       About/menu checks + four suspend/menu checks; recount:
                        run each harness, sum its RESULT line);
                        a static grep of Check/Assert call-sites is a
                        DIFFERENT, higher metric (~1.4k across the 17 files
@@ -1505,6 +1515,17 @@ Known non-green (pre-existing, proven identical on the pre-P4 tree): the
 test-voice-sessions screen-tool check - the engine 0.12.0 answers "what
 window is open" with list_windows instead of look_at_screen (model-behaviour
 drift, not a companion regression).
+
+The 2027-01-02 About dialog landed as `modules\about.ps1` + the tray's **Help &
+about > About Basalt Companion...** group. The fixed-size dialog has Overview,
+Support, Privacy & data, and Legal & credits tabs; live status/build/path metadata
+is derived from state, CHANGELOG.md and Git, and quick actions close it before
+invoking the existing companion action. The privacy tab states network contacts,
+local files/retention and sharing cautions without reading secrets or conversations;
+the legal tab links the MIT file, third-party notices and project credits. The
+local RUNBOOK action opens `C:\Basalt\RUNBOOK.md`. Fidelity adds 36 checks
+(138 total), suspend/tray adds four (93 total), and the canonical suite is now
+1390 checks across the 14 harnesses; all four tabs were also visually inspected.
 
 ## Related
 

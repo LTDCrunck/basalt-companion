@@ -284,6 +284,7 @@ try { $exitedMarker = Join-Path $Dir '.exited'; if (Test-Path $exitedMarker) { R
 . "$PSScriptRoot\modules\config-history.ps1"
 . "$PSScriptRoot\modules\log-viewer.ps1"
 . "$PSScriptRoot\modules\crash-report.ps1"
+. "$PSScriptRoot\modules\about.ps1"
 . "$PSScriptRoot\modules\tray.ps1"
 . "$PSScriptRoot\modules\timers.ps1"
 

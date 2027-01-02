@@ -24,7 +24,9 @@ MCP clients as typed tools.
 
 - **Tray companion** — health chip (green/yellow/red with a human-readable reason),
   start/stop/restart, server handoff between backends, models and KV menus, quiet hours,
-  alerts, scheduled starts, doctor, event viewer, crash bundles, config history.
+  alerts, scheduled starts, doctor, event viewer, crash bundles, config history, and a
+  four-tab **About Basalt Companion** dialog for live status, help, privacy/data retention,
+  and licenses.
 - **Live dashboard** — a WebView2 web dashboard (charts, today timeline, daily cost row,
   remote-access panel, digest line) with a classic GDI+ fallback that always works.
 - **Voice companion** — a floating frameless overlay: streaming STT (EN/NL), sentence-
@@ -172,7 +174,7 @@ lib\webview2\          vendored Microsoft.Web.WebView2 SDK (MIT)
 handoff.ps1            the backend handoff runner
 doctor.ps1             read-only self-diagnostic (exit code = health)
 tests\                 test-*.ps1 / verify-*.ps1 - the verification suite: 14
-                       harnesses, 1350 checks (the runtime PASS sum of their
+                       harnesses, 1390 checks (the runtime PASS sum of their
                        RESULT lines on the dev machine; the per-harness
                        breakdown + the recount method live in AGENTS.md's
                        tests\ layout entry) + live/interactive probes

@@ -17,7 +17,7 @@
 #      engineWasUp=$false (restores the recorded marker instead); restores
 #      voice + overlay per the record (the recorded way); emits
 #      server.resume; clears the block; the strata record names Strata.
-#   E) the tray menu: the six groups exist at top level, the suspend item
+#   E) the tray menu: the seven groups exist at top level, the suspend item
 #      lives in the Server group, its label flips with the suspend state, and
 #      the moved items are no longer top-level.
 #   F) source contracts: the entry dot-sources suspend.ps1 after
@@ -341,9 +341,13 @@ Check (($script:stubToasts | Where-Object { $_ -match 'Strata' }).Count -ge 1) '
 Write-Host ''
 Write-Host 'Section E: the tray menu declutter structure'
 Reset-SuspendState
-foreach ($gt in @('Server', 'Voice', 'Remote access', 'Notifications', 'Files & logs', 'Health & repair')) {
+foreach ($gt in @('Server', 'Voice', 'Remote access', 'Notifications', 'Files & logs', 'Health & repair', 'Help & about')) {
     Check (@($script:cms.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq $gt }).Count -eq 1) "top-level group: $gt"
 }
+$gAboutTray = @($script:cms.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Help & about' } | Select-Object -First 1)
+$aboutTrayItems = if ($gAboutTray.Count -eq 1) { @($gAboutTray[0].DropDownItems | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] }) } else { @() }
+Check (($aboutTrayItems.Count -eq 1) -and ($aboutTrayItems[0].Text -eq 'About Basalt Companion...')) 'Help & about contains only About Basalt Companion...'
+Check (($aboutTrayItems.Count -eq 1) -and [object]::ReferenceEquals($aboutTrayItems[0], $script:miAbout)) 'About menu item is projected as $script:miAbout'
 $gSrv = @($script:cms.Items | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and $_.Text -eq 'Server' } | Select-Object -First 1)
 $susItems = @()
 if ($gSrv.Count -gt 0) { $susItems = @($gSrv[0].DropDownItems | Where-Object { $_ -is [System.Windows.Forms.ToolStripMenuItem] -and ($_.Text -like 'Suspend memory*' -or $_.Text -like 'Resume - restore*') }) }
@@ -381,6 +385,8 @@ $iVo = $entry.IndexOf('. "$PSScriptRoot\modules\voice-overlay.ps1"')
 $iSusp = $entry.IndexOf('. "$PSScriptRoot\modules\suspend.ps1"')
 $iTray = $entry.IndexOf('. "$PSScriptRoot\modules\tray.ps1"')
 Check (($iSusp -ge 0) -and ($iVo -ge 0) -and ($iTray -ge 0) -and ($iSusp -gt $iVo) -and ($iSusp -lt $iTray)) 'the entry dot-sources suspend.ps1 after voice-overlay, before tray'
+$iAbout = $entry.IndexOf('. "$PSScriptRoot\modules\about.ps1"')
+Check (($iAbout -ge 0) -and ($iAbout -lt $iTray)) 'the entry dot-sources about.ps1 before tray'
 $wv2 = Get-Content (Join-Path $ModDir 'dashboard-wv2.ps1') -Raw
 Check ($wv2.Contains("'toggleSuspend'")) 'the wv2 host handles the toggleSuspend cmd'
 Check ($wv2.Contains('Resume-Suspend') -and $wv2.Contains('Start-Suspend')) 'the wv2 host routes both directions'
