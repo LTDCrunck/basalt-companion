@@ -1135,8 +1135,12 @@ function Show-EventViewer {
             $f.Activate()
             try {
                 Update-EventViewerLive $f
-                if ($split.SplitterDistance -le 0 -or $split.SplitterDistance -gt ($split.Height - 140)) {
-                    $split.SplitterDistance = [Math]::Max(180, [int]($split.Height * 0.62))
+                # Reserve ~220 px for the detail panel on normal windows; tiny
+                # splitters keep the original 140 px fallback to stay valid.
+                $targetPanel2 = $(if ($split.Height -ge 400) { 220 } else { $split.Panel2MinSize })
+                if ($split.SplitterDistance -le 0 -or $split.SplitterDistance -gt ($split.Height - $targetPanel2)) {
+                    $wanted = [Math]::Max(180, [int]($split.Height * 0.62))
+                    $split.SplitterDistance = [Math]::Min($wanted, $split.Height - $targetPanel2)
                 }
                 $lv.Focus()
                 # open on the newest event: the detail pane is never empty
