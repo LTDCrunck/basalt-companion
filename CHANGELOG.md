@@ -12,6 +12,12 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 
 ## [Unreleased]
 
+### Added
+- Dedicated Basalt Companion application identity and multi-size rounded-hexagon
+  icon: `Basalt.Companion` taskbar grouping, crisp 16-256 px icons for companion
+  windows, and refined health-coloured tray marks. Icon geometry and window
+  wiring are pinned by the fidelity harness (102 checks).
+
 ### Changed
 - `companion.config.json` is now machine-local (gitignored); the committed
   template is `companion.config.example.json` (copy + edit). A configless
