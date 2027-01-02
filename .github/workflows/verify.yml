@@ -1,16 +1,8 @@
-# CI gate (M2, 2026-12-13 MoSCoW wave 1): runs every verification harness on every
-# push / pull request. windows-latest because the harnesses are WinForms/STA (the
-# fidelity harness renders GDI+ bitmaps). DORMANT until this repo gets a GitHub
-# remote - until then the harnesses are run by hand:
-#   pwsh -NoProfile -STA -File tests\verify-companion-robustness.ps1
-#   pwsh -NoProfile -STA -File tests\verify-companion-binder.ps1
-#   pwsh -NoProfile -STA -File tests\verify-companion-worker.ps1
-#   pwsh -NoProfile -STA -File tests\verify-companion-fidelity.ps1
-#   pwsh -NoProfile -STA -File tests\verify-companion-doctor.ps1
-#   pwsh -NoProfile -STA -File tests\verify-companion-gateway.ps1
-#   pwsh -NoProfile -STA -File tests\verify-companion-voice.ps1
-#   pwsh -NoProfile -STA -File tests\verify-companion-cost.ps1
-#   pwsh -NoProfile -STA -File tests\test-suspend.ps1
+# CI gate: change-aware focused runs on every push / pull request; manual
+# workflow_dispatch retains the full 14-harness release gate. windows-latest
+# because the harnesses are WinForms/STA (fidelity renders GDI+ bitmaps).
+# Local/visible command:
+#   pwsh -NoProfile -STA -File tests\run-companion-suite.ps1 -Mode auto
 name: verify
 on:
   push:
@@ -26,39 +18,23 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Robustness harness (state/config/log hardening)
+      - name: Runner self-test (manual full verification)
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-robustness.ps1"
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\test-companion-suite.ps1"
 
-      - name: Binder guard harness (pwsh dynamic-binder workarounds)
+      - name: Change-aware verification (full on manual dispatch)
         shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-binder.ps1"
-
-      - name: Worker contract harness (parser goldens + health model)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-worker.ps1"
-
-      - name: Fidelity harness (dashboard/tray visual contract)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-fidelity.ps1"
-
-      - name: Doctor harness (M9 self-diagnostic against stub trees)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-doctor.ps1"
-
-      - name: Gateway harness (Wave A composite-verdict / Caddyfile-parse fixtures)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-gateway.ps1"
-
-      - name: Voice harness (sidecar lifecycle + overlay window + ov2/ov3 contract)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-voice.ps1"
-
-      - name: Cost harness (cloud-vs-local comparison goldens + schema v3 migration)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\verify-companion-cost.ps1"
-
-      - name: Suspend harness (schema v6 migration + the suspend/resume op + the menu declutter)
-        shell: pwsh
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\test-suspend.ps1"
+        run: |
+          $mode = 'auto'
+          $base = 'HEAD^'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+              $base = "origin/${{ github.base_ref }}"
+          }
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
+              $mode = 'full'
+          }
+          pwsh -NoProfile -ExecutionPolicy Bypass -STA -File "$env:GITHUB_WORKSPACE\tests\run-companion-suite.ps1" -Mode $mode -Base $base -NoOverlay

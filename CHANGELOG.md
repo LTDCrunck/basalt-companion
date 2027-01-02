@@ -13,6 +13,15 @@ the authoritative per-wave records (commits, harness counts, decisions) stay in
 ## [Unreleased]
 
 ### Added
+- Visible, change-aware verification runner (`tests\run-companion-suite.ps1`): a
+  top-screen overlay shows the current harness, detailed test focus, step/total,
+  check counts, elapsed time and measured ETA; JSON reports and per-harness logs
+  are retained under `%TEMP%\basalt-suite-runs`. `-Mode auto` selects from Git
+  changes, `-Mode focused -Only ...` targets exact harnesses, and `-Mode full`
+  retains all 14 canonical harnesses. Documentation-only changes need no runtime
+  harness; core/unknown changes conservatively escalate. CI uses auto selection
+  for push/PR and full mode for manual release verification. The runner has a
+  41-check self-test (`tests\test-companion-suite.ps1`).
 - **About Basalt Companion...** under the new `Help & about` tray group: a spacious
   four-tab dialog covering live application status, help and quick actions, local data
   locations and retention, network activity, MIT/third-party licenses, and project

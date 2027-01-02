@@ -1,0 +1,270 @@
+{
+  "suiteName": "Basalt Companion canonical verification suite",
+  "canonicalCheckTotal": 1390,
+  "harnesses": [
+    {
+      "name": "verify-companion-robustness",
+      "description": "State schema, atomic config writes, log rotation, disk guard, KV validation, events, and config history",
+      "estimatedSeconds": 43,
+      "expectedChecks": 113
+    },
+    {
+      "name": "verify-companion-fidelity",
+      "description": "Parse checks, dashboard rendering, live status, tray groups, About tabs/layout, links, and disposal",
+      "estimatedSeconds": 6,
+      "expectedChecks": 138
+    },
+    {
+      "name": "verify-companion-binder",
+      "description": "Compiled event handlers, List enumeration, and PowerShell dynamic-binder compatibility",
+      "estimatedSeconds": 1,
+      "expectedChecks": 7
+    },
+    {
+      "name": "verify-companion-worker",
+      "description": "Engine-log parsing, health/burst alerts, samples and CSV persistence, events, and daily digest integration",
+      "estimatedSeconds": 2,
+      "expectedChecks": 112
+    },
+    {
+      "name": "verify-companion-doctor",
+      "description": "Read-only diagnostics, stub-tree exit codes, gateway checks, and client alignment",
+      "estimatedSeconds": 35,
+      "expectedChecks": 45
+    },
+    {
+      "name": "verify-companion-gateway",
+      "description": "Caddy/Tailscale verdicts, token ACL/redaction, access logs, peers, alerts, and remote-in-flight state",
+      "estimatedSeconds": 4,
+      "expectedChecks": 161
+    },
+    {
+      "name": "verify-companion-voice",
+      "description": "Voice sidecar, STT/TTS loop, overlay, vision, PTT, memory tools, and the live port invariant",
+      "estimatedSeconds": 68,
+      "expectedChecks": 205
+    },
+    {
+      "name": "verify-companion-cost",
+      "description": "Cost-table goldens, state migration, GPU-energy CSV integration, and web cost-panel contract",
+      "estimatedSeconds": 1,
+      "expectedChecks": 65
+    },
+    {
+      "name": "test-gate-window",
+      "description": "RAM/VRAM/disk gate detection, health reasons, hold/release events, and the resource window",
+      "estimatedSeconds": 10,
+      "expectedChecks": 50
+    },
+    {
+      "name": "test-notify-policy",
+      "description": "Quiet hours, mute, gate damping, stop-aware alerts, scheduled start, and notification events",
+      "estimatedSeconds": 3,
+      "expectedChecks": 110
+    },
+    {
+      "name": "test-visibility",
+      "description": "Event viewer, crash-bundle contents, config-history restore/prune, and configuration snapshots",
+      "estimatedSeconds": 10,
+      "expectedChecks": 136
+    },
+    {
+      "name": "test-mcp-server",
+      "description": "MCP protocol, 16 tools and 4 resources, ops reads/writes, model changes, and handoff guards",
+      "estimatedSeconds": 96,
+      "expectedChecks": 134
+    },
+    {
+      "name": "test-digest-page",
+      "description": "Daily digest rendering, pending/null states, source wiring, and dashboard contract",
+      "estimatedSeconds": 4,
+      "expectedChecks": 21
+    },
+    {
+      "name": "test-suspend",
+      "description": "Suspend/resume state and orchestration, seven tray groups, About menu wiring, and source contracts",
+      "estimatedSeconds": 3,
+      "expectedChecks": 93,
+      "canonical": true
+    },
+    {
+      "name": "test-companion-suite",
+      "description": "Suite runner self-test: manifest integrity, safe selection, ETA formatting, and JSON report aggregation",
+      "estimatedSeconds": 2,
+      "expectedChecks": 41,
+      "canonical": false
+    }
+  ],
+  "mappings": [
+    {
+      "paths": ["*.md"],
+      "harnesses": [],
+      "reason": "Documentation-only change; no runtime harness is required."
+    },
+    {
+      "paths": [
+        "basalt-companion.ps1",
+        "companion.config.json",
+        "companion.config.example.json",
+        "modules/state.ps1",
+        "modules/worker.ps1",
+        "modules/status.ps1",
+        "handoff.ps1",
+        "modules/handoff-ui.ps1",
+        ".github/workflows/"
+      ],
+      "harnesses": ["*"],
+      "reason": "Shared entry/core/state/handoff/CI change; full-suite coverage is required."
+    },
+    {
+      "paths": [
+        "modules/about.ps1"
+      ],
+      "harnesses": ["verify-companion-fidelity", "test-suspend"],
+      "reason": "About UI and tray integration are pinned by fidelity and suspend harnesses."
+    },
+    {
+      "paths": [
+        "modules/tray.ps1"
+      ],
+      "harnesses": ["verify-companion-fidelity", "test-suspend", "verify-companion-voice"],
+      "reason": "Tray structure is shared by the menu, About, and voice contracts."
+    },
+    {
+      "paths": [
+        "modules/suspend.ps1"
+      ],
+      "harnesses": ["test-suspend", "verify-companion-fidelity"],
+      "reason": "Suspend state/orchestration and its menu/source integration."
+    },
+    {
+      "paths": [
+        "modules/tray-voice.ps1",
+        "modules/voice-service.ps1",
+        "modules/voice-overlay.ps1",
+        "modules/voice-health.ps1",
+        "voice/",
+        "web/voice/"
+      ],
+      "harnesses": ["verify-companion-voice"],
+      "reason": "Voice sidecar, overlay, tools, and PTT coverage."
+    },
+    {
+      "paths": [
+        "modules/notify.ps1"
+      ],
+      "harnesses": ["test-notify-policy", "verify-companion-fidelity"],
+      "reason": "Notification policy and UI consumption contracts."
+    },
+    {
+      "paths": [
+        "modules/dashboard.ps1",
+        "modules/dashboard-wv2.ps1",
+        "modules/dashboard-geom.ps1"
+      ],
+      "harnesses": ["verify-companion-fidelity", "verify-companion-cost"],
+      "reason": "Classic dashboard rendering, geometry, and web state composition."
+    },
+    {
+      "paths": [
+        "modules/cost.ps1"
+      ],
+      "harnesses": ["verify-companion-cost", "verify-companion-worker", "verify-companion-fidelity"],
+      "reason": "Cost calculations, worker energy aggregation, and dashboard composition."
+    },
+    {
+      "paths": [
+        "modules/models.ps1",
+        "modules/kv.ps1"
+      ],
+      "harnesses": ["verify-companion-robustness", "verify-companion-fidelity"],
+      "reason": "Config validation, atomic writes, default order, and UI contracts."
+    },
+    {
+      "paths": [
+        "modules/gateway.ps1"
+      ],
+      "harnesses": ["verify-companion-gateway", "verify-companion-worker"],
+      "reason": "Gateway verdicts plus worker probe/event integration."
+    },
+    {
+      "paths": [
+        "modules/ops.ps1",
+        "mcp-server.ps1"
+      ],
+      "harnesses": ["test-mcp-server"],
+      "reason": "MCP protocol and ops-layer behavior."
+    },
+    {
+      "paths": [
+        "modules/config-history.ps1",
+        "modules/crash-report.ps1",
+        "modules/log-viewer.ps1"
+      ],
+      "harnesses": ["test-visibility", "verify-companion-robustness"],
+      "reason": "Visibility, snapshots, crash bundles, and hardening integration."
+    },
+    {
+      "paths": [
+        "web/index.html",
+        "web/dashboard.js"
+      ],
+      "harnesses": ["verify-companion-cost", "test-digest-page", "verify-companion-fidelity"],
+      "reason": "Dashboard web panels, cost feed, digest feed, and parse/contract checks."
+    },
+    {
+      "paths": [
+        "doctor.ps1",
+        "modules/watchdog.ps1",
+        "register-watchdog.ps1",
+        "watchdog-hidden.vbs"
+      ],
+      "harnesses": ["verify-companion-doctor"],
+      "reason": "Doctor behavior and watchdog-related diagnostics."
+    },
+    {
+      "paths": [
+        "assets/basalt-icon.ico"
+      ],
+      "harnesses": ["verify-companion-fidelity"],
+      "reason": "Application icon rendering and window identity."
+    },
+    {
+      "paths": [
+        "tests/verify-companion-robustness.ps1",
+        "tests/verify-companion-fidelity.ps1",
+        "tests/verify-companion-binder.ps1",
+        "tests/verify-companion-worker.ps1",
+        "tests/verify-companion-doctor.ps1",
+        "tests/verify-companion-gateway.ps1",
+        "tests/verify-companion-voice.ps1",
+        "tests/verify-companion-cost.ps1",
+        "tests/test-gate-window.ps1",
+        "tests/test-notify-policy.ps1",
+        "tests/test-visibility.ps1",
+        "tests/test-mcp-server.ps1",
+        "tests/test-digest-page.ps1",
+        "tests/test-suspend.ps1"
+      ],
+      "harnesses": [],
+      "reason": "The edited harness itself is the focused target.",
+      "harnessesFromPath": true
+    },
+    {
+      "paths": [
+        "tests/test-companion-suite.ps1"
+      ],
+      "harnesses": ["test-companion-suite"],
+      "reason": "Self-test for suite selection and reporting."
+    },
+    {
+      "paths": [
+        "tests/run-companion-suite.ps1",
+        "tests/suite.ps1",
+        "tests/suite.manifest.json"
+      ],
+      "harnesses": ["*"],
+      "reason": "Suite selection/reporting changes can affect every harness; run full coverage."
+    }
+  ]
+}

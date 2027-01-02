@@ -502,7 +502,16 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                        -binder / -worker / -doctor / -gateway / -voice / -cost plus
                        test-gate-window / test-notify-policy / test-visibility /
                        test-mcp-server / test-digest-page / test-suspend
-                       the verification harnesses (audit P1-P8 baseline 574 on
+                       tests\run-companion-suite.ps1 is the central full/focused runner: a top-screen
+                        overlay shows current harness, detailed focus, step/total,
+                        checks, elapsed and measured ETA; JSON reports + logs land
+                        in %TEMP%\basalt-suite-runs. suite.ps1 + suite.manifest.json
+                        hold pure selection/timing data. Mode auto uses Git changes;
+                        focused -Only is the agent inner loop; full is the release
+                        gate. Docs-only changes select no runtime harness; core/
+                        unmapped paths escalate. test-companion-suite.ps1 is the
+                        standalone 41-check runner self-test (not part of the 14).
+                        the canonical harnesses (audit P1-P8 baseline 574 on
                        2026-12-29; current 2027-01-02: robustness 113 + fidelity
                        138 + binder 7 + worker 112 + doctor 45 + gateway 161 +
                        cost 65 = 641)
@@ -553,11 +562,11 @@ tests\              the verification harness suite (2026-12-29: moved from the r
                        surface + the menu declutter structure + the source
                        contracts (headless, CI-eligible).
 .github\workflows\verify.yml
-                       CI gate (M2): nine harnesses on every push/PR (the eight
-                       verify-* + test-suspend, 2026-12-29; windows-latest).
+                       CI gate: change-aware runner on push/PR; manual dispatch runs the full 14-harness
+                       gate + runner self-test; windows-latest because the harnesses are WinForms/STA.
                        the repo HAS a remote (github.com/LTDCrunck/
-                       basalt-companion, 2026-12-29) - CI activates on the next
-                       push; until then run them by hand (commands in the file)
+                       basalt-companion, 2026-12-29); push/PR CI uses tests\run-companion-suite.ps1 -Mode auto.
+                       Local visible/focused commands are documented in README.md and the Verification wiki.
 .github\ISSUE_TEMPLATE\
                        bug report + feature request forms + config.yml (audit
                        P8b, 2026-12-29: blank issues off, the wiki + this file
@@ -1526,6 +1535,15 @@ the legal tab links the MIT file, third-party notices and project credits. The
 local RUNBOOK action opens `C:\Basalt\RUNBOOK.md`. Fidelity adds 36 checks
 (138 total), suspend/tray adds four (93 total), and the canonical suite is now
 1390 checks across the 14 harnesses; all four tabs were also visually inspected.
+
+The 2027-01-02 verification UX wave added `tests\run-companion-suite.ps1`,
+`suite.ps1`, `suite.manifest.json` and the standalone 41-check
+`test-companion-suite.ps1`. The visible runner shows per-harness detail, steps,
+checks, elapsed and ETA; auto/focused mode selects from Git changes and full mode
+retains the release gate. CI push/PR now uses auto selection, while manual
+workflow_dispatch runs the full canonical suite + runner self-test. The complete
+14-harness suite was re-verified at 1390 checks before this runner-only wave; the
+runner self-test and focused fidelity/binder runs are green after it.
 
 ## Related
 

@@ -158,6 +158,45 @@ records the wave history; `AGENTS.md` documents
 the internal architecture and the house traps for anyone extending it; `C:\Basalt\RUNBOOK.md`
 (on the machine this was built for) carries the operational history.
 
+## Verification: full suite or focused changes
+
+The canonical suite has **14 harnesses / 1,390 checks**, but a small change does not
+need to run all of them. Use the visible runner:
+
+```powershell
+# Changed files vs HEAD; overlay on the primary monitor
+pwsh -NoProfile -STA -File tests\run-companion-suite.ps1
+
+# Explicit focused targets (fast agent inner loop)
+pwsh -NoProfile -STA -File tests\run-companion-suite.ps1 -Mode focused `
+  -Only verify-companion-fidelity,test-suspend
+
+# Compare the current branch with a base, then select affected harnesses
+pwsh -NoProfile -STA -File tests\run-companion-suite.ps1 -Mode auto -Base origin/master
+
+# Full release gate; -Monitor Cursor targets the mouse's monitor; -NoOverlay for CI
+pwsh -NoProfile -STA -File tests\run-companion-suite.ps1 -Mode full
+pwsh -NoProfile -STA -File tests\run-companion-suite.ps1 -Mode full -Monitor Cursor
+pwsh -NoProfile -STA -File tests\run-companion-suite.ps1 -Mode full -NoOverlay
+```
+
+The overlay reports the current harness and what it tests, `step N/total`, check
+counts, elapsed time, and an ETA based on measured per-harness baselines. Detailed
+console output stays in each harness log. Every run writes a JSON report under
+`%TEMP%\basalt-suite-runs\<run-id>\result.json`.
+
+Selection is defined by `tests\suite.manifest.json`: About/tray/voice/worker/etc.
+map to their owning harnesses, documentation-only changes select none, and core or
+unmapped paths escalate to full coverage. `-Mode focused -Only ...` is an explicit
+override. Release candidates and CI manual dispatch still run `-Mode full`; focused
+runs are for development, not a removal of the release gate.
+
+Run the runner's own guard with:
+
+```powershell
+pwsh -NoProfile -STA -File tests\test-companion-suite.ps1
+```
+
 ## Repository layout
 
 ```
@@ -173,11 +212,11 @@ voice\                 Python sidecar (STT/TTS/LLM proxy/vision/session memory) 
 lib\webview2\          vendored Microsoft.Web.WebView2 SDK (MIT)
 handoff.ps1            the backend handoff runner
 doctor.ps1             read-only self-diagnostic (exit code = health)
-tests\                 test-*.ps1 / verify-*.ps1 - the verification suite: 14
-                       harnesses, 1390 checks (the runtime PASS sum of their
-                       RESULT lines on the dev machine; the per-harness
-                       breakdown + the recount method live in AGENTS.md's
-                       tests\ layout entry) + live/interactive probes
+tests\                 run-companion-suite.ps1 - visible full/focused runner
+                       suite.ps1 / suite.manifest.json - selection + timing data
+                       test-companion-suite.ps1 - runner self-test
+                       test-*.ps1 / verify-*.ps1 - 14 canonical harnesses,
+                       1390 checks (runtime PASS sum; details in AGENTS.md)
 ```
 
 ## License
